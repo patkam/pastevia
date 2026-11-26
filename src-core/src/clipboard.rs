@@ -42,7 +42,7 @@ mod system;
 pub use system::SystemClipboard;
 
 #[cfg(test)]
-const SAMPLES: &[&str] = &[
+pub(crate) const SAMPLES: &[&str] = &[
     "สวัสดีครับ กำลังทดสอบ ที่นี่",
     "line 1\nline 2",
     "line 1\r\nline 2\r\n",
