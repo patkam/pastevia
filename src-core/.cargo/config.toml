@@ -1,4 +1,4 @@
 [alias]
-# Coverage gate (95% lines). main.rs, lib.rs and clipboard/system.rs are excluded:
+# Coverage gate (95% lines). main.rs, lib.rs, clipboard/system.rs and watcher/win32.rs are excluded:
 # they only start the app or touch the real OS clipboard, which unit tests must not do.
-cov = ["llvm-cov", "--fail-under-lines", "95", "--ignore-filename-regex", '(main|lib)\.rs$|clipboard.system\.rs$']
+cov = ["llvm-cov", "--fail-under-lines", "95", "--ignore-filename-regex", '(main|lib)\.rs$|clipboard.system\.rs$|watcher.win32\.rs$']

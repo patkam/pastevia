@@ -1,5 +1,6 @@
 pub mod clipboard;
 pub mod commands;
+pub mod watcher;
 
 use clipboard::SystemClipboard;
 
