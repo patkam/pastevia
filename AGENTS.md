@@ -6,7 +6,8 @@
 - ไม่ออกแบบการเข้ารหัสที่ไม่ปลอดภัย ไม่บันทึกเนื้อหาคลิปบอร์ด เปิดซิงก์อัตโนมัติด้วยความสมัครใจ
 - จำกัดรายการอนุญาต Tauri IPC และตรวจข้อมูลภายนอกทั้งหมด
 - เพิ่มการทดสอบหน่วยและการถดถอย ใช้ mock สำหรับระบบและเครือข่าย
-- รัน pnpm lint, pnpm test, cargo fmt --check, cargo clippy, cargo test เมื่อกำหนดไว้ และบันทึกผลจริง
+- รัน pnpm lint, pnpm test, cargo fmt --check, cargo clippy, cargo test, cargo cov เมื่อกำหนดไว้ และบันทึกผลจริง
+- coverage ต้องไม่ต่ำกว่า 95% ทั้ง src-app (pnpm test) และ src-core (cargo cov)
 - ไม่อ้างว่าทดสอบ macOS/iOS/Linux บน Windows
 - ไม่ commit ความลับหรือเปลี่ยนขอบเขตโดยไม่รายงาน
 - รายงานไฟล์ที่เปลี่ยน หลักฐานทดสอบ ความเสี่ยง และงานคงเหลือ
@@ -17,8 +18,9 @@
 pnpm lint
 pnpm test
 pnpm build
-cd src-tauri
+cd src-core
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+cargo cov      # coverage ≥ 95% lines (cargo-llvm-cov)
 ```

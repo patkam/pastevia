@@ -14,6 +14,8 @@ Pastevia ซิงก์ข้อความในคลิปบอร์ด�
 - Rust ผ่าน rustup ชุดเครื่องมือ MSVC (`rustc -V`, `cargo -V`)
 - Visual Studio Build Tools พร้อมชุดงาน "Desktop development with C++"
 - WebView2 (มีมากับ Windows 11)
+- cargo-llvm-cov สำหรับวัด coverage ฝั่ง Rust (`rustup component add llvm-tools-preview` แล้ว `cargo install cargo-llvm-cov --locked`)
+- cargo-llvm-cov สำหรับวัด coverage ฝั่ง Rust (`rustup component add llvm-tools-preview` แล้ว `cargo install cargo-llvm-cov --locked`)
 
 ติดตั้งด้วย winget ได้ดังนี้:
 
@@ -23,6 +25,11 @@ winget install --id Microsoft.VisualStudio.2022.BuildTools -e --override "--quie
 ```
 
 รายละเอียดเพิ่มเติม: [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
+
+## โครงสร้างโปรเจกต์
+
+- `src-app/` — ส่วนหน้า React + TypeScript ที่รันใน webview
+- `src-core/` — ส่วนหลัง Rust ของ Tauri (หน้าต่าง, API ระบบ เช่นคลิปบอร์ด, config และสิทธิ์ IPC)
 
 ## เริ่มพัฒนา
 
@@ -35,12 +42,13 @@ pnpm tauri dev
 
 ```powershell
 pnpm lint      # Biome
-pnpm test      # Vitest
+pnpm test      # Vitest + coverage ≥ 95%
 pnpm build     # tsc + vite build
-cd src-tauri
+cd src-core
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+cargo cov      # coverage ≥ 95% lines (cargo-llvm-cov)
 ```
 
 ## เทคโนโลยี

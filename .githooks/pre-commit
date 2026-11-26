@@ -4,7 +4,7 @@ set -e
 pnpm lint
 pnpm exec tsc
 pnpm test
-cd src-tauri
+cd src-core
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test
+cargo cov  # runs the tests under coverage, fails below 95% lines

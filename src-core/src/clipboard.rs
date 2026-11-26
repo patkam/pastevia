@@ -38,28 +38,17 @@ fn map_error(err: arboard::Error) -> ClipboardError {
     }
 }
 
-/// The operating system clipboard, via arboard.
-pub struct SystemClipboard {
-    inner: arboard::Clipboard,
-}
+mod system;
+pub use system::SystemClipboard;
 
-impl SystemClipboard {
-    pub fn new() -> Result<Self, ClipboardError> {
-        arboard::Clipboard::new()
-            .map(|inner| Self { inner })
-            .map_err(map_error)
-    }
-}
-
-impl Clipboard for SystemClipboard {
-    fn read_text(&mut self) -> Result<String, ClipboardError> {
-        self.inner.get_text().map_err(map_error)
-    }
-
-    fn write_text(&mut self, text: &str) -> Result<(), ClipboardError> {
-        self.inner.set_text(text).map_err(map_error)
-    }
-}
+#[cfg(test)]
+const SAMPLES: &[&str] = &[
+    "สวัสดีครับ กำลังทดสอบ ที่นี่",
+    "line 1\nline 2",
+    "line 1\r\nline 2\r\n",
+    "😀 emoji",
+    "",
+];
 
 #[cfg(test)]
 #[derive(Default)]
@@ -82,14 +71,6 @@ impl Clipboard for MemoryClipboard {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const SAMPLES: &[&str] = &[
-        "สวัสดีครับ กำลังทดสอบ ที่นี่",
-        "line 1\nline 2",
-        "line 1\r\nline 2\r\n",
-        "😀 emoji",
-        "",
-    ];
 
     #[test]
     fn memory_clipboard_round_trips_unicode_and_multiline() {
@@ -126,17 +107,23 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "overwrites the real system clipboard; run with cargo test -- --ignored"]
-    fn system_clipboard_round_trips_unicode_and_multiline() {
-        let mut cb = SystemClipboard::new().unwrap();
-        let saved = cb.read_text().ok();
-        // Empty text is skipped: how Windows stores an empty CF_UNICODETEXT is outside FR-01.
-        for s in SAMPLES.iter().filter(|s| !s.is_empty()) {
-            cb.write_text(s).unwrap();
-            assert_eq!(cb.read_text().unwrap(), *s);
-        }
-        if let Some(prev) = saved {
-            let _ = cb.write_text(&prev);
-        }
+    fn maps_unsupported_and_conversion_errors() {
+        assert_eq!(
+            map_error(arboard::Error::ClipboardNotSupported),
+            ClipboardError::Unavailable("not supported")
+        );
+        assert_eq!(
+            map_error(arboard::Error::ConversionFailure),
+            ClipboardError::Unavailable("conversion failure")
+        );
+    }
+
+    #[test]
+    fn displays_fixed_messages() {
+        assert_eq!(ClipboardError::Empty.to_string(), "clipboard has no text");
+        assert_eq!(
+            ClipboardError::Unavailable("occupied").to_string(),
+            "clipboard unavailable: occupied"
+        );
     }
 }
