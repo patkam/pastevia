@@ -1,0 +1,10 @@
+#!/bin/sh
+# Runs the same checks as AGENTS.md before every commit. Skip once with: git commit --no-verify
+set -e
+pnpm lint
+pnpm exec tsc
+pnpm test
+cd src-tauri
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
