@@ -3,5 +3,10 @@
   "identifier": "default",
   "description": "Capability for the main window",
   "windows": ["main"],
-  "permissions": ["allow-read-clipboard", "allow-write-clipboard"]
+  "permissions": [
+    "allow-read-clipboard",
+    "allow-write-clipboard",
+    "allow-list-devices",
+    "allow-add-device"
+  ]
 }
