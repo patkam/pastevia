@@ -25,3 +25,6 @@ dist-ssr
 
 # Superpowers workspace
 .superpowers/
+
+# Local Claude Code config
+.claude/
