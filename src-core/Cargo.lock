@@ -2381,6 +2381,7 @@ dependencies = [
  "arboard",
  "mdns-sd",
  "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
  "uuid",

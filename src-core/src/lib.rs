@@ -1,6 +1,7 @@
 pub mod clipboard;
 pub mod commands;
 pub mod discovery;
+pub mod protocol;
 pub mod watcher;
 
 use clipboard::SystemClipboard;

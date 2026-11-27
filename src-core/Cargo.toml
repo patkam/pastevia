@@ -22,7 +22,8 @@ tauri = { version = "2", features = [] }
 arboard = { version = "3.7", default-features = false }
 mdns-sd = "0.22"
 serde = { version = "1", features = ["derive"] }
-uuid = { version = "1", features = ["v4"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
