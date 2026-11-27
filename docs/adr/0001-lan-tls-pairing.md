@@ -1,0 +1,105 @@
+# ADR 0001 — Authenticated TLS and pairing channel binding for LAN links
+
+- Status: accepted (PV-08 spike), 2026-11-27
+- Requirement: NFR-01 (authenticated encryption, keys in the OS credential
+  store, no content in logs); FR-03 (pairing confirmed on both devices)
+
+## Context
+
+Pastevia sends clipboard text between devices on the same LAN with no
+server and no accounts. PV-07 built a WebSocket transport that refused every
+non-loopback address because it was plaintext. PV-08 must pick the secure
+channel and the pairing check, without writing any cryptography of our own.
+
+## Threat model
+
+| Threat                                     | Control                                                                                                                                                          | Owner               |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| Untrusted device on the LAN connects       | Mutual TLS 1.3; client certificate mandatory; only pinned fingerprints accepted on normal links                                                                  | PV-08               |
+| MITM during pairing                        | TLS exporter channel binding differs on the two sides of a MITM (PV-08); users compare a commit-then-reveal code built on it (PV-09)                             | PV-08, PV-09        |
+| MITM after pairing                         | Pinned SHA-256 certificate fingerprint; the peer must prove the key with a TLS 1.3 signature                                                                     | PV-08               |
+| Replay of recorded traffic                 | TLS 1.3 fresh keys per connection, no 0-RTT, no session tickets used for early data; record sequence numbers inside a connection                                 | PV-08               |
+| Replay by a paired peer (same `messageId`) | Bounded message-id window                                                                                                                                        | Sync engine         |
+| mDNS spoofing                              | mDNS is only a hint; identity is the pinned certificate                                                                                                          | PV-05, PV-08        |
+| Clipboard poisoning, hostile data          | Strict decode, 64 KiB limit, frame caps, reject without crash (PV-06, PV-07); pairing links carry no envelopes                                                   | PV-06/07/08         |
+| Lost device                                | Revoke removes its pin                                                                                                                                           | PV-09               |
+| Key theft from disk                        | Private key in the OS credential store                                                                                                                           | PV-09               |
+| Leak through logs                          | Fixed error labels; `Fingerprint` Debug hides bytes; no text in errors                                                                                           | PV-06/07/08         |
+| Denial of service                          | Each TLS handshake under `connect_timeout`, up to 16 at once, so a silent peer cannot stall the listener; bounded queue; pairing rate limit and request lifetime | PV-07, PV-08, PV-09 |
+
+## Options
+
+1. **rustls (ring) + self-signed certificate per device + fingerprint
+   pinning + exporter channel binding (chosen).** Audited TLS stack;
+   tokio-tungstenite runs over it unchanged; only certificate comparison is
+   our code.
+2. Noise XX through `snow` + code. Simpler than X.509, but a second framing
+   layer under WebSocket and a less audited library. Kept as the fallback.
+3. Web PKI / CA. Impossible on a LAN without accounts.
+4. SPAKE2 with a typed 6-digit code. Defeats offline guessing by design,
+   but needs a less audited crate and our own binding of the PAKE key to
+   the TLS session. Declined by the project owner.
+5. Commit-then-reveal before showing a 6-digit code (the pattern of
+   Bluetooth numeric comparison and ZRTP). Required for the PV-09 code; see
+   below.
+6. A code read directly from the exporter (first 12-digit design). Declined
+   after review: see "Why the exporter alone is not a code".
+
+Crypto provider: `ring`. `aws-lc-rs` needs cmake and NASM on Windows.
+rustls is built without its `tls12` feature, so TLS 1.2 cannot be
+negotiated at all.
+
+## Decision
+
+- Each device has an ECDSA P-256 self-signed certificate (rcgen). Its
+  identity is the SHA-256 fingerprint of the certificate DER.
+- Every link is TLS 1.3 with mutual authentication. Custom verifiers accept
+  only an end-entity certificate whose fingerprint is pinned (normal links)
+  or any certificate (pairing links), and always delegate the handshake
+  signature to `rustls::crypto::verify_tls13_signature`, so a copied
+  certificate without its key fails.
+- Normal links can only be built from `Tls::pinned`; pairing mode is
+  crate-private and reachable only through `dial_pairing` and
+  `PairingListener`, which return a `PairingLink` with no envelope API.
+- A `PairingLink` exposes a 32-byte channel binding:
+  `export_keying_material(label "EXPORTER-pastevia-pair-v1", no context)`.
+  It is equal on both ends only without a man in the middle. PV-08 shows no
+  code to users.
+
+### Why the exporter alone is not a code
+
+A man in the middle that plays the server to device A sees A's ClientHello
+first. It can then vary its own handshake cheaply, for example the ECDSA
+nonce of its CertificateVerify signature or an Ed25519 certificate, and every
+variation gives a new exporter. At 10^8 to 10^9 tries per second within A's
+5 s deadline, a 12-digit code taken from the exporter would match B's in
+roughly 0.05 % to 0.5 % of attempts; a 6-digit one almost always. A hash of
+the two fingerprints (the first sketch on the architecture page) is worse:
+it can be ground offline with no deadline.
+
+So the comparison code must come from a step the attacker cannot grind:
+in PV-09, after the TLS handshake, the initiator commits to a random nonce
+(SHA-256), the responder sends its nonce, the initiator reveals, and the
+code is derived from the channel binding and both nonces. Each side then
+commits before it sees the other's value, so a man in the middle gets one
+guess per attempt (1 in 10^6 for 6 digits), which the pairing rate limit
+bounds. SPAKE2 (option 4) stays the alternative.
+
+## Required before pairing reaches users (PV-09)
+
+- Identity stored in the OS credential store, not regenerated per run.
+- Pair request and response messages, the commit-then-reveal comparison
+  code above, user confirmation on both devices.
+- Rate limit and lifetime on pairing requests.
+- Bind the peer's `originDeviceId` to its pinned fingerprint.
+- Revoke: remove the pin and drop open links.
+
+## Consequences
+
+- No plaintext path remains in the transport; the PV-07 loopback barrier is
+  replaced by "authenticated TLS or no link".
+- New dependencies: rustls 0.23, tokio-rustls 0.26, rcgen 0.14, ring 0.17
+  (Apache-2.0/MIT/ISC family; compatible with MIT distribution).
+- PV-08 has no user-visible code; PV-09 owns the code and its review.
+- `Listener::accept` runs TLS handshakes side by side (16 at once); the
+  WebSocket step after TLS is sequential, so only a pinned peer can hold it.

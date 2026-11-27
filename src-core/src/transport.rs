@@ -14,8 +14,10 @@ use uuid::Uuid;
 
 use crate::protocol::{Body, Envelope, MAX_TEXT_BYTES, Reason};
 
+mod tls;
 mod ws;
-pub use ws::{Listener, WsLink, dial};
+pub use tls::{Fingerprint, Identity, Tls};
+pub use ws::{Listener, PairingLink, PairingListener, WsLink, dial, dial_pairing};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -65,7 +67,7 @@ impl Backoff {
 /// Fixed labels only, so no address or clipboard text reaches a message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransportError {
-    Insecure,
+    Untrusted,
     Timeout,
     Closed,
     Io,
@@ -77,7 +79,7 @@ pub enum TransportError {
 impl fmt::Display for TransportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Insecure => "insecure address",
+            Self::Untrusted => "untrusted peer",
             Self::Timeout => "timed out",
             Self::Closed => "closed",
             Self::Io => "i/o error",
@@ -703,7 +705,7 @@ mod tests {
 
     #[test]
     fn errors_show_fixed_labels() {
-        assert_eq!(TransportError::Insecure.to_string(), "insecure address");
+        assert_eq!(TransportError::Untrusted.to_string(), "untrusted peer");
         assert_eq!(
             TransportError::Rejected(Reason::TooLarge).to_string(),
             "rejected"

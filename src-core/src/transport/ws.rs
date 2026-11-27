@@ -1,17 +1,23 @@
-//! WebSocket adapter over `tokio-tungstenite`. Plaintext `ws://`, so every
-//! address must be loopback until PV-08 adds TLS and pairing.
+//! WebSocket adapter over `tokio-tungstenite`, always inside mutually
+//! authenticated TLS 1.3 (`tls.rs`). There is no plaintext path: a link
+//! exists only once the peer's certificate is trusted and proven.
 
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::net::SocketAddr;
 
 use futures_util::{SinkExt, StreamExt};
+use rustls::AlertDescription;
+use rustls::pki_types::ServerName;
 use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinSet;
 use tokio::time::timeout;
+use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::error::{Error as WsError, ProtocolError};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{WebSocketStream, accept_async_with_config, client_async_with_config};
 
+use super::tls::{Fingerprint, Identity, SERVER_NAME, Tls, Trust, peer_fingerprint};
 use super::{Config, Link, TransportError};
 use crate::protocol::{Envelope, MAX_FRAME, decode, encode};
 
@@ -21,12 +27,29 @@ fn ws_config() -> WebSocketConfig {
         .max_frame_size(Some(MAX_FRAME))
 }
 
-/// The plaintext barrier: nothing but loopback until the link is encrypted.
-fn loopback_only(addr: SocketAddr) -> Result<(), TransportError> {
-    if addr.ip().is_loopback() {
-        Ok(())
+/// True when TLS failed because a certificate was refused, by us or (through
+/// an alert) by the peer.
+fn untrusted(io: &io::Error) -> bool {
+    matches!(
+        io.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()),
+        Some(
+            rustls::Error::InvalidCertificate(_)
+                | rustls::Error::NoCertificatesPresented
+                | rustls::Error::AlertReceived(
+                    AlertDescription::BadCertificate
+                        | AlertDescription::CertificateRequired
+                        | AlertDescription::UnknownCA
+                )
+        )
+    )
+}
+
+/// Maps I/O and TLS errors to fixed labels; their text is dropped.
+fn io_err(io: io::Error) -> TransportError {
+    if untrusted(&io) {
+        TransportError::Untrusted
     } else {
-        Err(TransportError::Insecure)
+        TransportError::Io
     }
 }
 
@@ -36,6 +59,7 @@ fn map_err(e: WsError) -> TransportError {
         WsError::ConnectionClosed
         | WsError::AlreadyClosed
         | WsError::Protocol(ProtocolError::ResetWithoutClosingHandshake) => TransportError::Closed,
+        WsError::Io(io) if untrusted(&io) => TransportError::Untrusted,
         WsError::Io(io)
             if matches!(
                 io.kind(),
@@ -52,63 +76,218 @@ fn map_err(e: WsError) -> TransportError {
 }
 
 pub struct WsLink {
-    ws: WebSocketStream<TcpStream>,
+    ws: WebSocketStream<TlsStream<TcpStream>>,
     own_id: String,
+    peer: Fingerprint,
 }
 
-pub async fn dial(addr: SocketAddr, own_id: &str, cfg: &Config) -> Result<WsLink, TransportError> {
-    loopback_only(addr)?;
+impl WsLink {
+    fn new(
+        ws: WebSocketStream<TlsStream<TcpStream>>,
+        own_id: &str,
+    ) -> Result<Self, TransportError> {
+        let peer = peer_fingerprint(ws.get_ref().get_ref().1.peer_certificates())
+            .ok_or(TransportError::Untrusted)?;
+        Ok(Self {
+            ws,
+            own_id: own_id.to_owned(),
+            peer,
+        })
+    }
+
+    /// The fingerprint of the certificate the peer proved it holds.
+    pub fn peer_fingerprint(&self) -> Fingerprint {
+        self.peer
+    }
+}
+
+/// TCP and the TLS client handshake; shared with pairing links.
+pub(crate) async fn tls_connect(
+    addr: SocketAddr,
+    tls: &Tls,
+) -> Result<tokio_rustls::client::TlsStream<TcpStream>, TransportError> {
+    let tcp = TcpStream::connect(addr)
+        .await
+        .map_err(|_| TransportError::Io)?;
+    let name = ServerName::try_from(SERVER_NAME).expect("fixed name is valid");
+    TlsConnector::from(tls.client())
+        .connect(name, tcp)
+        .await
+        .map_err(io_err)
+}
+
+pub async fn dial(
+    addr: SocketAddr,
+    own_id: &str,
+    tls: &Tls,
+    cfg: &Config,
+) -> Result<WsLink, TransportError> {
     let connect = async {
-        let tcp = TcpStream::connect(addr)
-            .await
-            .map_err(|_| TransportError::Io)?;
-        let (ws, _) = client_async_with_config(format!("ws://{addr}/"), tcp, Some(ws_config()))
-            .await
-            .map_err(map_err)?;
-        Ok(ws)
+        let stream = TlsStream::Client(tls_connect(addr, tls).await?);
+        let (ws, _) =
+            client_async_with_config(format!("wss://{SERVER_NAME}/"), stream, Some(ws_config()))
+                .await
+                .map_err(map_err)?;
+        WsLink::new(ws, own_id)
     };
-    let ws = timeout(cfg.connect_timeout, connect)
+    timeout(cfg.connect_timeout, connect)
+        .await
+        .map_err(|_| TransportError::Timeout)?
+}
+
+/// Exporter label for the pairing channel binding; both sides use the same.
+const PAIR_LABEL: &[u8] = b"EXPORTER-pastevia-pair-v1";
+
+/// A TLS link opened in pairing mode: any certificate, so no `Link` impl and
+/// no envelopes. It exposes the channel binding PV-09 must feed into a
+/// commit-then-reveal comparison code (ADR 0001); the binding alone must not
+/// be shown to users as a short code, since a man in the middle can grind it.
+pub struct PairingLink {
+    _stream: TlsStream<TcpStream>,
+    binding: [u8; 32],
+    peer: Fingerprint,
+}
+
+impl PairingLink {
+    fn new(stream: TlsStream<TcpStream>) -> Result<Self, TransportError> {
+        let mut exporter = [0; 32];
+        let (peer, exported) = match &stream {
+            TlsStream::Client(s) => {
+                let c = s.get_ref().1;
+                (
+                    peer_fingerprint(c.peer_certificates()),
+                    c.export_keying_material(&mut exporter, PAIR_LABEL, None)
+                        .is_ok(),
+                )
+            }
+            TlsStream::Server(s) => {
+                let c = s.get_ref().1;
+                (
+                    peer_fingerprint(c.peer_certificates()),
+                    c.export_keying_material(&mut exporter, PAIR_LABEL, None)
+                        .is_ok(),
+                )
+            }
+        };
+        if !exported {
+            return Err(TransportError::Io);
+        }
+        Ok(Self {
+            _stream: stream,
+            binding: exporter,
+            peer: peer.ok_or(TransportError::Untrusted)?,
+        })
+    }
+
+    /// 32 bytes of the TLS exporter: equal on both ends only when no one
+    /// sits in the middle.
+    pub fn channel_binding(&self) -> [u8; 32] {
+        self.binding
+    }
+
+    pub fn peer_fingerprint(&self) -> Fingerprint {
+        self.peer
+    }
+}
+
+pub async fn dial_pairing(
+    addr: SocketAddr,
+    identity: &Identity,
+    cfg: &Config,
+) -> Result<PairingLink, TransportError> {
+    let tls = Tls::new(identity, Trust::Pairing);
+    let stream = timeout(cfg.connect_timeout, tls_connect(addr, &tls))
         .await
         .map_err(|_| TransportError::Timeout)??;
-    Ok(WsLink {
-        ws,
-        own_id: own_id.to_owned(),
-    })
+    PairingLink::new(TlsStream::Client(stream))
 }
+
+/// Accepts pairing links only; it has no way to produce a `WsLink`.
+pub struct PairingListener(Listener);
+
+impl PairingListener {
+    pub async fn bind(addr: SocketAddr, identity: &Identity) -> Result<Self, TransportError> {
+        Listener::bind(addr, &Tls::new(identity, Trust::Pairing))
+            .await
+            .map(Self)
+    }
+
+    pub fn local_addr(&self) -> SocketAddr {
+        self.0.local_addr()
+    }
+
+    pub async fn accept(&self, cfg: &Config) -> Result<PairingLink, TransportError> {
+        PairingLink::new(TlsStream::Server(self.0.tls_accept(cfg).await?))
+    }
+}
+
+/// TLS handshakes a listener runs at once; a silent peer holds one slot for
+/// at most `connect_timeout`, not the whole listener.
+const MAX_HANDSHAKES: usize = 16;
+
+type Handshake = Result<tokio_rustls::server::TlsStream<TcpStream>, TransportError>;
 
 pub struct Listener {
     tcp: TcpListener,
     addr: SocketAddr,
+    acceptor: TlsAcceptor,
+    pending: tokio::sync::Mutex<JoinSet<Handshake>>,
 }
 
 impl Listener {
-    pub async fn bind(addr: SocketAddr) -> Result<Self, TransportError> {
-        loopback_only(addr)?;
+    /// Any address: the link is authenticated TLS or nothing.
+    pub async fn bind(addr: SocketAddr, tls: &Tls) -> Result<Self, TransportError> {
         let tcp = TcpListener::bind(addr)
             .await
             .map_err(|_| TransportError::Io)?;
         let addr = tcp.local_addr().map_err(|_| TransportError::Io)?;
-        Ok(Self { tcp, addr })
+        Ok(Self {
+            tcp,
+            addr,
+            acceptor: TlsAcceptor::from(tls.server()),
+            pending: tokio::sync::Mutex::new(JoinSet::new()),
+        })
     }
 
     pub fn local_addr(&self) -> SocketAddr {
         self.addr
     }
 
-    /// Waits for a client, then runs the handshake under `connect_timeout`.
+    /// The next finished TLS server handshake, ok or not; shared with
+    /// pairing links. Handshakes run side by side, each under
+    /// `connect_timeout`, so one slow peer cannot stall the others.
+    pub(crate) async fn tls_accept(&self, cfg: &Config) -> Handshake {
+        let mut pending = self.pending.lock().await;
+        loop {
+            let room = pending.len() < MAX_HANDSHAKES;
+            tokio::select! {
+                Some(done) = pending.join_next() => return done.unwrap_or(Err(TransportError::Io)),
+                r = self.tcp.accept(), if room => {
+                    let (tcp, _) = r.map_err(|_| TransportError::Io)?;
+                    let acceptor = self.acceptor.clone();
+                    let limit = cfg.connect_timeout;
+                    pending.spawn(async move {
+                        timeout(limit, acceptor.accept(tcp))
+                            .await
+                            .map_err(|_| TransportError::Timeout)?
+                            .map_err(io_err)
+                    });
+                }
+            }
+        }
+    }
+
+    /// Waits for a client, then runs TLS and WebSocket under `connect_timeout`.
     pub async fn accept(&self, own_id: &str, cfg: &Config) -> Result<WsLink, TransportError> {
-        let (tcp, _) = self.tcp.accept().await.map_err(|_| TransportError::Io)?;
+        let stream = TlsStream::Server(self.tls_accept(cfg).await?);
         let ws = timeout(
             cfg.connect_timeout,
-            accept_async_with_config(tcp, Some(ws_config())),
+            accept_async_with_config(stream, Some(ws_config())),
         )
         .await
         .map_err(|_| TransportError::Timeout)?
         .map_err(map_err)?;
-        Ok(WsLink {
-            ws,
-            own_id: own_id.to_owned(),
-        })
+        WsLink::new(ws, own_id)
     }
 }
 
@@ -147,11 +326,17 @@ impl Link for WsLink {
 mod tests {
     use super::*;
     use crate::protocol::{Body, Reason, decode};
+    use crate::transport::tls::{Identity, Tls, Trust, Verifier};
     use crate::transport::{Config, Link, Outbox, run_receiver, run_sender};
+    use crate::transport::{PairingListener, dial_pairing};
     use futures_util::{SinkExt, StreamExt};
+    use rustls::client::ResolvesClientCert;
+    use rustls::sign::CertifiedKey;
+    use std::sync::Arc;
     use std::time::Duration;
     use tokio::net::TcpStream;
     use tokio::sync::mpsc;
+    use tokio_rustls::TlsConnector;
     use tokio_tungstenite::tungstenite::Message;
 
     const ID: &str = "0123456789abcdef0123456789abcdef";
@@ -161,18 +346,74 @@ mod tests {
         "127.0.0.1:0".parse().unwrap()
     }
 
-    async fn raw_client(addr: SocketAddr) -> tokio_tungstenite::WebSocketStream<TcpStream> {
+    /// Client `a` and server `b`, each pinning the other.
+    fn pinned_pair() -> (Identity, Identity, Tls, Tls) {
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let ta = Tls::pinned(&a, vec![b.fingerprint()]);
+        let tb = Tls::pinned(&b, vec![a.fingerprint()]);
+        (a, b, ta, tb)
+    }
+
+    async fn raw_client(
+        addr: SocketAddr,
+        tls: &Tls,
+    ) -> tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>> {
         let tcp = TcpStream::connect(addr).await.unwrap();
-        tokio_tungstenite::client_async(format!("ws://{addr}/"), tcp)
+        let name = ServerName::try_from(SERVER_NAME).unwrap();
+        let stream = TlsConnector::from(tls.client())
+            .connect(name, tcp)
+            .await
+            .unwrap();
+        tokio_tungstenite::client_async(format!("wss://{SERVER_NAME}/"), stream)
             .await
             .unwrap()
             .0
     }
 
+    /// A TLS 1.3 client that trusts any server and uses `resolver` for its
+    /// own certificate.
+    fn custom_client(resolver: Arc<dyn ResolvesClientCert>) -> Arc<rustls::ClientConfig> {
+        let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(Verifier::new(Trust::Pairing)))
+        .with_client_cert_resolver(resolver);
+        Arc::new(cfg)
+    }
+
+    /// Presents one fixed certificate and key, without checking they match.
+    #[derive(Debug)]
+    struct Fixed(Option<Arc<CertifiedKey>>);
+
+    impl ResolvesClientCert for Fixed {
+        fn resolve(&self, _: &[&[u8]], _: &[rustls::SignatureScheme]) -> Option<Arc<CertifiedKey>> {
+            self.0.clone()
+        }
+        fn has_certs(&self) -> bool {
+            self.0.is_some()
+        }
+    }
+
+    /// Runs a TLS client handshake and one read, so the server gets to check
+    /// the client certificate. The client's own result does not matter here.
+    async fn tls_handshake(addr: SocketAddr, cfg: Arc<rustls::ClientConfig>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        let name = ServerName::try_from(SERVER_NAME).unwrap();
+        if let Ok(mut s) = TlsConnector::from(cfg).connect(name, tcp).await {
+            let _ = s.write_all(b"GET / HTTP/1.1\r\n\r\n").await;
+            let _ = s.read(&mut [0; 16]).await;
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
-    async fn round_trip_over_loopback() {
+    async fn round_trip_over_tls() {
         let cfg = Config::default();
-        let listener = Listener::bind(local()).await.unwrap();
+        let (_, _, ta, tb) = pinned_pair();
+        let listener = Listener::bind(local(), &tb).await.unwrap();
         let addr = listener.local_addr();
         let (tx, mut rx) = mpsc::channel(4);
         tokio::spawn(async move {
@@ -189,24 +430,112 @@ mod tests {
             }
         };
         tokio::select! {
-            e = run_sender(|| dial(addr, ID, &cfg), &outbox, ID, &cfg) => panic!("{e}"),
+            e = run_sender(|| dial(addr, ID, &ta, &cfg), &outbox, ID, &cfg) => panic!("{e}"),
             () = body => {}
         }
     }
 
     #[tokio::test]
-    async fn rejects_non_loopback() {
+    async fn link_reports_peer_fingerprint() {
         let cfg = Config::default();
-        let lan = "192.168.1.5:47321".parse().unwrap();
+        let (a, b, ta, tb) = pinned_pair();
+        let listener = Listener::bind(local(), &tb).await.unwrap();
+        let addr = listener.local_addr();
+        let server = tokio::spawn(async move { listener.accept(PEER, &cfg).await.unwrap() });
+        let client = dial(addr, ID, &ta, &cfg).await.unwrap();
+        assert_eq!(client.peer_fingerprint(), b.fingerprint());
+        assert_eq!(server.await.unwrap().peer_fingerprint(), a.fingerprint());
+    }
+
+    #[tokio::test]
+    async fn pinned_client_refuses_other_server() {
+        let cfg = Config::default();
+        let (_, _, _, tb) = pinned_pair();
+        let other = Identity::generate();
+        let tc = Tls::pinned(&Identity::generate(), vec![other.fingerprint()]);
+        let listener = Listener::bind(local(), &tb).await.unwrap();
+        let addr = listener.local_addr();
+        tokio::spawn(async move { listener.accept(PEER, &cfg).await });
         assert!(matches!(
-            dial(lan, ID, &cfg).await,
-            Err(TransportError::Insecure)
+            dial(addr, ID, &tc, &cfg).await,
+            Err(TransportError::Untrusted)
         ));
+    }
+
+    #[tokio::test]
+    async fn unknown_client_is_untrusted_on_both_sides() {
+        let cfg = Config::default();
+        let (_, b, _, tb) = pinned_pair();
+        let tc = Tls::pinned(&Identity::generate(), vec![b.fingerprint()]);
+        let listener = Listener::bind(local(), &tb).await.unwrap();
+        let addr = listener.local_addr();
+        let server = tokio::spawn(async move { listener.accept(PEER, &cfg).await });
+        assert!(matches!(
+            dial(addr, ID, &tc, &cfg).await,
+            Err(TransportError::Untrusted)
+        ));
+        assert!(matches!(
+            server.await.unwrap(),
+            Err(TransportError::Untrusted)
+        ));
+    }
+
+    #[tokio::test]
+    async fn server_refuses_client_without_cert() {
+        let cfg = Config::default();
+        let (_, _, _, tb) = pinned_pair();
+        let listener = Listener::bind(local(), &tb).await.unwrap();
+        let addr = listener.local_addr();
+        let server = tokio::spawn(async move { listener.accept(PEER, &cfg).await });
+        tls_handshake(addr, custom_client(Arc::new(Fixed(None)))).await;
+        assert!(matches!(
+            server.await.unwrap(),
+            Err(TransportError::Untrusted)
+        ));
+    }
+
+    #[tokio::test]
+    async fn cert_without_its_key_is_refused() {
+        let cfg = Config::default();
+        let (a, _, _, tb) = pinned_pair();
+        let thief = Identity::generate();
+        let key = rustls::crypto::ring::default_provider()
+            .key_provider
+            .load_private_key(thief.key())
+            .unwrap();
+        // a's pinned certificate, signed with the thief's key.
+        let stolen = CertifiedKey::new(vec![a.cert.clone()], key);
+        let listener = Listener::bind(local(), &tb).await.unwrap();
+        let addr = listener.local_addr();
+        let server = tokio::spawn(async move { listener.accept(PEER, &cfg).await });
+        tls_handshake(addr, custom_client(Arc::new(Fixed(Some(Arc::new(stolen)))))).await;
+        assert!(matches!(
+            server.await.unwrap(),
+            Err(TransportError::Untrusted)
+        ));
+    }
+
+    #[tokio::test]
+    async fn plaintext_client_is_refused() {
+        let cfg = Config::default();
+        let (_, _, _, tb) = pinned_pair();
+        let listener = Listener::bind(local(), &tb).await.unwrap();
+        let addr = listener.local_addr();
+        let server = tokio::spawn(async move { listener.accept(PEER, &cfg).await });
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        assert!(
+            tokio_tungstenite::client_async(format!("ws://{addr}/"), tcp)
+                .await
+                .is_err()
+        );
+        assert!(server.await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn binds_lan_address() {
+        let (_, _, _, tb) = pinned_pair();
         let any = "0.0.0.0:0".parse().unwrap();
-        assert!(matches!(
-            Listener::bind(any).await,
-            Err(TransportError::Insecure)
-        ));
+        assert!(Listener::bind(any, &tb).await.is_ok());
     }
 
     #[tokio::test]
@@ -215,11 +544,12 @@ mod tests {
             connect_timeout: Duration::from_millis(200),
             ..Config::default()
         };
+        let (_, _, ta, _) = pinned_pair();
         // Bound but never accepted: TCP connects, the handshake never answers.
         let silent = tokio::net::TcpListener::bind(local()).await.unwrap();
         let addr = silent.local_addr().unwrap();
         assert!(matches!(
-            dial(addr, ID, &cfg).await,
+            dial(addr, ID, &ta, &cfg).await,
             Err(TransportError::Timeout)
         ));
     }
@@ -227,12 +557,13 @@ mod tests {
     #[tokio::test]
     async fn closed_when_peer_drops() {
         let cfg = Config::default();
-        let listener = Listener::bind(local()).await.unwrap();
+        let (_, _, ta, tb) = pinned_pair();
+        let listener = Listener::bind(local(), &tb).await.unwrap();
         let addr = listener.local_addr();
         let server = tokio::spawn(async move {
             drop(listener.accept(PEER, &cfg).await.unwrap());
         });
-        let mut client = dial(addr, ID, &cfg).await.unwrap();
+        let mut client = dial(addr, ID, &ta, &cfg).await.unwrap();
         server.await.unwrap();
         assert!(matches!(client.recv().await, Err(TransportError::Closed)));
     }
@@ -240,13 +571,14 @@ mod tests {
     #[tokio::test]
     async fn malformed_frame_gets_reject() {
         let cfg = Config::default();
-        let listener = Listener::bind(local()).await.unwrap();
+        let (_, _, ta, tb) = pinned_pair();
+        let listener = Listener::bind(local(), &tb).await.unwrap();
         let addr = listener.local_addr();
         let server = tokio::spawn(async move {
             let mut link = listener.accept(PEER, &cfg).await.unwrap();
             link.recv().await
         });
-        let mut raw = raw_client(addr).await;
+        let mut raw = raw_client(addr, &ta).await;
         raw.send(Message::text("{")).await.unwrap();
         assert!(matches!(
             server.await.unwrap(),
@@ -268,15 +600,143 @@ mod tests {
     #[tokio::test]
     async fn oversized_frame_is_refused() {
         let cfg = Config::default();
-        let listener = Listener::bind(local()).await.unwrap();
+        let (_, _, ta, tb) = pinned_pair();
+        let listener = Listener::bind(local(), &tb).await.unwrap();
         let addr = listener.local_addr();
         let server = tokio::spawn(async move {
             let mut link = listener.accept(PEER, &cfg).await.unwrap();
             link.recv().await
         });
-        let mut raw = raw_client(addr).await;
+        let mut raw = raw_client(addr, &ta).await;
         let big = "a".repeat(crate::protocol::MAX_FRAME + 1);
         let _ = raw.send(Message::text(big)).await;
         assert!(server.await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn honest_pair_sees_same_binding() {
+        let cfg = Config::default();
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let listener = PairingListener::bind(local(), &b).await.unwrap();
+        let addr = listener.local_addr();
+        let server = tokio::spawn(async move { listener.accept(&cfg).await.unwrap() });
+        let client = dial_pairing(addr, &a, &cfg).await.unwrap();
+        let server = server.await.unwrap();
+        assert_eq!(client.channel_binding(), server.channel_binding());
+        assert_eq!(client.peer_fingerprint(), b.fingerprint());
+        assert_eq!(server.peer_fingerprint(), a.fingerprint());
+    }
+
+    #[tokio::test]
+    async fn mitm_proxy_gets_different_bindings() {
+        let cfg = Config::default();
+        let (a, b, m) = (
+            Identity::generate(),
+            Identity::generate(),
+            Identity::generate(),
+        );
+        let lb = PairingListener::bind(local(), &b).await.unwrap();
+        let b_addr = lb.local_addr();
+        let lm = PairingListener::bind(local(), &m).await.unwrap();
+        let m_addr = lm.local_addr();
+        let at_b = tokio::spawn(async move { lb.accept(&cfg).await.unwrap() });
+        // The attacker answers A and dials B with its own identity.
+        let mitm = tokio::spawn(async move {
+            let to_a = lm.accept(&cfg).await.unwrap();
+            let to_b = dial_pairing(b_addr, &m, &cfg).await.unwrap();
+            (to_a, to_b)
+        });
+        let at_a = dial_pairing(m_addr, &a, &cfg).await.unwrap();
+        let _held = mitm.await.unwrap();
+        let at_b = at_b.await.unwrap();
+        assert_ne!(at_a.channel_binding(), at_b.channel_binding());
+        assert_ne!(at_a.peer_fingerprint(), b.fingerprint());
+        assert_ne!(at_b.peer_fingerprint(), a.fingerprint());
+    }
+
+    /// Forwards one TCP connection to `to` and records every byte the
+    /// client sent.
+    async fn recording_proxy(to: SocketAddr) -> (SocketAddr, Arc<std::sync::Mutex<Vec<u8>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let front = tokio::net::TcpListener::bind(local()).await.unwrap();
+        let addr = front.local_addr().unwrap();
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let rec = log.clone();
+        tokio::spawn(async move {
+            let (client, _) = front.accept().await.unwrap();
+            let server = TcpStream::connect(to).await.unwrap();
+            let (mut cr, mut cw) = client.into_split();
+            let (mut sr, mut sw) = server.into_split();
+            tokio::spawn(async move { tokio::io::copy(&mut sr, &mut cw).await });
+            let mut buf = [0; 4096];
+            while let Ok(n @ 1..) = cr.read(&mut buf).await {
+                rec.lock().unwrap().extend_from_slice(&buf[..n]);
+                if sw.write_all(&buf[..n]).await.is_err() {
+                    break;
+                }
+            }
+        });
+        (addr, log)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn replayed_bytes_fail_handshake() {
+        use tokio::io::AsyncWriteExt;
+        let cfg = Config::default();
+        let (_, _, ta, tb) = pinned_pair();
+        let listener = Arc::new(Listener::bind(local(), &tb).await.unwrap());
+        let target = listener.local_addr();
+        let (proxy, log) = recording_proxy(target).await;
+        let (tx, mut rx) = mpsc::channel(4);
+        let first = listener.clone();
+        let tx1 = tx.clone();
+        tokio::spawn(async move {
+            let link = first.accept(PEER, &cfg).await.unwrap();
+            run_receiver(link, PEER, &cfg, tx1).await
+        });
+        let outbox = Outbox::new(4);
+        outbox.push("secret".into()).unwrap();
+        let body = async {
+            assert_eq!(rx.recv().await.unwrap(), "secret");
+            while !outbox.is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            e = run_sender(|| dial(proxy, ID, &ta, &cfg), &outbox, ID, &cfg) => panic!("{e}"),
+            () = body => {}
+        }
+        let recorded = log.lock().unwrap().clone();
+        assert!(!recorded.is_empty());
+        // Replay the whole recorded client side on a fresh connection.
+        let second = tokio::spawn(async move {
+            match listener.accept(PEER, &cfg).await {
+                Ok(link) => run_receiver(link, PEER, &cfg, tx).await,
+                Err(e) => e,
+            }
+        });
+        let mut replay = TcpStream::connect(target).await.unwrap();
+        let _ = replay.write_all(&recorded).await;
+        let ended = tokio::time::timeout(Duration::from_secs(2), second).await;
+        // The listener refuses the replay at once; a working replay would
+        // run the receiver past this timeout.
+        assert!(ended.expect("replay was not refused").is_ok());
+        assert!(rx.try_recv().is_err(), "replay delivered a message");
+    }
+
+    #[tokio::test]
+    async fn silent_connection_does_not_block_accept() {
+        let cfg = Config::default();
+        let (_, _, ta, tb) = pinned_pair();
+        let listener = Listener::bind(local(), &tb).await.unwrap();
+        let addr = listener.local_addr();
+        let server = tokio::spawn(async move { listener.accept(PEER, &cfg).await });
+        // Connects and never speaks: must not hold the listener for 5 s.
+        let _silent = TcpStream::connect(addr).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let client = tokio::time::timeout(Duration::from_secs(1), dial(addr, ID, &ta, &cfg)).await;
+        assert!(client.expect("dial blocked by a silent peer").is_ok());
+        let accepted = tokio::time::timeout(Duration::from_secs(1), server).await;
+        assert!(accepted.expect("accept blocked").unwrap().is_ok());
     }
 }
