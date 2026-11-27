@@ -18,7 +18,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{WebSocketStream, accept_async_with_config, client_async_with_config};
 
 use super::tls::{Fingerprint, Identity, SERVER_NAME, Tls, Trust, peer_fingerprint};
-use super::{Config, Link, TransportError};
+use super::{Config, Link, Peers, TransportError};
 use crate::protocol::{Envelope, MAX_FRAME, decode, encode};
 
 fn ws_config() -> WebSocketConfig {
@@ -79,12 +79,14 @@ pub struct WsLink {
     ws: WebSocketStream<TlsStream<TcpStream>>,
     own_id: String,
     peer: Fingerprint,
+    peers: Peers,
 }
 
 impl WsLink {
     fn new(
         ws: WebSocketStream<TlsStream<TcpStream>>,
         own_id: &str,
+        peers: Option<Peers>,
     ) -> Result<Self, TransportError> {
         let peer = peer_fingerprint(ws.get_ref().get_ref().1.peer_certificates())
             .ok_or(TransportError::Untrusted)?;
@@ -92,12 +94,22 @@ impl WsLink {
             ws,
             own_id: own_id.to_owned(),
             peer,
+            peers: peers.ok_or(TransportError::Untrusted)?,
         })
     }
 
     /// The fingerprint of the certificate the peer proved it holds.
     pub fn peer_fingerprint(&self) -> Fingerprint {
         self.peer
+    }
+
+    /// Closes the link once the peer has been revoked.
+    async fn still_trusted(&mut self) -> Result<(), TransportError> {
+        if self.peers.contains(&self.peer) {
+            return Ok(());
+        }
+        let _ = self.ws.close(None).await;
+        Err(TransportError::Untrusted)
     }
 }
 
@@ -128,7 +140,7 @@ pub async fn dial(
             client_async_with_config(format!("wss://{SERVER_NAME}/"), stream, Some(ws_config()))
                 .await
                 .map_err(map_err)?;
-        WsLink::new(ws, own_id)
+        WsLink::new(ws, own_id, tls.peers.clone())
     };
     timeout(cfg.connect_timeout, connect)
         .await
@@ -143,13 +155,13 @@ const PAIR_LABEL: &[u8] = b"EXPORTER-pastevia-pair-v1";
 /// commit-then-reveal comparison code (ADR 0001); the binding alone must not
 /// be shown to users as a short code, since a man in the middle can grind it.
 pub struct PairingLink {
-    _stream: TlsStream<TcpStream>,
+    pub(crate) stream: TlsStream<TcpStream>,
     binding: [u8; 32],
     peer: Fingerprint,
 }
 
 impl PairingLink {
-    fn new(stream: TlsStream<TcpStream>) -> Result<Self, TransportError> {
+    pub(crate) fn new(stream: TlsStream<TcpStream>) -> Result<Self, TransportError> {
         let mut exporter = [0; 32];
         let (peer, exported) = match &stream {
             TlsStream::Client(s) => {
@@ -173,7 +185,7 @@ impl PairingLink {
             return Err(TransportError::Io);
         }
         Ok(Self {
-            _stream: stream,
+            stream,
             binding: exporter,
             peer: peer.ok_or(TransportError::Untrusted)?,
         })
@@ -203,7 +215,7 @@ pub async fn dial_pairing(
 }
 
 /// Accepts pairing links only; it has no way to produce a `WsLink`.
-pub struct PairingListener(Listener);
+pub struct PairingListener(pub(crate) Listener);
 
 impl PairingListener {
     pub async fn bind(addr: SocketAddr, identity: &Identity) -> Result<Self, TransportError> {
@@ -231,6 +243,7 @@ pub struct Listener {
     tcp: TcpListener,
     addr: SocketAddr,
     acceptor: TlsAcceptor,
+    peers: Option<Peers>,
     pending: tokio::sync::Mutex<JoinSet<Handshake>>,
 }
 
@@ -245,6 +258,7 @@ impl Listener {
             tcp,
             addr,
             acceptor: TlsAcceptor::from(tls.server()),
+            peers: tls.peers.clone(),
             pending: tokio::sync::Mutex::new(JoinSet::new()),
         })
     }
@@ -287,12 +301,13 @@ impl Listener {
         .await
         .map_err(|_| TransportError::Timeout)?
         .map_err(map_err)?;
-        WsLink::new(ws, own_id)
+        WsLink::new(ws, own_id, self.peers.clone())
     }
 }
 
 impl Link for WsLink {
     async fn send(&mut self, e: &Envelope) -> Result<(), TransportError> {
+        self.still_trusted().await?;
         let json = String::from_utf8(encode(e)).expect("serde_json writes UTF-8");
         self.ws.send(Message::text(json)).await.map_err(map_err)
     }
@@ -311,7 +326,11 @@ impl Link for WsLink {
                 Message::Close(_) => return Err(TransportError::Closed),
                 _ => continue,
             };
+            self.still_trusted().await?;
             return match decoded {
+                Ok(e) if e.origin_device_id != self.peer.device_id() => {
+                    Err(TransportError::Untrusted)
+                }
                 Ok(e) => Ok(e),
                 Err(r) => {
                     self.send(&r.reply(&self.own_id, 0)).await?;
@@ -326,9 +345,11 @@ impl Link for WsLink {
 mod tests {
     use super::*;
     use crate::protocol::{Body, Reason, decode};
+    use crate::transport::peers::pins;
     use crate::transport::tls::{Identity, Tls, Trust, Verifier};
     use crate::transport::{Config, Link, Outbox, run_receiver, run_sender};
     use crate::transport::{PairingListener, dial_pairing};
+    use crate::transport::{Peer, Peers};
     use futures_util::{SinkExt, StreamExt};
     use rustls::client::ResolvesClientCert;
     use rustls::sign::CertifiedKey;
@@ -349,8 +370,8 @@ mod tests {
     /// Client `a` and server `b`, each pinning the other.
     fn pinned_pair() -> (Identity, Identity, Tls, Tls) {
         let (a, b) = (Identity::generate(), Identity::generate());
-        let ta = Tls::pinned(&a, vec![b.fingerprint()]);
-        let tb = Tls::pinned(&b, vec![a.fingerprint()]);
+        let ta = Tls::pinned(&a, pins(&[b.fingerprint()]));
+        let tb = Tls::pinned(&b, pins(&[a.fingerprint()]));
         (a, b, ta, tb)
     }
 
@@ -412,13 +433,14 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn round_trip_over_tls() {
         let cfg = Config::default();
-        let (_, _, ta, tb) = pinned_pair();
+        let (a, b, ta, tb) = pinned_pair();
+        let (ida, idb) = (a.device_id(), b.device_id());
         let listener = Listener::bind(local(), &tb).await.unwrap();
         let addr = listener.local_addr();
         let (tx, mut rx) = mpsc::channel(4);
         tokio::spawn(async move {
-            let link = listener.accept(PEER, &cfg).await.unwrap();
-            run_receiver(link, PEER, &cfg, tx).await
+            let link = listener.accept(&idb, &cfg).await.unwrap();
+            run_receiver(link, &idb, &cfg, tx).await
         });
         let outbox = Outbox::new(4);
         outbox.push("สวัสดี\r\n🙂".into()).unwrap();
@@ -430,7 +452,7 @@ mod tests {
             }
         };
         tokio::select! {
-            e = run_sender(|| dial(addr, ID, &ta, &cfg), &outbox, ID, &cfg) => panic!("{e}"),
+            e = run_sender(|| dial(addr, &ida, &ta, &cfg), &outbox, &ida, &cfg) => panic!("{e}"),
             () = body => {}
         }
     }
@@ -447,12 +469,122 @@ mod tests {
         assert_eq!(server.await.unwrap().peer_fingerprint(), a.fingerprint());
     }
 
+    fn named(fp: Fingerprint) -> Peer {
+        Peer {
+            fingerprint: fp,
+            name: "test".to_owned(),
+        }
+    }
+
+    #[tokio::test]
+    async fn revoke_refuses_next_handshake() {
+        let cfg = Config::default();
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let ta = Tls::pinned(&a, pins(&[b.fingerprint()]));
+        let b_peers = pins(&[a.fingerprint()]);
+        let tb = Tls::pinned(&b, b_peers.clone());
+        let listener = Listener::bind(local(), &tb).await.unwrap();
+        let addr = listener.local_addr();
+        tokio::spawn(async move {
+            loop {
+                let _ = listener.accept(PEER, &cfg).await;
+            }
+        });
+        assert!(dial(addr, ID, &ta, &cfg).await.is_ok());
+        assert_eq!(b_peers.revoke(&a.fingerprint()), Ok(true));
+        assert!(matches!(
+            dial(addr, ID, &ta, &cfg).await,
+            Err(TransportError::Untrusted)
+        ));
+    }
+
+    fn ping(from: &str) -> Envelope {
+        Envelope {
+            message_id: uuid::Uuid::new_v4(),
+            origin_device_id: from.to_owned(),
+            sequence: 0,
+            body: Body::Ping,
+        }
+    }
+
+    /// A connected pinned pair: (client link, server link, client peers,
+    /// server peers, client id, server id).
+    async fn open_pair() -> (WsLink, WsLink, Peers, Peers, String, String) {
+        let cfg = Config::default();
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let (pa, pb) = (pins(&[b.fingerprint()]), pins(&[a.fingerprint()]));
+        let (ta, tb) = (Tls::pinned(&a, pa.clone()), Tls::pinned(&b, pb.clone()));
+        let listener = Listener::bind(local(), &tb).await.unwrap();
+        let addr = listener.local_addr();
+        let idb = b.device_id();
+        let server = tokio::spawn(async move { listener.accept(&idb, &cfg).await.unwrap() });
+        let client = dial(addr, &a.device_id(), &ta, &cfg).await.unwrap();
+        (
+            client,
+            server.await.unwrap(),
+            pa,
+            pb,
+            a.device_id(),
+            b.device_id(),
+        )
+    }
+
+    #[tokio::test]
+    async fn revoke_makes_open_link_untrusted() {
+        let (mut client, _server, pa, _, ida, _) = open_pair().await;
+        assert_eq!(pa.revoke(&pa.list()[0].fingerprint), Ok(true));
+        assert!(matches!(
+            client.send(&ping(&ida)).await,
+            Err(TransportError::Untrusted)
+        ));
+    }
+
+    #[tokio::test]
+    async fn revoke_refuses_next_received_envelope() {
+        let (mut client, mut server, _, pb, ida, _) = open_pair().await;
+        let reader = tokio::spawn(async move { server.recv().await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(pb.revoke(&pb.list()[0].fingerprint), Ok(true));
+        client.send(&ping(&ida)).await.unwrap();
+        assert!(matches!(
+            reader.await.unwrap(),
+            Err(TransportError::Untrusted)
+        ));
+    }
+
+    #[tokio::test]
+    async fn envelope_with_other_device_id_is_untrusted() {
+        let (mut client, mut server, _, _, ida, _) = open_pair().await;
+        client.send(&ping(&ida)).await.unwrap();
+        assert!(server.recv().await.is_ok());
+        client.send(&ping(ID)).await.unwrap();
+        assert!(matches!(
+            server.recv().await,
+            Err(TransportError::Untrusted)
+        ));
+    }
+
+    #[tokio::test]
+    async fn new_peer_connects_on_existing_listener() {
+        let cfg = Config::default();
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let ta = Tls::pinned(&a, pins(&[b.fingerprint()]));
+        let b_peers = pins(&[]);
+        let tb = Tls::pinned(&b, b_peers.clone());
+        let listener = Listener::bind(local(), &tb).await.unwrap();
+        let addr = listener.local_addr();
+        b_peers.add(named(a.fingerprint())).unwrap();
+        let server = tokio::spawn(async move { listener.accept(PEER, &cfg).await.map(|_| ()) });
+        assert!(dial(addr, ID, &ta, &cfg).await.is_ok());
+        assert!(server.await.unwrap().is_ok());
+    }
+
     #[tokio::test]
     async fn pinned_client_refuses_other_server() {
         let cfg = Config::default();
         let (_, _, _, tb) = pinned_pair();
         let other = Identity::generate();
-        let tc = Tls::pinned(&Identity::generate(), vec![other.fingerprint()]);
+        let tc = Tls::pinned(&Identity::generate(), pins(&[other.fingerprint()]));
         let listener = Listener::bind(local(), &tb).await.unwrap();
         let addr = listener.local_addr();
         tokio::spawn(async move { listener.accept(PEER, &cfg).await });
@@ -466,7 +598,7 @@ mod tests {
     async fn unknown_client_is_untrusted_on_both_sides() {
         let cfg = Config::default();
         let (_, b, _, tb) = pinned_pair();
-        let tc = Tls::pinned(&Identity::generate(), vec![b.fingerprint()]);
+        let tc = Tls::pinned(&Identity::generate(), pins(&[b.fingerprint()]));
         let listener = Listener::bind(local(), &tb).await.unwrap();
         let addr = listener.local_addr();
         let server = tokio::spawn(async move { listener.accept(PEER, &cfg).await });
@@ -683,7 +815,9 @@ mod tests {
     async fn replayed_bytes_fail_handshake() {
         use tokio::io::AsyncWriteExt;
         let cfg = Config::default();
-        let (_, _, ta, tb) = pinned_pair();
+        let (a, b, ta, tb) = pinned_pair();
+        let (ida, idb) = (a.device_id(), b.device_id());
+        let idb2 = idb.clone();
         let listener = Arc::new(Listener::bind(local(), &tb).await.unwrap());
         let target = listener.local_addr();
         let (proxy, log) = recording_proxy(target).await;
@@ -691,8 +825,8 @@ mod tests {
         let first = listener.clone();
         let tx1 = tx.clone();
         tokio::spawn(async move {
-            let link = first.accept(PEER, &cfg).await.unwrap();
-            run_receiver(link, PEER, &cfg, tx1).await
+            let link = first.accept(&idb, &cfg).await.unwrap();
+            run_receiver(link, &idb, &cfg, tx1).await
         });
         let outbox = Outbox::new(4);
         outbox.push("secret".into()).unwrap();
@@ -703,15 +837,15 @@ mod tests {
             }
         };
         tokio::select! {
-            e = run_sender(|| dial(proxy, ID, &ta, &cfg), &outbox, ID, &cfg) => panic!("{e}"),
+            e = run_sender(|| dial(proxy, &ida, &ta, &cfg), &outbox, &ida, &cfg) => panic!("{e}"),
             () = body => {}
         }
         let recorded = log.lock().unwrap().clone();
         assert!(!recorded.is_empty());
         // Replay the whole recorded client side on a fresh connection.
         let second = tokio::spawn(async move {
-            match listener.accept(PEER, &cfg).await {
-                Ok(link) => run_receiver(link, PEER, &cfg, tx).await,
+            match listener.accept(&idb2, &cfg).await {
+                Ok(link) => run_receiver(link, &idb2, &cfg, tx).await,
                 Err(e) => e,
             }
         });

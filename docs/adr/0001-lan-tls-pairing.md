@@ -1,6 +1,6 @@
 # ADR 0001 — Authenticated TLS and pairing channel binding for LAN links
 
-- Status: accepted (PV-08 spike), 2026-11-27
+- Status: accepted (PV-08 spike), 2026-11-27; amended for PV-09, 2026-11-27
 - Requirement: NFR-01 (authenticated encryption, keys in the OS credential
   store, no content in logs); FR-03 (pairing confirmed on both devices)
 
@@ -16,14 +16,14 @@ channel and the pairing check, without writing any cryptography of our own.
 | Threat                                     | Control                                                                                                                                                          | Owner               |
 | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
 | Untrusted device on the LAN connects       | Mutual TLS 1.3; client certificate mandatory; only pinned fingerprints accepted on normal links                                                                  | PV-08               |
-| MITM during pairing                        | TLS exporter channel binding differs on the two sides of a MITM (PV-08); users compare a commit-then-reveal code built on it (PV-09)                             | PV-08, PV-09        |
+| MITM during pairing                        | TLS exporter channel binding differs on the two sides of a MITM (PV-08); users compare a commit-then-reveal code built on it, one session per arming (PV-09)     | PV-08, PV-09        |
 | MITM after pairing                         | Pinned SHA-256 certificate fingerprint; the peer must prove the key with a TLS 1.3 signature                                                                     | PV-08               |
-| Replay of recorded traffic                 | TLS 1.3 fresh keys per connection, no 0-RTT, no session tickets used for early data; record sequence numbers inside a connection                                 | PV-08               |
+| Replay of recorded traffic                 | TLS 1.3 fresh keys per connection, no 0-RTT, no session resumption (PV-09); record sequence numbers inside a connection                                          | PV-08, PV-09        |
 | Replay by a paired peer (same `messageId`) | Bounded message-id window                                                                                                                                        | Sync engine         |
 | mDNS spoofing                              | mDNS is only a hint; identity is the pinned certificate                                                                                                          | PV-05, PV-08        |
 | Clipboard poisoning, hostile data          | Strict decode, 64 KiB limit, frame caps, reject without crash (PV-06, PV-07); pairing links carry no envelopes                                                   | PV-06/07/08         |
-| Lost device                                | Revoke removes its pin                                                                                                                                           | PV-09               |
-| Key theft from disk                        | Private key in the OS credential store                                                                                                                           | PV-09               |
+| Lost device                                | Revoke removes its pin; verifiers and open links check the shared list at use time                                                                               | PV-09               |
+| Key theft from disk                        | Certificate and private key in the Windows Credential Manager                                                                                                    | PV-09               |
 | Leak through logs                          | Fixed error labels; `Fingerprint` Debug hides bytes; no text in errors                                                                                           | PV-06/07/08         |
 | Denial of service                          | Each TLS handshake under `connect_timeout`, up to 16 at once, so a silent peer cannot stall the listener; bounded queue; pairing rate limit and request lifetime | PV-07, PV-08, PV-09 |
 
@@ -85,14 +85,72 @@ commits before it sees the other's value, so a man in the middle gets one
 guess per attempt (1 in 10^6 for 6 digits), which the pairing rate limit
 bounds. SPAKE2 (option 4) stays the alternative.
 
+## PV-09 pairing protocol (amendment)
+
+Roles are fixed by the users: one device waits ("arming" binds a pairing
+listener), the other connects once. After TLS in pairing mode, with
+`B` the channel binding above:
+
+1. I to R `hello { name, commit }`, `commit = SHA-256("pastevia-pair-commit-v1" || B || Ni)`.
+2. R to I `nonce { name, nonce: Nr }`.
+3. I to R `reveal { nonce: Ni }`; R checks the commit.
+4. Both show `code = (first 8 bytes of SHA-256("pastevia-pair-code-v1" || B || Ni || Nr), big-endian) mod 10^6` as six digits.
+5. Each user accepts or rejects; each side saves the pin before sending
+   `confirm { accepted }` and removes it again unless both accepted.
+
+The pin is saved when the local user accepts, before the peer's decision
+arrives, and is removed unless both accept; until then (at most 60 s), or
+after a crash in that window, the device trusts a peer whose code its own
+user accepted. If the removal cannot be written, pairing reports a storage
+error rather than a rejection.
+
+Frames are a big-endian `u16` length (at most 1024) and strict JSON. The
+arming expires after 2 minutes; the exchange must finish within 60 s of
+TLS.
+
+A first draft that accepted any number of pairing sessions was broken in
+review: R sends `Nr` before the attacker reveals anything, so a man in the
+middle that already knows I's code can open session after session to R,
+compute each code, and disconnect before the reveal until one matches.
+Those sessions show nothing to users, at roughly 200 to 500 tries per
+second. The fix, checked by a second reviewer, holds under three
+conditions, each with a regression test:
+
+- C1: every step reads exactly one message of the expected type; a
+  duplicate, out-of-order, malformed or oversized message aborts.
+- C2: an arming that expires is reported as a failed pairing.
+- C3: one TLS-completed connection per arming; the listener is dropped
+  before the exchange starts, which aborts other handshakes.
+
+Claim as checked: a man in the middle succeeds with probability at most
+about 10^-6 per pairing attempt the users start (one arming plus one
+connect), and every failed attempt is shown to at least one user as a
+failed pairing. k attempts give about k times 10^-6. An interruption may
+look like a network glitch to the user.
+
+Rate limit: the single-shot arming is the rate limit, one attempt per user
+action. A failure counter across armings would not lower the bound and
+would let a LAN attacker lock pairing, so none is built.
+
+Device id: `originDeviceId` is the lowercase hex of the first 16 bytes of
+the certificate fingerprint, so an id cannot drift from its certificate. A
+normal link refuses an envelope whose id differs from the peer's.
+
+Session resumption is disabled on both sides: a resumed TLS 1.3 handshake
+skips the certificate verifier, so a revoked peer could reconnect on an old
+ticket. PV-08 left it on; PV-09 found it through the revoke test.
+
 ## Required before pairing reaches users (PV-09)
+
+Done in the PV-09 core, not yet reachable from the UI:
 
 - Identity stored in the OS credential store, not regenerated per run.
 - Pair request and response messages, the commit-then-reveal comparison
   code above, user confirmation on both devices.
-- Rate limit and lifetime on pairing requests.
-- Bind the peer's `originDeviceId` to its pinned fingerprint.
-- Revoke: remove the pin and drop open links.
+- Rate limit and lifetime on pairing requests (single-shot arming).
+- Bind the peer's `originDeviceId` to its pinned fingerprint (derived id).
+- Revoke: remove the pin and refuse open links at their next send or
+  receive.
 
 ## Consequences
 

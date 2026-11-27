@@ -5,10 +5,16 @@
 use std::fmt;
 use std::sync::Arc;
 
+use rustls::client::Resumption;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{WebPkiSupportedAlgorithms, ring, verify_tls13_signature};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
+use rustls::server::NoServerSessionStorage;
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
+use rustls::sign::CertifiedKey;
+
+use super::Peers;
+use crate::keystore::StoreError;
 use rustls::{
     CertificateError, ClientConfig, DigitallySignedStruct, DistinguishedName, Error, ServerConfig,
     SignatureScheme,
@@ -17,7 +23,7 @@ use rustls::{
 /// Our verifiers ignore the name; rustls still needs one to send.
 pub(crate) const SERVER_NAME: &str = "pastevia";
 
-/// A device's certificate and key, generated in memory (PV-09 stores it).
+/// A device's certificate and key; `keystore::load_or_create` persists it.
 pub struct Identity {
     pub(crate) cert: CertificateDer<'static>,
     key: PrivatePkcs8KeyDer<'static>,
@@ -41,19 +47,65 @@ impl Identity {
         Fingerprint::of(&self.cert)
     }
 
+    pub fn device_id(&self) -> String {
+        self.fingerprint().device_id()
+    }
+
+    /// Certificate DER and PKCS#8 key, each after a big-endian `u16` length.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for part in [self.cert.as_ref(), self.key.secret_pkcs8_der()] {
+            let len = u16::try_from(part.len()).expect("cert and key fit in u16");
+            out.extend_from_slice(&len.to_be_bytes());
+            out.extend_from_slice(part);
+        }
+        out
+    }
+
+    /// Parses `to_bytes` output; anything else, or a key that does not match
+    /// its certificate, is `Corrupt`.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, StoreError> {
+        fn take<'a>(rest: &mut &'a [u8]) -> Result<&'a [u8], StoreError> {
+            let (len, tail) = rest.split_at_checked(2).ok_or(StoreError::Corrupt)?;
+            let len = usize::from(u16::from_be_bytes([len[0], len[1]]));
+            let (part, tail) = tail.split_at_checked(len).ok_or(StoreError::Corrupt)?;
+            *rest = tail;
+            Ok(part)
+        }
+        let mut rest = bytes;
+        let cert = CertificateDer::from(take(&mut rest)?.to_vec());
+        let key = PrivatePkcs8KeyDer::from(take(&mut rest)?.to_vec());
+        if !rest.is_empty() {
+            return Err(StoreError::Corrupt);
+        }
+        CertifiedKey::from_der(
+            vec![cert.clone()],
+            PrivateKeyDer::Pkcs8(key.clone_key()),
+            &ring::default_provider(),
+        )
+        .map_err(|_| StoreError::Corrupt)?;
+        Ok(Self { cert, key })
+    }
+
     pub(crate) fn key(&self) -> PrivateKeyDer<'static> {
         PrivateKeyDer::Pkcs8(self.key.clone_key())
     }
 }
 
 /// SHA-256 of a certificate's DER. Debug hides the bytes.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Fingerprint(pub [u8; 32]);
 
 impl Fingerprint {
     pub fn of(cert_der: &[u8]) -> Self {
         let d = ::ring::digest::digest(&::ring::digest::SHA256, cert_der);
         Self(d.as_ref().try_into().expect("SHA-256 is 32 bytes"))
+    }
+
+    /// The device's `originDeviceId`: lowercase hex of the first 16 bytes,
+    /// so an id cannot drift away from the certificate it belongs to.
+    pub fn device_id(&self) -> String {
+        self.0[..16].iter().map(|b| format!("{b:02x}")).collect()
     }
 }
 
@@ -69,7 +121,7 @@ impl fmt::Debug for Fingerprint {
 /// pairing mode is reachable only through the pairing types in `ws.rs`.
 #[derive(Clone, Debug)]
 pub(crate) enum Trust {
-    Pinned(Vec<Fingerprint>),
+    Pinned(Peers),
     Pairing,
 }
 
@@ -77,18 +129,25 @@ pub(crate) enum Trust {
 pub struct Tls {
     client: Arc<ClientConfig>,
     server: Arc<ServerConfig>,
+    /// The pin list for normal links; `None` in pairing mode.
+    pub(crate) peers: Option<Peers>,
 }
 
 impl Tls {
-    /// Configs that accept only the listed peer certificates.
-    pub fn pinned(identity: &Identity, peers: Vec<Fingerprint>) -> Self {
+    /// Configs that accept only certificates in `peers`, checked at each
+    /// handshake, so later adds and revokes apply to existing listeners.
+    pub fn pinned(identity: &Identity, peers: Peers) -> Self {
         Self::new(identity, Trust::Pinned(peers))
     }
 
     pub(crate) fn new(identity: &Identity, trust: Trust) -> Self {
+        let peers = match &trust {
+            Trust::Pinned(p) => Some(p.clone()),
+            Trust::Pairing => None,
+        };
         let verifier = Arc::new(Verifier::new(trust));
         let provider = Arc::new(ring::default_provider());
-        let client = ClientConfig::builder_with_provider(provider.clone())
+        let mut client = ClientConfig::builder_with_provider(provider.clone())
             .with_protocol_versions(&[&rustls::version::TLS13])
             .expect("ring supports TLS 1.3")
             .dangerous()
@@ -102,9 +161,15 @@ impl Tls {
             .with_single_cert(vec![identity.cert.clone()], identity.key())
             .expect("generated key matches its certificate");
         server.max_early_data_size = 0;
+        // A resumed handshake skips the certificate verifiers, so a revoked
+        // peer could come back on an old ticket: every link does a full one.
+        client.resumption = Resumption::disabled();
+        server.session_storage = Arc::new(NoServerSessionStorage {});
+        server.send_tls13_tickets = 0;
         Self {
             client: Arc::new(client),
             server: Arc::new(server),
+            peers,
         }
     }
 
@@ -255,6 +320,7 @@ impl ClientCertVerifier for Verifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transport::peers::pins;
     use rustls::pki_types::UnixTime;
 
     #[test]
@@ -267,9 +333,17 @@ mod tests {
     }
 
     #[test]
+    fn device_id_is_32_hex_and_differs() {
+        let (a, b) = (Identity::generate(), Identity::generate());
+        assert!(crate::discovery::is_device_id(&a.device_id()));
+        assert_ne!(a.device_id(), b.device_id());
+        assert_eq!(a.device_id(), a.fingerprint().device_id());
+    }
+
+    #[test]
     fn pinned_verifier_accepts_only_listed() {
         let (a, b) = (Identity::generate(), Identity::generate());
-        let pinned = Verifier::new(Trust::Pinned(vec![a.fingerprint()]));
+        let pinned = Verifier::new(Trust::Pinned(pins(&[a.fingerprint()])));
         let now = UnixTime::now();
         assert!(pinned.verify_client_cert(&a.cert, &[], now).is_ok());
         assert!(pinned.verify_client_cert(&b.cert, &[], now).is_err());
@@ -301,8 +375,9 @@ mod tests {
 
     #[test]
     fn configs_are_tls13_only_without_early_data() {
-        let t = Tls::pinned(&Identity::generate(), vec![]);
+        let t = Tls::pinned(&Identity::generate(), pins(&[]));
         assert_eq!(t.server().max_early_data_size, 0);
+        assert_eq!(t.server().send_tls13_tickets, 0);
         assert!(!t.client().enable_early_data);
         let v = Verifier::new(Trust::Pairing);
         assert!(ClientCertVerifier::client_auth_mandatory(&v));

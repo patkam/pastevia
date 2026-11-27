@@ -14,8 +14,11 @@ use uuid::Uuid;
 
 use crate::protocol::{Body, Envelope, MAX_TEXT_BYTES, Reason};
 
+pub mod pairing;
+mod peers;
 mod tls;
 mod ws;
+pub use peers::{Peer, Peers, PeersError};
 pub use tls::{Fingerprint, Identity, Tls};
 pub use ws::{Listener, PairingLink, PairingListener, WsLink, dial, dial_pairing};
 
