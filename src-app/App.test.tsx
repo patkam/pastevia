@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "./App";
 
@@ -11,7 +11,11 @@ let handlers: Record<string, Handler>;
 
 // Each command answers from `handlers`; a thrown string becomes a rejection.
 beforeEach(() => {
-  handlers = { list_devices: () => [] };
+  handlers = {
+    list_devices: () => [],
+    list_paired: () => [],
+    pairing_status: () => ({ state: "idle" }),
+  };
   invokeMock.mockReset();
   invokeMock.mockImplementation(async (cmd, args) =>
     handlers[cmd]?.(args as Record<string, unknown>),
@@ -209,4 +213,233 @@ it("works from the keyboard", async () => {
   expect(screen.getByLabelText("ข้อความ")).toHaveValue("จากคีย์บอร์ด");
   await user.tab();
   expect(screen.getByRole("button", { name: "คัดลอก" })).toHaveFocus();
+});
+
+// Pairing: the UI polls `pairing_status` every 300 ms while a pairing runs.
+describe("pairing", () => {
+  type Status = Record<string, unknown>;
+  let status: Status;
+  const setStatus = (s: Status) => {
+    status = s;
+  };
+  const tick = (ms = 300) => act(async () => vi.advanceTimersByTime(ms));
+  const statusCalls = () =>
+    invokeMock.mock.calls.filter(([c]) => c === "pairing_status").length;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    status = { state: "idle" };
+    handlers.pairing_status = () => status;
+    handlers.pairing_wait = () => setStatus({ state: "waiting" });
+    handlers.pairing_connect = () => setStatus({ state: "connecting" });
+    handlers.pairing_answer = () => setStatus({ state: "confirming" });
+    handlers.pairing_cancel = () =>
+      setStatus({ state: "failed", reason: "cancelled" });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // userEvent waits on timers that fake timers never run; fireEvent does not.
+  const click = (el: HTMLElement) =>
+    act(async () => {
+      fireEvent.click(el);
+    });
+  const setup = () => render(<App />);
+
+  async function armToCode() {
+    await click(screen.getByRole("button", { name: "รออุปกรณ์" }));
+    await tick();
+    setStatus({ state: "code", code: "012345", peer: "PC-2" });
+    await tick();
+  }
+
+  it("arms and shows the code", async () => {
+    setup();
+    await click(screen.getByRole("button", { name: "รออุปกรณ์" }));
+    expect(invokeMock).toHaveBeenCalledWith("pairing_wait");
+    await tick();
+    expect(screen.getByText("กำลังรออุปกรณ์อีกเครื่อง")).toBeInTheDocument();
+    setStatus({ state: "code", code: "012345", peer: "PC-2" });
+    await tick();
+    expect(screen.getByLabelText("รหัสจับคู่")).toHaveTextContent("012345");
+    expect(screen.getByText("PC-2")).toBeInTheDocument();
+    expect(screen.getByText("ตรวจว่ารหัสตรงกับอีกเครื่อง")).toBeInTheDocument();
+  });
+
+  it("accepts a matching code", async () => {
+    setup();
+    await armToCode();
+    await click(screen.getByRole("button", { name: "ตรงกัน" }));
+    expect(invokeMock).toHaveBeenCalledWith("pairing_answer", { accept: true });
+    await tick();
+    expect(screen.getByText("รออีกเครื่องยืนยัน")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "ยกเลิก" }),
+    ).not.toBeInTheDocument();
+    handlers.list_paired = () => [{ id: ID, name: "PC-2" }];
+    setStatus({ state: "paired", peer: "PC-2" });
+    await tick();
+    expect(screen.getByRole("status")).toHaveTextContent("จับคู่กับ PC-2 แล้ว");
+    const paired = screen.getByRole("region", { name: "อุปกรณ์ที่จับคู่แล้ว" });
+    expect(within(paired).getByText("PC-2")).toBeInTheDocument();
+  });
+
+  it("rejects a code", async () => {
+    setup();
+    await armToCode();
+    await click(screen.getByRole("button", { name: "ไม่ตรง" }));
+    expect(invokeMock).toHaveBeenCalledWith("pairing_answer", {
+      accept: false,
+    });
+  });
+
+  it("connects from a device row, not from IPv6 rows", async () => {
+    handlers.list_devices = () => [
+      { id: ID, addr: "192.168.1.5:47321", manual: false },
+      { id: "f".repeat(32), addr: "[fe80::1]:47321", manual: false },
+    ];
+    setup();
+    await tick(0);
+    await click(screen.getByRole("button", { name: "จับคู่ 192.168.1.5:47321" }));
+    expect(invokeMock).toHaveBeenCalledWith("pairing_connect", {
+      addr: "192.168.1.5:47321",
+    });
+    expect(
+      screen.queryByRole("button", { name: "จับคู่ [fe80::1]:47321" }),
+    ).not.toBeInTheDocument();
+    await tick();
+    expect(screen.getByText("กำลังเชื่อมต่อ")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["pairing wait expired", "หมดเวลารออุปกรณ์ จับคู่ไม่สำเร็จ"],
+    ["pairing protocol error", "การจับคู่ถูกขัดจังหวะ อาจมีการรบกวนในเครือข่าย"],
+    ["pairing connection failed", "การจับคู่ถูกขัดจังหวะ อาจมีการรบกวนในเครือข่าย"],
+    ["pairing timed out", "หมดเวลายืนยัน จับคู่ไม่สำเร็จ"],
+    ["pairing rejected", "การจับคู่ถูกปฏิเสธ"],
+    ["pairing port in use", "พอร์ต 47322 ถูกใช้อยู่ เปิดรอไม่ได้"],
+    ["could not save the paired device", "บันทึกอุปกรณ์ที่จับคู่ไม่ได้"],
+    ["something new", "จับคู่ไม่สำเร็จ"],
+  ])("maps failure %s", async (reason, text) => {
+    setup();
+    await click(screen.getByRole("button", { name: "รออุปกรณ์" }));
+    setStatus({ state: "failed", reason });
+    await tick();
+    expect(screen.getByRole("alert")).toHaveTextContent(text);
+  });
+
+  it("cancels while waiting", async () => {
+    setup();
+    await click(screen.getByRole("button", { name: "รออุปกรณ์" }));
+    await tick();
+    await click(screen.getByRole("button", { name: "ยกเลิก" }));
+    expect(invokeMock).toHaveBeenCalledWith("pairing_cancel");
+    await tick();
+    expect(screen.getByRole("status")).toHaveTextContent("ยกเลิกแล้ว");
+  });
+
+  it("disables starting while a pairing runs", async () => {
+    handlers.list_devices = () => [
+      { id: ID, addr: "192.168.1.5:47321", manual: false },
+    ];
+    setup();
+    await tick(0);
+    await click(screen.getByRole("button", { name: "รออุปกรณ์" }));
+    await tick();
+    expect(screen.getByRole("button", { name: "รออุปกรณ์" })).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "จับคู่ 192.168.1.5:47321" }),
+    ).toBeDisabled();
+  });
+
+  it("stops polling at a final state", async () => {
+    setup();
+    await click(screen.getByRole("button", { name: "รออุปกรณ์" }));
+    setStatus({ state: "failed", reason: "pairing rejected" });
+    await tick();
+    const n = statusCalls();
+    await tick(3000);
+    expect(statusCalls()).toBe(n);
+  });
+
+  it("stops polling on unmount", async () => {
+    const { unmount } = setup();
+    await click(screen.getByRole("button", { name: "รออุปกรณ์" }));
+    await tick();
+    const n = statusCalls();
+    unmount();
+    await tick(3000);
+    expect(statusCalls()).toBe(n);
+  });
+
+  it("keeps the state when a poll fails", async () => {
+    setup();
+    await armToCode();
+    handlers.pairing_status = reject("boom");
+    await tick();
+    expect(screen.getByLabelText("รหัสจับคู่")).toHaveTextContent("012345");
+    const n = statusCalls();
+    await tick();
+    expect(statusCalls()).toBe(n + 1);
+  });
+
+  it("shows the peer name as text", async () => {
+    setup();
+    await click(screen.getByRole("button", { name: "รออุปกรณ์" }));
+    setStatus({ state: "code", code: "000001", peer: "<b>x</b>" });
+    await tick();
+    expect(screen.getByText("<b>x</b>")).toBeInTheDocument();
+  });
+
+  it("lists and revokes paired devices", async () => {
+    handlers.list_paired = () => [{ id: ID, name: "PC-2" }];
+    handlers.revoke_device = () => {
+      handlers.list_paired = () => [];
+    };
+    setup();
+    await tick(0);
+    await click(screen.getByRole("button", { name: "ยกเลิกการจับคู่ PC-2" }));
+    expect(invokeMock).toHaveBeenCalledWith("revoke_device", { id: ID });
+    await tick(0);
+    expect(screen.getByText("ยังไม่มีอุปกรณ์ที่จับคู่")).toBeInTheDocument();
+  });
+
+  it("explains a revoke of a device that is gone", async () => {
+    handlers.list_paired = () => [{ id: ID, name: "PC-2" }];
+    handlers.revoke_device = reject("device not paired");
+    setup();
+    await tick(0);
+    await click(screen.getByRole("button", { name: "ยกเลิกการจับคู่ PC-2" }));
+    await tick(0);
+    expect(screen.getByRole("alert")).toHaveTextContent("อุปกรณ์นี้ไม่ได้จับคู่แล้ว");
+  });
+
+  it("says at start-up when pairing is unavailable and disables it", async () => {
+    handlers.list_paired = reject("paired-device list is invalid");
+    handlers.list_devices = () => [
+      { id: ID, addr: "192.168.1.5:47321", manual: false },
+    ];
+    setup();
+    await tick(0);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "ใช้การจับคู่ไม่ได้: รายการอุปกรณ์ที่จับคู่เสียหาย",
+    );
+    expect(screen.getByRole("button", { name: "รออุปกรณ์" })).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "จับคู่ 192.168.1.5:47321" }),
+    ).toBeDisabled();
+    expect(screen.queryByText("ยังไม่มีอุปกรณ์ที่จับคู่")).not.toBeInTheDocument();
+  });
+
+  it("explains when pairing is unavailable", async () => {
+    handlers.pairing_wait = reject("key store unavailable");
+    setup();
+    await click(screen.getByRole("button", { name: "รออุปกรณ์" }));
+    await tick(0);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "ใช้การจับคู่ไม่ได้: เข้าถึงที่เก็บกุญแจไม่ได้",
+    );
+    expect(statusCalls()).toBe(0);
+  });
 });

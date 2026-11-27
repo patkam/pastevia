@@ -7,6 +7,13 @@
     "allow-read-clipboard",
     "allow-write-clipboard",
     "allow-list-devices",
-    "allow-add-device"
+    "allow-add-device",
+    "allow-pairing-wait",
+    "allow-pairing-connect",
+    "allow-pairing-status",
+    "allow-pairing-answer",
+    "allow-pairing-cancel",
+    "allow-list-paired",
+    "allow-revoke-device"
   ]
 }

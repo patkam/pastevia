@@ -6,6 +6,13 @@ fn main() {
             "write_clipboard",
             "list_devices",
             "add_device",
+            "pairing_wait",
+            "pairing_connect",
+            "pairing_status",
+            "pairing_answer",
+            "pairing_cancel",
+            "list_paired",
+            "revoke_device",
         ]),
     ))
     .expect("failed to run tauri-build");

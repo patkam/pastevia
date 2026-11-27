@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { canPair, PairedList, PairingPanel, usePairing } from "./Pairing";
 
 type Device = { id: string; addr: string; manual: boolean };
 
@@ -20,6 +21,7 @@ function App() {
   const [error, setError] = useState("");
   const [devices, setDevices] = useState<Device[]>([]);
   const [addr, setAddr] = useState("");
+  const pairing = usePairing();
 
   // A failed refresh keeps the last list instead of blanking it.
   const refresh = useCallback(
@@ -67,9 +69,19 @@ function App() {
         ) : (
           <ul className="text-muted-foreground">
             {devices.map((d) => (
-              <li key={d.id} className="flex gap-2">
+              <li key={d.id} className="flex items-center gap-2">
                 <span>{d.manual ? "กรอกเอง" : d.id.slice(0, 8)}</span>
-                <span>{d.addr}</span>
+                <span className="flex-1">{d.addr}</span>
+                {canPair(d.addr) && (
+                  <Button
+                    variant="outline"
+                    aria-label={`จับคู่ ${d.addr}`}
+                    disabled={pairing.blocked}
+                    onClick={() => pairing.connect(d.addr)}
+                  >
+                    จับคู่
+                  </Button>
+                )}
               </li>
             ))}
           </ul>
@@ -117,6 +129,9 @@ function App() {
           {error}
         </p>
       )}
+
+      <PairingPanel pairing={pairing} />
+      <PairedList pairing={pairing} />
     </main>
   );
 }

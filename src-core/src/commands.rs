@@ -2,7 +2,12 @@
 //! without the OS clipboard or the network.
 
 use crate::clipboard::Clipboard;
-use crate::discovery::{Device, DeviceList, parse_manual};
+use crate::discovery::{Device, DeviceList, is_device_id, parse_manual};
+use crate::keystore::{SecretStore, load_or_create};
+use crate::transport::{Identity, Peers};
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// NFR-03 limit for plain text.
@@ -32,11 +37,82 @@ pub fn add_to(list: &Mutex<DeviceList>, input: &str) -> Result<(), String> {
     lock(list).add_manual(addr).map_err(|e| e.to_string())
 }
 
+/// The device identity and its paired devices, loaded once at start-up.
+pub struct Trust {
+    pub identity: Arc<Identity>,
+    pub peers: Peers,
+}
+
+/// Loads both; any failure is its fixed label and nothing is regenerated.
+pub fn load_trust(store: &dyn SecretStore, peers_path: PathBuf) -> Result<Trust, String> {
+    let identity = load_or_create(store).map_err(|e| e.to_string())?;
+    let peers = Peers::load(peers_path).map_err(|e| e.to_string())?;
+    Ok(Trust {
+        identity: Arc::new(identity),
+        peers,
+    })
+}
+
+/// The IPv4 address to pair with, from a device-list entry. The pairing
+/// listener binds IPv4 only.
+pub fn pairing_ip(input: &str) -> Result<Ipv4Addr, String> {
+    match parse_manual(input) {
+        Ok(SocketAddr::V4(a)) => Ok(*a.ip()),
+        _ => Err("invalid address".to_owned()),
+    }
+}
+
+/// A paired device as the UI sees it: the derived id, never the fingerprint.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub struct PairedDevice {
+    pub id: String,
+    pub name: String,
+}
+
+pub fn list_paired_from(peers: &Peers) -> Vec<PairedDevice> {
+    peers
+        .list()
+        .into_iter()
+        .map(|p| PairedDevice {
+            id: p.fingerprint.device_id(),
+            name: p.name,
+        })
+        .collect()
+}
+
+pub fn revoke_from(peers: &Peers, id: &str) -> Result<(), String> {
+    if !is_device_id(id) {
+        return Err("invalid device id".to_owned());
+    }
+    let peer = peers
+        .list()
+        .into_iter()
+        .find(|p| p.fingerprint.device_id() == id)
+        .ok_or("device not paired")?;
+    peers
+        .revoke(&peer.fingerprint)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// The name other devices see while pairing: the computer name, trimmed and
+/// cut to 64 characters, or "Pastevia".
+pub fn display_name(raw: Option<String>) -> String {
+    let name: String = raw.unwrap_or_default().trim().chars().take(64).collect();
+    if name.is_empty() {
+        "Pastevia".to_owned()
+    } else {
+        name
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::clipboard::{ClipboardError, MemoryClipboard, SAMPLES};
     use crate::discovery::DeviceList;
+    use crate::keystore::MemoryStore;
+    use crate::transport::{Identity, Peer};
     use std::sync::Mutex;
 
     #[test]
@@ -108,13 +184,131 @@ mod tests {
         assert_eq!(cb.read_text(), Err(ClipboardError::Empty));
     }
 
+    fn temp_peers() -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("pastevia-cmd-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        d.join("peers.json")
+    }
+
+    fn paired(peers: &Peers) -> Peer {
+        let p = Peer {
+            fingerprint: Identity::generate().fingerprint(),
+            name: "PC-2".to_owned(),
+        };
+        peers.add(p.clone()).unwrap();
+        p
+    }
+
+    #[test]
+    fn load_trust_creates_then_reuses() {
+        let store = MemoryStore::default();
+        let path = temp_peers();
+        let a = load_trust(&store, path.clone()).unwrap();
+        let b = load_trust(&store, path).unwrap();
+        assert_eq!(a.identity.fingerprint(), b.identity.fingerprint());
+    }
+
+    #[test]
+    fn load_trust_reports_corrupt_store() {
+        let store = MemoryStore::holding(vec![1]);
+        assert_eq!(
+            load_trust(&store, temp_peers()).err(),
+            Some("stored identity is corrupt".to_owned())
+        );
+    }
+
+    #[test]
+    fn load_trust_reports_bad_peers_file() {
+        let path = temp_peers();
+        std::fs::write(&path, "x").unwrap();
+        assert_eq!(
+            load_trust(&MemoryStore::default(), path).err(),
+            Some("paired-device list is invalid".to_owned())
+        );
+    }
+
+    #[test]
+    fn pairing_ip_accepts_ipv4_forms() {
+        let ip = Ipv4Addr::new(192, 168, 1, 5);
+        assert_eq!(pairing_ip("192.168.1.5"), Ok(ip));
+        assert_eq!(pairing_ip("192.168.1.5:47321"), Ok(ip));
+    }
+
+    #[test]
+    fn pairing_ip_refuses_ipv6_and_junk() {
+        for bad in ["fe80::1", "[fe80::1]:5", "nope"] {
+            assert_eq!(pairing_ip(bad), Err("invalid address".to_owned()));
+        }
+    }
+
+    #[test]
+    fn list_paired_hides_fingerprints() {
+        let peers = Peers::load(temp_peers()).unwrap();
+        let p = paired(&peers);
+        let list = list_paired_from(&peers);
+        assert_eq!(
+            list,
+            vec![PairedDevice {
+                id: p.fingerprint.device_id(),
+                name: "PC-2".to_owned()
+            }]
+        );
+        let json = serde_json::to_value(&list[0]).unwrap();
+        assert_eq!(json.as_object().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn revoke_by_device_id() {
+        let peers = Peers::load(temp_peers()).unwrap();
+        let p = paired(&peers);
+        assert_eq!(revoke_from(&peers, &p.fingerprint.device_id()), Ok(()));
+        assert!(!peers.contains(&p.fingerprint));
+    }
+
+    #[test]
+    fn revoke_unknown_is_not_paired() {
+        let peers = Peers::load(temp_peers()).unwrap();
+        assert_eq!(
+            revoke_from(&peers, &"a".repeat(32)),
+            Err("device not paired".to_owned())
+        );
+    }
+
+    #[test]
+    fn revoke_bad_id_is_refused() {
+        let peers = Peers::load(temp_peers()).unwrap();
+        assert_eq!(
+            revoke_from(&peers, "xyz"),
+            Err("invalid device id".to_owned())
+        );
+    }
+
+    #[test]
+    fn display_name_rules() {
+        assert_eq!(display_name(None), "Pastevia");
+        assert_eq!(display_name(Some("  ".to_owned())), "Pastevia");
+        assert_eq!(display_name(Some("ก".repeat(70))).chars().count(), 64);
+        assert_eq!(display_name(Some(" PC-1 ".to_owned())), "PC-1");
+    }
+
     #[test]
     fn capability_grants_only_app_commands() {
         let cap = include_str!("../capabilities/default.json");
-        assert!(cap.contains("\"allow-read-clipboard\""));
-        assert!(cap.contains("\"allow-write-clipboard\""));
-        assert!(cap.contains("\"allow-list-devices\""));
-        assert!(cap.contains("\"allow-add-device\""));
+        for cmd in [
+            "read-clipboard",
+            "write-clipboard",
+            "list-devices",
+            "add-device",
+            "pairing-wait",
+            "pairing-connect",
+            "pairing-status",
+            "pairing-answer",
+            "pairing-cancel",
+            "list-paired",
+            "revoke-device",
+        ] {
+            assert!(cap.contains(&format!("\"allow-{cmd}\"")), "{cmd}");
+        }
         assert!(
             !cap.contains("core:"),
             "capability must not grant core plugins"

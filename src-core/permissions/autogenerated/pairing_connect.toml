@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pairing-connect"
+description = "Enables the pairing_connect command without any pre-configured scope."
+commands.allow = ["pairing_connect"]
+
+[[permission]]
+identifier = "deny-pairing-connect"
+description = "Denies the pairing_connect command without any pre-configured scope."
+commands.deny = ["pairing_connect"]
