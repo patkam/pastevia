@@ -1,6 +1,7 @@
 //! Opt-in auto sync (PV-12): the switch, the paused devices and the last
-//! synced text, which stops a received text from being sent back. Memory
-//! only, so every app start is off.
+//! synced text, which stops a received text from being sent back. The app
+//! restores the switch and paused set from settings (PV-13); `last` and the
+//! send failures stay in memory.
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
@@ -22,6 +23,10 @@ struct State {
     /// Device ids (`Fingerprint::device_id`).
     paused: BTreeSet<String>,
     last: Option<String>,
+    /// Device ids whose most recent auto-sync send failed.
+    failed: BTreeSet<String>,
+    /// The watcher could not start when Auto Sync was switched on.
+    start_failed: bool,
 }
 
 impl Default for AutoSync {
@@ -40,9 +45,36 @@ impl AutoSync {
     }
 
     /// Turning off keeps `last`, so a text received just before is still
-    /// not sent back after a quick off/on.
+    /// not sent back after a quick off/on. It clears the send failures.
     pub fn set_on(&self, on: bool) {
-        self.state().on = on;
+        let mut s = self.state();
+        s.on = on;
+        if !on {
+            s.failed.clear();
+        }
+    }
+
+    /// The result of one auto-sync send to device `id`.
+    pub fn record_send(&self, id: &str, ok: bool) {
+        let mut s = self.state();
+        if ok {
+            s.failed.remove(id);
+        } else {
+            s.failed.insert(id.to_owned());
+        }
+    }
+
+    /// Sorted device ids.
+    pub fn failed(&self) -> Vec<String> {
+        self.state().failed.iter().cloned().collect()
+    }
+
+    pub fn set_start_failed(&self, failed: bool) {
+        self.state().start_failed = failed;
+    }
+
+    pub fn start_failed(&self) -> bool {
+        self.state().start_failed
     }
 
     pub fn is_on(&self) -> bool {
@@ -155,6 +187,40 @@ mod tests {
         let a = AutoSync::new();
         a.set_on(true);
         a
+    }
+
+    #[test]
+    fn failed_send_is_listed_until_success() {
+        let a = on();
+        a.record_send(B, false);
+        assert_eq!(a.failed(), vec![B.to_owned()]);
+        a.record_send(B, true);
+        assert!(a.failed().is_empty());
+    }
+
+    #[test]
+    fn failures_are_per_device() {
+        let a = on();
+        a.record_send("a", false);
+        a.record_send(B, false);
+        a.record_send(B, true);
+        assert_eq!(a.failed(), vec!["a".to_owned()]);
+    }
+
+    #[test]
+    fn turning_off_clears_failures() {
+        let a = on();
+        a.record_send(B, false);
+        a.set_on(false);
+        assert!(a.failed().is_empty());
+    }
+
+    #[test]
+    fn start_failed_flag() {
+        let a = AutoSync::new();
+        assert!(!a.start_failed());
+        a.set_start_failed(true);
+        assert!(a.start_failed());
     }
 
     fn peers_with(ids: &[&Identity]) -> Peers {

@@ -18,6 +18,8 @@ fn main() {
             "set_auto_sync",
             "set_paused",
             "auto_sync_state",
+            "device_name",
+            "set_device_name",
         ]),
     ))
     .expect("failed to run tauri-build");

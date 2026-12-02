@@ -18,6 +18,7 @@ pub mod pairing;
 mod peers;
 mod tls;
 mod ws;
+pub(crate) use peers::valid_name;
 pub use peers::{Peer, Peers, PeersError};
 pub use tls::{Fingerprint, Identity, Tls};
 pub use ws::{Listener, PairingLink, PairingListener, WsLink, dial, dial_pairing};

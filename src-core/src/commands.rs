@@ -396,6 +396,11 @@ mod tests {
             "revoke-device",
             "send-text",
             "list-incoming",
+            "set-auto-sync",
+            "set-paused",
+            "auto-sync-state",
+            "device-name",
+            "set-device-name",
         ] {
             assert!(cap.contains(&format!("\"allow-{cmd}\"")), "{cmd}");
         }

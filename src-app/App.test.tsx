@@ -24,6 +24,7 @@ beforeEach(() => {
     pairing_status: () => ({ state: "idle" }),
     list_incoming: () => [],
     auto_sync_state: () => ({ on: false, paused: [] }),
+    device_name: () => "PC-1",
   };
   invokeMock.mockReset();
   invokeMock.mockImplementation(async (cmd, args) =>
@@ -211,6 +212,10 @@ it("works from the keyboard", async () => {
   handlers.read_clipboard = () => "จากคีย์บอร์ด";
   const user = userEvent.setup();
   render(<App />);
+  await user.tab();
+  expect(screen.getByLabelText("ชื่ออุปกรณ์")).toHaveFocus();
+  await user.tab();
+  expect(screen.getByRole("button", { name: "บันทึกชื่อ" })).toHaveFocus();
   await user.tab();
   expect(screen.getByLabelText("IP:พอร์ต")).toHaveFocus();
   await user.tab();
@@ -692,4 +697,78 @@ describe("auto sync", () => {
       screen.getByRole("button", { name: "หยุดชั่วคราว PC-2" }),
     ).toBeInTheDocument();
   });
+});
+
+describe("device name", () => {
+  const field = () => screen.getByRole("textbox", { name: "ชื่ออุปกรณ์" });
+  const save = () => screen.getByRole("button", { name: "บันทึกชื่อ" });
+
+  it("shows the saved device name", async () => {
+    render(<App />);
+    await waitFor(() => expect(field()).toHaveValue("PC-1"));
+  });
+
+  it("saves the device name", async () => {
+    let name = "PC-1";
+    handlers.device_name = () => name;
+    handlers.set_device_name = (args) => {
+      name = String(args?.name);
+    };
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() => expect(field()).toHaveValue("PC-1"));
+    await user.clear(field());
+    await user.type(field(), "Laptop");
+    await user.click(save());
+    expect(invokeMock).toHaveBeenCalledWith("set_device_name", {
+      name: "Laptop",
+    });
+    expect(await screen.findByRole("status")).toHaveTextContent("บันทึกชื่อแล้ว");
+    expect(field()).toHaveValue("Laptop");
+  });
+
+  it("shows the name the backend kept after an empty save", async () => {
+    handlers.set_device_name = () => undefined;
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() => expect(field()).toHaveValue("PC-1"));
+    await user.clear(field());
+    await user.click(save());
+    await waitFor(() => expect(field()).toHaveValue("PC-1"));
+  });
+
+  it("maps a bad name error", async () => {
+    handlers.set_device_name = reject("invalid device name");
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(save());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "ชื่ออุปกรณ์ต้องยาว 1–64 ตัวอักษร",
+    );
+  });
+
+  it("maps a save error", async () => {
+    handlers.set_device_name = reject("settings not saved");
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(save());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "บันทึกการตั้งค่าไม่ได้",
+    );
+  });
+});
+
+it("follows Auto Sync changes made from the tray", async () => {
+  vi.useFakeTimers();
+  try {
+    render(<App />);
+    await act(async () => {});
+    const box = screen.getByRole("checkbox", { name: "Auto Sync" });
+    expect(box).not.toBeChecked();
+    handlers.auto_sync_state = () => ({ on: true, paused: [] });
+    await act(async () => vi.advanceTimersByTime(2000));
+    expect(box).toBeChecked();
+  } finally {
+    vi.useRealTimers();
+  }
 });

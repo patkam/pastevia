@@ -5,6 +5,8 @@ pub mod discovery;
 pub mod keystore;
 pub mod pairing_session;
 pub mod protocol;
+pub mod settings;
+pub mod status;
 pub mod sync;
 pub mod transport;
 pub mod watcher;
@@ -12,14 +14,19 @@ pub mod watcher;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use autosync::AutoSync;
 use clipboard::SystemClipboard;
 use commands::{AutoSyncState, PairedDevice, Trust};
 use discovery::{DEFAULT_PORT, Device, Discovery};
 use pairing_session::{PAIR_PORT, PairingSession, Status};
+use settings::SettingsStore;
+use status::StatusInput;
 use sync::{INBOX_CAP, Inbox, Incoming, Sink};
-use tauri::{AppHandle, Manager, RunEvent, State};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
 use tokio::sync::watch;
 use transport::{Config, Listener, Tls};
 
@@ -27,7 +34,12 @@ use transport::{Config, Listener, Tls};
 struct TrustState(Result<Trust, String>);
 
 /// The name other devices see while pairing.
-struct DeviceName(String);
+struct DeviceName(Mutex<String>);
+
+/// The incoming-text listener task; taken and aborted on quit.
+struct Server(Mutex<Option<tauri::async_runtime::JoinHandle<()>>>);
+
+const STATUS_EVERY: Duration = Duration::from_secs(2);
 
 /// Whether the incoming-text listener is running.
 struct Receiver(Result<(), String>);
@@ -44,6 +56,17 @@ struct Outgoing(Arc<watch::Sender<Option<String>>>);
 
 fn trusted(state: &TrustState) -> Result<&Trust, String> {
     state.0.as_ref().map_err(Clone::clone)
+}
+
+fn current_name(name: &DeviceName) -> String {
+    name.0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+fn computer_name() -> String {
+    commands::display_name(std::env::var("COMPUTERNAME").ok())
 }
 
 #[tauri::command]
@@ -77,7 +100,9 @@ async fn pairing_wait(
 ) -> Result<(), String> {
     let t = trusted(&trust)?;
     let (identity, peers) = (t.identity.clone(), t.peers.clone());
-    session.start_wait(identity, peers, name.0.clone()).await
+    session
+        .start_wait(identity, peers, current_name(&name))
+        .await
 }
 
 // Async so it runs on the runtime the pairing task is spawned on.
@@ -90,7 +115,7 @@ async fn pairing_connect(
 ) -> Result<(), String> {
     let t = trusted(&trust)?;
     let ip = commands::pairing_ip(&addr)?;
-    session.start_connect(ip, t.identity.clone(), t.peers.clone(), name.0.clone())
+    session.start_connect(ip, t.identity.clone(), t.peers.clone(), current_name(&name))
 }
 
 #[tauri::command]
@@ -149,63 +174,106 @@ fn list_incoming(
     receiver.0.clone().map(|()| inbox.list())
 }
 
-/// Starts the watcher before turning on, so a failure leaves auto sync off.
-/// Off stops the watcher: the clipboard is not read while auto sync is off.
+/// The one Auto Sync switch, for the command and the tray. On: start the
+/// watcher, save, then turn on, so any failure leaves auto sync off. Off:
+/// stop the watcher first, even when the save then fails, so the clipboard
+/// is not read once the user said off.
 #[cfg(windows)]
-#[tauri::command]
-fn set_auto_sync(
-    trust: State<TrustState>,
-    autosync: State<Arc<AutoSync>>,
-    watcher: State<Watcher>,
-    outgoing: State<Outgoing>,
-    on: bool,
-) -> Result<(), String> {
+fn switch_auto_sync(app: &AppHandle, on: bool) -> Result<(), String> {
+    let autosync = app.state::<Arc<AutoSync>>();
+    let store = app.state::<SettingsStore>();
+    let watcher = app.state::<Watcher>();
     let mut running = watcher.0.lock().unwrap_or_else(PoisonError::into_inner);
-    // Without an identity nothing can be sent: do not watch the clipboard.
-    if on && trust.0.is_err() {
-        return Err(AUTO_SYNC_UNAVAILABLE.to_owned());
-    }
     if !on {
         autosync.set_on(false);
+        autosync.set_start_failed(false);
         if let Some(w) = running.take() {
             w.stop();
         }
-        return Ok(());
+        return store.update(|s| s.auto_sync = false);
     }
-    if running.is_none() {
-        let (a, tx) = (Arc::clone(&autosync), Arc::clone(&outgoing.0));
-        let w = watcher::WindowsWatcher::start(move |text| {
+    // Without an identity nothing can be sent: do not watch the clipboard.
+    if app.state::<TrustState>().0.is_err() {
+        autosync.set_start_failed(true);
+        return Err(AUTO_SYNC_UNAVAILABLE.to_owned());
+    }
+    let started = running.is_none();
+    if started {
+        let (a, tx) = (
+            Arc::clone(&autosync),
+            Arc::clone(&app.state::<Outgoing>().0),
+        );
+        let Ok(w) = watcher::WindowsWatcher::start(move |text| {
             if a.outgoing(&text) {
                 tx.send_replace(Some(text));
             }
-        })
-        .map_err(|_| AUTO_SYNC_UNAVAILABLE)?;
+        }) else {
+            autosync.set_start_failed(true);
+            return Err(AUTO_SYNC_UNAVAILABLE.to_owned());
+        };
         *running = Some(w);
     }
+    if let Err(e) = store.update(|s| s.auto_sync = true) {
+        if started && let Some(w) = running.take() {
+            w.stop();
+        }
+        return Err(e);
+    }
     autosync.set_on(true);
+    autosync.set_start_failed(false);
     Ok(())
 }
 
 #[cfg(not(windows))]
-#[tauri::command]
-fn set_auto_sync(autosync: State<Arc<AutoSync>>, on: bool) -> Result<(), String> {
-    autosync.set_on(false);
+fn switch_auto_sync(app: &AppHandle, on: bool) -> Result<(), String> {
+    app.state::<Arc<AutoSync>>().set_on(false);
     if on {
         Err(AUTO_SYNC_UNAVAILABLE.to_owned())
     } else {
-        Ok(())
+        app.state::<SettingsStore>().update(|s| s.auto_sync = false)
     }
+}
+
+#[tauri::command]
+fn set_auto_sync(app: AppHandle, on: bool) -> Result<(), String> {
+    switch_auto_sync(&app, on)
 }
 
 #[tauri::command]
 fn set_paused(
     trust: State<TrustState>,
     autosync: State<Arc<AutoSync>>,
+    store: State<SettingsStore>,
     id: String,
     paused: bool,
 ) -> Result<(), String> {
     commands::paired_id(&trusted(&trust)?.peers, &id)?;
+    store.update(|s| {
+        s.paused.retain(|p| *p != id);
+        if paused {
+            s.paused.push(id.clone());
+            s.paused.sort();
+        }
+    })?;
     autosync.set_paused(&id, paused);
+    Ok(())
+}
+
+#[tauri::command]
+fn device_name(name: State<DeviceName>) -> String {
+    current_name(&name)
+}
+
+/// An empty name goes back to the computer name.
+#[tauri::command]
+fn set_device_name(
+    store: State<SettingsStore>,
+    current: State<DeviceName>,
+    name: String,
+) -> Result<(), String> {
+    let saved = settings::name_input(&name)?;
+    store.update(|s| s.name.clone_from(&saved))?;
+    *current.0.lock().unwrap_or_else(PoisonError::into_inner) = saved.unwrap_or_else(computer_name);
     Ok(())
 }
 
@@ -235,9 +303,13 @@ async fn send_auto(app: AppHandle, text: String) {
     let own_id = identity.device_id();
     let cfg = Config::default();
     autosync::send_all(&autosync, &peers, &devices, text, |fp, addr, text| {
-        let (tls, own_id, cfg) = (&tls, &own_id, &cfg);
+        let (tls, own_id, cfg, a) = (&tls, &own_id, &cfg, &autosync);
         async move {
-            let _ = sync::send_to(addr, fp, own_id, tls, text, cfg).await;
+            let id = fp.device_id();
+            let ok = sync::send_to(addr, fp, own_id, tls, text, cfg)
+                .await
+                .is_ok();
+            a.record_send(&id, ok);
         }
     })
     .await;
@@ -252,19 +324,143 @@ fn write_synced(text: &str) {
 }
 
 /// Binds the pinned listener and serves it, or says why it cannot.
-fn start_receiver(trust: &Result<Trust, String>, sink: &Arc<Sink>) -> Result<(), String> {
+fn start_receiver(
+    trust: &Result<Trust, String>,
+    sink: &Arc<Sink>,
+) -> Result<tauri::async_runtime::JoinHandle<()>, String> {
     let t = trust.as_ref().map_err(|_| RECEIVER_UNAVAILABLE)?;
     let tls = Tls::pinned(&t.identity, t.peers.clone());
     let addr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, DEFAULT_PORT));
     let listener = tauri::async_runtime::block_on(Listener::bind(addr, &tls))
         .map_err(|_| RECEIVER_UNAVAILABLE)?;
-    tauri::async_runtime::spawn(sync::serve(
+    Ok(tauri::async_runtime::spawn(sync::serve(
         listener,
         t.identity.device_id(),
         t.peers.clone(),
         Arc::clone(sink),
         Config::default(),
-    ));
+    )))
+}
+
+/// The tray line: connection, pause and errors (FR-07).
+fn tray_status(app: &AppHandle) -> String {
+    let autosync = app.state::<Arc<AutoSync>>();
+    let peers = app
+        .state::<TrustState>()
+        .0
+        .as_ref()
+        .map(|t| t.peers.list())
+        .unwrap_or_default();
+    let devices = commands::list_from(&app.state::<Discovery>().list);
+    let failed = autosync.failed();
+    status::status_text(&StatusInput {
+        receiver_ok: app.state::<Receiver>().0.is_ok(),
+        auto_on: autosync.is_on(),
+        start_failed: autosync.start_failed(),
+        save_failed: app.state::<SettingsStore>().save_failed(),
+        online: peers
+            .iter()
+            .filter(|p| commands::mdns_addr(&devices, &p.fingerprint.device_id()).is_some())
+            .count(),
+        paired: peers.len(),
+        paused: autosync.paused().len(),
+        failed_names: peers
+            .iter()
+            .filter(|p| failed.contains(&p.fingerprint.device_id()))
+            .map(|p| p.name.clone())
+            .collect(),
+    })
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+/// Stops everything that uses the network or the clipboard before the
+/// process ends. Every step takes its handle, so a second call is a no-op.
+fn shutdown(app: &AppHandle) {
+    #[cfg(windows)]
+    if let Some(w) = app
+        .state::<Watcher>()
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+    {
+        w.stop();
+    }
+    // Memory only: the saved switch is the user's choice for the next start.
+    app.state::<Arc<AutoSync>>().set_on(false);
+    let server = app
+        .state::<Server>()
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    if let Some(h) = server {
+        h.abort();
+        // Waits until the task is dropped, so the port is closed.
+        let _ = tauri::async_runtime::block_on(h);
+    }
+    let _ = app.state::<PairingSession>().cancel();
+    app.state::<Discovery>().stop();
+}
+
+/// Status line, Auto Sync switch, show window, quit.
+fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+    let status = MenuItem::with_id(app, "status", "", false, None::<&str>)?;
+    let auto = CheckMenuItem::with_id(app, "auto", "Auto Sync", true, false, None::<&str>)?;
+    let show = MenuItem::with_id(app, "show", "เปิดหน้าต่าง", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "ออก", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&status, &auto, &show, &quit])?;
+    let auto_item = auto.clone();
+    let mut builder = TrayIconBuilder::new()
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(move |app, e| match e.id().as_ref() {
+            "auto" => {
+                let on = !app.state::<Arc<AutoSync>>().is_on();
+                let _ = switch_auto_sync(app, on);
+                // The click toggled the check mark itself; show the real state.
+                let _ = auto_item.set_checked(app.state::<Arc<AutoSync>>().is_on());
+            }
+            "show" => show_main(app),
+            "quit" => {
+                shutdown(app);
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, e| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = e
+            {
+                show_main(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    let tray = builder.build(app)?;
+    let handle = app.handle().clone();
+    // Menu and tray setters wait for the main thread: keep them off the
+    // async runtime, which `shutdown` blocks on from the main thread.
+    std::thread::spawn(move || {
+        loop {
+            let text = tray_status(&handle);
+            let _ = status.set_text(&text);
+            let _ = tray.set_tooltip(Some(&text));
+            let _ = auto.set_checked(handle.state::<Arc<AutoSync>>().is_on());
+            std::thread::sleep(STATUS_EVERY);
+        }
+    });
     Ok(())
 }
 
@@ -301,14 +497,28 @@ pub fn run() {
                 }
             };
             app.manage(Discovery::new(own_id));
+            let settings_path = data.as_ref().map(|d| d.join("settings.json"));
+            let mut saved = settings_path
+                .as_deref()
+                .map(settings::load)
+                .unwrap_or_default();
+            // Without trust the paired list is unknown: keep every pause.
+            if let Ok(t) = &trust {
+                saved.paused = settings::paired_only(saved.paused, &t.peers);
+            }
             let inbox = Arc::new(Inbox::new(INBOX_CAP));
             let autosync = Arc::new(AutoSync::new());
+            for id in &saved.paused {
+                autosync.set_paused(id, true);
+            }
             let sink = Arc::new(Sink::new(
                 Arc::clone(&inbox),
                 Arc::clone(&autosync),
                 sync::serial_writer(write_synced),
             ));
-            app.manage(Receiver(start_receiver(&trust, &sink)));
+            let server = start_receiver(&trust, &sink);
+            app.manage(Receiver(server.as_ref().map(|_| ()).map_err(Clone::clone)));
+            app.manage(Server(Mutex::new(server.ok())));
             let (tx, rx) = watch::channel(None);
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(autosync::run_sender(rx, move |text| {
@@ -321,9 +531,23 @@ pub fn run() {
             app.manage(inbox);
             app.manage(TrustState(trust));
             app.manage(PairingSession::new(PAIR_PORT));
-            let name = commands::display_name(std::env::var("COMPUTERNAME").ok());
-            app.manage(DeviceName(name));
+            let name = saved.name.clone().unwrap_or_else(computer_name);
+            app.manage(DeviceName(Mutex::new(name)));
+            let restore = saved.auto_sync;
+            app.manage(SettingsStore::new(settings_path, saved));
+            // A failure keeps it off for this run; the tray shows why.
+            if restore {
+                let _ = switch_auto_sync(app.handle(), true);
+            }
+            build_tray(app)?;
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Closing the window keeps the app running in the tray.
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
         })
         .invoke_handler(tauri::generate_handler![
             read_clipboard,
@@ -341,14 +565,17 @@ pub fn run() {
             list_incoming,
             set_auto_sync,
             set_paused,
-            auto_sync_state
+            auto_sync_state,
+            device_name,
+            set_device_name
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
-            // Tauri exits the process without dropping state: send the goodbye now.
+            // Tauri exits the process without dropping state: stop the
+            // network now (a no-op after the tray's quit already did).
             if let RunEvent::Exit = event {
-                app.state::<Discovery>().stop();
+                shutdown(app);
             }
         });
 }

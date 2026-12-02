@@ -21,6 +21,8 @@ const ERROR_TEXT: Record<string, string> = {
   "invalid device id": "รหัสอุปกรณ์ไม่ถูกต้อง",
   "send failed": "ส่งไม่สำเร็จ",
   "auto sync unavailable": "เปิด Auto Sync ไม่ได้",
+  "invalid device name": "ชื่ออุปกรณ์ต้องยาว 1–64 ตัวอักษร",
+  "settings not saved": "บันทึกการตั้งค่าไม่ได้",
 };
 
 type AutoSyncState = { on: boolean; paused: string[] };
@@ -34,24 +36,36 @@ function App() {
   const [sending, setSending] = useState(false);
   const [autoOn, setAutoOn] = useState(false);
   const [paused, setPaused] = useState<Set<string>>(new Set());
+  const [name, setName] = useState("");
   const pairing = usePairing();
 
-  // Memory-only on the Rust side: off after every app start.
-  useEffect(() => {
-    invoke<AutoSyncState>("auto_sync_state").then(
-      (s) => {
-        setAutoOn(s.on);
-        setPaused(new Set(s.paused));
-      },
-      () => {},
-    );
-  }, []);
-
-  // A failed refresh keeps the last list instead of blanking it.
-  const refresh = useCallback(
-    () => invoke<Device[]>("list_devices").then(setDevices, () => {}),
+  const loadName = useCallback(
+    () => invoke<string>("device_name").then(setName, () => {}),
     [],
   );
+  useEffect(() => {
+    loadName();
+  }, [loadName]);
+
+  // Restored from saved settings on the Rust side; re-read on every poll so
+  // changes made from the tray show here.
+  const loadAuto = useCallback(
+    () =>
+      invoke<AutoSyncState>("auto_sync_state").then(
+        (s) => {
+          setAutoOn(s.on);
+          setPaused(new Set(s.paused));
+        },
+        () => {},
+      ),
+    [],
+  );
+
+  // A failed refresh keeps the last list instead of blanking it.
+  const refresh = useCallback(() => {
+    loadAuto();
+    return invoke<Device[]>("list_devices").then(setDevices, () => {});
+  }, [loadAuto]);
 
   useEffect(() => {
     refresh();
@@ -109,6 +123,16 @@ function App() {
       "ทำรายการไม่สำเร็จ",
     );
 
+  const saveName = () =>
+    run(
+      async () => {
+        await invoke("set_device_name", { name });
+        await loadName();
+      },
+      "บันทึกชื่อแล้ว",
+      "บันทึกการตั้งค่าไม่ได้",
+    );
+
   const paste = () =>
     run(async () => setText(await invoke<string>("read_clipboard")), "วางแล้ว");
   const copy = () => run(() => invoke("write_clipboard", { text }), "คัดลอกแล้ว");
@@ -122,6 +146,20 @@ function App() {
   return (
     <main className="mx-auto flex min-h-screen max-w-xl flex-col gap-6 p-8">
       <h1 className="text-3xl font-semibold">Pastevia</h1>
+
+      <div className="flex gap-2">
+        <label htmlFor="device-name" className="sr-only">
+          ชื่ออุปกรณ์
+        </label>
+        <input
+          id="device-name"
+          className="flex-1 rounded-md border p-2"
+          placeholder="ชื่ออุปกรณ์"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+        />
+        <Button onClick={saveName}>บันทึกชื่อ</Button>
+      </div>
 
       <section aria-labelledby="devices-heading">
         <h2 id="devices-heading" className="font-medium">

@@ -326,6 +326,29 @@ mod net_tests {
         (addr, inbox, pb)
     }
 
+    /// Quit relies on this: aborting `serve` drops the listener.
+    #[tokio::test]
+    async fn aborted_serve_refuses_connections() {
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let pb = peers_with(&[(&a, "PC-A")]);
+        let listener = Listener::bind(local(), &Tls::pinned(&b, pb.clone()))
+            .await
+            .unwrap();
+        let addr = listener.local_addr();
+        let (sink, _) = recording(false);
+        let h = tokio::spawn(serve(
+            listener,
+            b.device_id(),
+            pb,
+            Arc::new(sink),
+            Config::default(),
+        ));
+        assert!(tokio::net::TcpStream::connect(addr).await.is_ok());
+        h.abort();
+        let _ = h.await;
+        assert!(tokio::net::TcpStream::connect(addr).await.is_err());
+    }
+
     async fn send_x(a: &Identity, b: &Identity, addr: SocketAddr, text: &str) {
         let ta = Tls::pinned(a, peers_with(&[(b, "PC-B")]));
         let r = send_to(
