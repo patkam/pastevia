@@ -14,6 +14,22 @@ impl SystemClipboard {
             .map(|inner| Self { inner })
             .map_err(map_error)
     }
+
+    /// Writes `text` marked so Windows does not upload it to Cloud Clipboard
+    /// (it still shows in Win+V history). Used for texts received by sync.
+    pub fn write_text_no_cloud(&mut self, text: &str) -> Result<(), ClipboardError> {
+        #[cfg(windows)]
+        {
+            use arboard::SetExtWindows;
+            self.inner
+                .set()
+                .exclude_from_cloud()
+                .text(text)
+                .map_err(map_error)
+        }
+        #[cfg(not(windows))]
+        self.write_text(text)
+    }
 }
 
 impl Clipboard for SystemClipboard {

@@ -4,7 +4,7 @@
 use crate::clipboard::Clipboard;
 use crate::discovery::{Device, DeviceList, is_device_id, parse_manual};
 use crate::keystore::{SecretStore, load_or_create};
-use crate::transport::{Fingerprint, Identity, Peers};
+use crate::transport::{Fingerprint, Identity, Peer, Peers};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -80,15 +80,32 @@ pub fn list_paired_from(peers: &Peers) -> Vec<PairedDevice> {
         .collect()
 }
 
-pub fn revoke_from(peers: &Peers, id: &str) -> Result<(), String> {
+/// The paired device whose derived id is `id`.
+fn find_paired(peers: &Peers, id: &str) -> Result<Peer, String> {
     if !is_device_id(id) {
         return Err("invalid device id".to_owned());
     }
-    let peer = peers
+    peers
         .list()
         .into_iter()
         .find(|p| p.fingerprint.device_id() == id)
-        .ok_or("device not paired")?;
+        .ok_or_else(|| "device not paired".to_owned())
+}
+
+/// Checks that `id` names a paired device (for pausing it).
+pub fn paired_id(peers: &Peers, id: &str) -> Result<(), String> {
+    find_paired(peers, id).map(|_| ())
+}
+
+/// What the UI shows for auto sync.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub struct AutoSyncState {
+    pub on: bool,
+    pub paused: Vec<String>,
+}
+
+pub fn revoke_from(peers: &Peers, id: &str) -> Result<(), String> {
+    let peer = find_paired(peers, id)?;
     peers
         .revoke(&peer.fingerprint)
         .map(|_| ())
@@ -102,20 +119,18 @@ pub fn send_target(
     devices: &[Device],
     id: &str,
 ) -> Result<(Fingerprint, SocketAddr), String> {
-    if !is_device_id(id) {
-        return Err("invalid device id".to_owned());
-    }
-    let peer = peers
-        .list()
-        .into_iter()
-        .find(|p| p.fingerprint.device_id() == id)
-        .ok_or("device not paired")?;
+    let peer = find_paired(peers, id)?;
+    mdns_addr(devices, id)
+        .map(|addr| (peer.fingerprint, addr))
+        .ok_or_else(|| "device offline".to_owned())
+}
+
+/// The address mDNS lists for device `id`; manual entries never count.
+pub fn mdns_addr(devices: &[Device], id: &str) -> Option<SocketAddr> {
     devices
         .iter()
         .find(|d| !d.manual && d.id == id)
         .and_then(|d| d.addr.parse().ok())
-        .map(|addr| (peer.fingerprint, addr))
-        .ok_or_else(|| "device offline".to_owned())
 }
 
 /// The name other devices see while pairing: the computer name, trimmed and
@@ -278,6 +293,30 @@ mod tests {
         );
         let json = serde_json::to_value(&list[0]).unwrap();
         assert_eq!(json.as_object().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn paired_id_validates() {
+        let peers = Peers::load(temp_peers()).unwrap();
+        let p = paired(&peers);
+        assert_eq!(paired_id(&peers, "x"), Err("invalid device id".to_owned()));
+        assert_eq!(
+            paired_id(&peers, &"a".repeat(32)),
+            Err("device not paired".to_owned())
+        );
+        assert_eq!(paired_id(&peers, &p.fingerprint.device_id()), Ok(()));
+    }
+
+    #[test]
+    fn auto_sync_state_json() {
+        let s = AutoSyncState {
+            on: true,
+            paused: vec!["b".into()],
+        };
+        assert_eq!(
+            serde_json::to_string(&s).unwrap(),
+            r#"{"on":true,"paused":["b"]}"#
+        );
     }
 
     #[test]

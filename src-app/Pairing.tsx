@@ -197,12 +197,17 @@ export function PairedList({
   online,
   canSend,
   onSend,
+  paused,
+  onPause,
 }: {
   pairing: Pairing;
   /** Ids of devices found by mDNS; only those can be sent to. */
   online: Set<string>;
   canSend: boolean;
   onSend: (id: string) => void;
+  /** Ids of devices auto sync skips in both directions. */
+  paused: Set<string>;
+  onPause: (id: string, paused: boolean) => void;
 }) {
   return (
     <section aria-labelledby="paired-heading">
@@ -222,6 +227,14 @@ export function PairedList({
                 onClick={() => onSend(d.id)}
               >
                 ส่ง
+              </Button>
+              <Button
+                variant="outline"
+                aria-pressed={paused.has(d.id)}
+                aria-label={`${paused.has(d.id) ? "ทำต่อ" : "หยุดชั่วคราว"} ${d.name}`}
+                onClick={() => onPause(d.id, !paused.has(d.id))}
+              >
+                {paused.has(d.id) ? "ทำต่อ" : "หยุดชั่วคราว"}
               </Button>
               <Button
                 variant="outline"

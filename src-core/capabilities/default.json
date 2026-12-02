@@ -16,6 +16,9 @@
     "allow-list-paired",
     "allow-revoke-device",
     "allow-send-text",
-    "allow-list-incoming"
+    "allow-list-incoming",
+    "allow-set-auto-sync",
+    "allow-set-paused",
+    "allow-auto-sync-state"
   ]
 }

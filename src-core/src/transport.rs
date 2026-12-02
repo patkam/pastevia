@@ -282,7 +282,7 @@ pub async fn run_receiver<L: Link>(
     mut link: L,
     own_id: &str,
     cfg: &Config,
-    delivered: mpsc::Sender<String>,
+    delivered: mpsc::Sender<(Uuid, String)>,
 ) -> TransportError {
     match receive(&mut link, own_id, cfg, &delivered).await {
         Err(e) => e,
@@ -294,7 +294,7 @@ async fn receive<L: Link>(
     link: &mut L,
     own_id: &str,
     cfg: &Config,
-    delivered: &mpsc::Sender<String>,
+    delivered: &mpsc::Sender<(Uuid, String)>,
 ) -> Result<Infallible, TransportError> {
     let mut seq = 0;
     greet(link, own_id, &mut seq, cfg.reply_timeout).await?;
@@ -304,7 +304,7 @@ async fn receive<L: Link>(
             Body::Ping => Body::Pong,
             Body::ClipboardSync { text } => {
                 delivered
-                    .send(text)
+                    .send((e.message_id, text))
                     .await
                     .map_err(|_| TransportError::Closed)?;
                 Body::Ack {
@@ -645,7 +645,7 @@ pub(crate) mod tests {
 
     async fn with_receiver(
         link: MockLink,
-        delivered: mpsc::Sender<String>,
+        delivered: mpsc::Sender<(Uuid, String)>,
         body: impl Future<Output = ()>,
     ) {
         let cfg = Config::default();
@@ -653,6 +653,24 @@ pub(crate) mod tests {
             e = run_receiver(link, ID, &cfg, delivered) => panic!("receiver ended: {e}"),
             () = body => {}
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn receiver_delivers_message_id() {
+        let (link, mut peer) = pair();
+        let (tx, mut rx) = mpsc::channel(4);
+        with_receiver(link, tx, async {
+            peer.greet().await;
+            let sync = from(PEER, Body::ClipboardSync { text: "x".into() });
+            let id = sync.message_id;
+            // The same envelope twice: the transport delivers both; `serve` dedupes.
+            for _ in 0..2 {
+                peer.send(sync.clone());
+                assert_eq!(rx.recv().await.unwrap(), (id, "x".to_owned()));
+                assert_eq!(peer.next().await.body, Body::Ack { message_id: id });
+            }
+        })
+        .await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -669,7 +687,7 @@ pub(crate) mod tests {
             );
             let id = sync.message_id;
             peer.send(sync);
-            assert_eq!(rx.recv().await.unwrap(), "สวัสดี");
+            assert_eq!(rx.recv().await.unwrap().1, "สวัสดี");
             assert_eq!(peer.next().await.body, Body::Ack { message_id: id });
         })
         .await;
@@ -691,13 +709,13 @@ pub(crate) mod tests {
     async fn receiver_acks_only_after_delivery() {
         let (link, mut peer) = pair();
         let (tx, mut rx) = mpsc::channel(1);
-        tx.send("old".into()).await.unwrap();
+        tx.send((Uuid::nil(), "old".into())).await.unwrap();
         with_receiver(link, tx, async {
             peer.greet().await;
             peer.reply(Body::ClipboardSync { text: "new".into() });
             sleep(Duration::from_secs(1)).await;
             assert!(peer.from_link.try_recv().is_err()); // no ACK yet
-            assert_eq!(rx.recv().await.unwrap(), "old");
+            assert_eq!(rx.recv().await.unwrap().1, "old");
             assert!(matches!(peer.next().await.body, Body::Ack { .. }));
         })
         .await;

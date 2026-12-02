@@ -1,5 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "./App";
 
@@ -16,6 +23,7 @@ beforeEach(() => {
     list_paired: () => [],
     pairing_status: () => ({ state: "idle" }),
     list_incoming: () => [],
+    auto_sync_state: () => ({ on: false, paused: [] }),
   };
   invokeMock.mockReset();
   invokeMock.mockImplementation(async (cmd, args) =>
@@ -600,4 +608,88 @@ it("blocks a second send while one is running", async () => {
   await act(async () => finish());
   expect(await screen.findByRole("status")).toHaveTextContent("ส่งแล้ว");
   expect(button).toBeEnabled();
+});
+
+describe("auto sync", () => {
+  const box = () => screen.getByRole("checkbox", { name: "Auto Sync" });
+
+  it("starts off", async () => {
+    render(<App />);
+    await act(async () => {});
+    expect(box()).not.toBeChecked();
+  });
+
+  it("reflects the backend state", async () => {
+    handlers.auto_sync_state = () => ({ on: true, paused: [] });
+    render(<App />);
+    await waitFor(() => expect(box()).toBeChecked());
+  });
+
+  it("turns on through set_auto_sync", async () => {
+    handlers.set_auto_sync = () => undefined;
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(box());
+    expect(invokeMock).toHaveBeenCalledWith("set_auto_sync", { on: true });
+    expect(box()).toBeChecked();
+  });
+
+  it("shows an error and stays off when it cannot start", async () => {
+    handlers.set_auto_sync = reject("auto sync unavailable");
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(box());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "เปิด Auto Sync ไม่ได้",
+    );
+    expect(box()).not.toBeChecked();
+  });
+
+  it("pauses and resumes a paired device", async () => {
+    handlers.list_paired = () => [{ id: ID, name: "PC-2" }];
+    handlers.set_paused = () => undefined;
+    const user = userEvent.setup();
+    render(<App />);
+    const pause = await screen.findByRole("button", {
+      name: "หยุดชั่วคราว PC-2",
+    });
+    expect(pause).toHaveAttribute("aria-pressed", "false");
+    await user.click(pause);
+    expect(invokeMock).toHaveBeenCalledWith("set_paused", {
+      id: ID,
+      paused: true,
+    });
+    const resume = screen.getByRole("button", { name: "ทำต่อ PC-2" });
+    expect(resume).toHaveAttribute("aria-pressed", "true");
+    await user.click(resume);
+    expect(invokeMock).toHaveBeenCalledWith("set_paused", {
+      id: ID,
+      paused: false,
+    });
+  });
+
+  it("shows devices paused in the backend", async () => {
+    handlers.list_paired = () => [{ id: ID, name: "PC-2" }];
+    handlers.auto_sync_state = () => ({ on: true, paused: [ID] });
+    render(<App />);
+    expect(
+      await screen.findByRole("button", { name: "ทำต่อ PC-2" }),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps the pause state when set_paused fails", async () => {
+    handlers.list_paired = () => [{ id: ID, name: "PC-2" }];
+    handlers.set_paused = reject("device not paired");
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(
+      await screen.findByRole("button", { name: "หยุดชั่วคราว PC-2" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "อุปกรณ์นี้ไม่ได้จับคู่แล้ว",
+    );
+    expect(
+      screen.getByRole("button", { name: "หยุดชั่วคราว PC-2" }),
+    ).toBeInTheDocument();
+  });
 });

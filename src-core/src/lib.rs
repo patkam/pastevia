@@ -1,3 +1,4 @@
+pub mod autosync;
 pub mod clipboard;
 pub mod commands;
 pub mod discovery;
@@ -10,14 +11,16 @@ pub mod watcher;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use autosync::AutoSync;
 use clipboard::SystemClipboard;
-use commands::{PairedDevice, Trust};
+use commands::{AutoSyncState, PairedDevice, Trust};
 use discovery::{DEFAULT_PORT, Device, Discovery};
 use pairing_session::{PAIR_PORT, PairingSession, Status};
-use sync::{INBOX_CAP, Inbox, Incoming};
-use tauri::{Manager, RunEvent, State};
+use sync::{INBOX_CAP, Inbox, Incoming, Sink};
+use tauri::{AppHandle, Manager, RunEvent, State};
+use tokio::sync::watch;
 use transport::{Config, Listener, Tls};
 
 /// The identity and paired devices, or why they could not be loaded.
@@ -30,6 +33,14 @@ struct DeviceName(String);
 struct Receiver(Result<(), String>);
 
 const RECEIVER_UNAVAILABLE: &str = "receiver unavailable";
+const AUTO_SYNC_UNAVAILABLE: &str = "auto sync unavailable";
+
+/// The clipboard watcher, running only while auto sync is on.
+#[cfg(windows)]
+struct Watcher(Mutex<Option<watcher::WindowsWatcher>>);
+
+/// Feeds user copies to the auto-sync sender task (latest wins).
+struct Outgoing(Arc<watch::Sender<Option<String>>>);
 
 fn trusted(state: &TrustState) -> Result<&Trust, String> {
     state.0.as_ref().map_err(Clone::clone)
@@ -138,8 +149,110 @@ fn list_incoming(
     receiver.0.clone().map(|()| inbox.list())
 }
 
+/// Starts the watcher before turning on, so a failure leaves auto sync off.
+/// Off stops the watcher: the clipboard is not read while auto sync is off.
+#[cfg(windows)]
+#[tauri::command]
+fn set_auto_sync(
+    trust: State<TrustState>,
+    autosync: State<Arc<AutoSync>>,
+    watcher: State<Watcher>,
+    outgoing: State<Outgoing>,
+    on: bool,
+) -> Result<(), String> {
+    let mut running = watcher.0.lock().unwrap_or_else(PoisonError::into_inner);
+    // Without an identity nothing can be sent: do not watch the clipboard.
+    if on && trust.0.is_err() {
+        return Err(AUTO_SYNC_UNAVAILABLE.to_owned());
+    }
+    if !on {
+        autosync.set_on(false);
+        if let Some(w) = running.take() {
+            w.stop();
+        }
+        return Ok(());
+    }
+    if running.is_none() {
+        let (a, tx) = (Arc::clone(&autosync), Arc::clone(&outgoing.0));
+        let w = watcher::WindowsWatcher::start(move |text| {
+            if a.outgoing(&text) {
+                tx.send_replace(Some(text));
+            }
+        })
+        .map_err(|_| AUTO_SYNC_UNAVAILABLE)?;
+        *running = Some(w);
+    }
+    autosync.set_on(true);
+    Ok(())
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+fn set_auto_sync(autosync: State<Arc<AutoSync>>, on: bool) -> Result<(), String> {
+    autosync.set_on(false);
+    if on {
+        Err(AUTO_SYNC_UNAVAILABLE.to_owned())
+    } else {
+        Ok(())
+    }
+}
+
+#[tauri::command]
+fn set_paused(
+    trust: State<TrustState>,
+    autosync: State<Arc<AutoSync>>,
+    id: String,
+    paused: bool,
+) -> Result<(), String> {
+    commands::paired_id(&trusted(&trust)?.peers, &id)?;
+    autosync.set_paused(&id, paused);
+    Ok(())
+}
+
+#[tauri::command]
+fn auto_sync_state(autosync: State<Arc<AutoSync>>) -> AutoSyncState {
+    AutoSyncState {
+        on: autosync.is_on(),
+        paused: autosync.paused(),
+    }
+}
+
+/// Sends one auto-sync text to every current target; failures are dropped.
+async fn send_auto(app: AppHandle, text: String) {
+    let (identity, peers, devices, autosync) = {
+        let trust = app.state::<TrustState>();
+        let Ok(t) = trust.0.as_ref() else {
+            return;
+        };
+        (
+            t.identity.clone(),
+            t.peers.clone(),
+            commands::list_from(&app.state::<Discovery>().list),
+            Arc::clone(app.state::<Arc<AutoSync>>().inner()),
+        )
+    };
+    let tls = Tls::pinned(&identity, peers.clone());
+    let own_id = identity.device_id();
+    let cfg = Config::default();
+    autosync::send_all(&autosync, &peers, &devices, text, |fp, addr, text| {
+        let (tls, own_id, cfg) = (&tls, &own_id, &cfg);
+        async move {
+            let _ = sync::send_to(addr, fp, own_id, tls, text, cfg).await;
+        }
+    })
+    .await;
+}
+
+/// Writes a received text to the clipboard, kept out of Cloud Clipboard.
+/// Runs on the serial writer thread.
+fn write_synced(text: &str) {
+    if let Ok(mut cb) = SystemClipboard::new() {
+        let _ = cb.write_text_no_cloud(text);
+    }
+}
+
 /// Binds the pinned listener and serves it, or says why it cannot.
-fn start_receiver(trust: &Result<Trust, String>, inbox: &Arc<Inbox>) -> Result<(), String> {
+fn start_receiver(trust: &Result<Trust, String>, sink: &Arc<Sink>) -> Result<(), String> {
     let t = trust.as_ref().map_err(|_| RECEIVER_UNAVAILABLE)?;
     let tls = Tls::pinned(&t.identity, t.peers.clone());
     let addr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, DEFAULT_PORT));
@@ -149,7 +262,7 @@ fn start_receiver(trust: &Result<Trust, String>, inbox: &Arc<Inbox>) -> Result<(
         listener,
         t.identity.device_id(),
         t.peers.clone(),
-        Arc::clone(inbox),
+        Arc::clone(sink),
         Config::default(),
     ));
     Ok(())
@@ -189,7 +302,22 @@ pub fn run() {
             };
             app.manage(Discovery::new(own_id));
             let inbox = Arc::new(Inbox::new(INBOX_CAP));
-            app.manage(Receiver(start_receiver(&trust, &inbox)));
+            let autosync = Arc::new(AutoSync::new());
+            let sink = Arc::new(Sink::new(
+                Arc::clone(&inbox),
+                Arc::clone(&autosync),
+                sync::serial_writer(write_synced),
+            ));
+            app.manage(Receiver(start_receiver(&trust, &sink)));
+            let (tx, rx) = watch::channel(None);
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(autosync::run_sender(rx, move |text| {
+                send_auto(handle.clone(), text)
+            }));
+            app.manage(Outgoing(Arc::new(tx)));
+            app.manage(autosync);
+            #[cfg(windows)]
+            app.manage(Watcher(Mutex::new(None)));
             app.manage(inbox);
             app.manage(TrustState(trust));
             app.manage(PairingSession::new(PAIR_PORT));
@@ -210,7 +338,10 @@ pub fn run() {
             list_paired,
             revoke_device,
             send_text,
-            list_incoming
+            list_incoming,
+            set_auto_sync,
+            set_paused,
+            auto_sync_state
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

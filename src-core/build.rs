@@ -15,6 +15,9 @@ fn main() {
             "revoke_device",
             "send_text",
             "list_incoming",
+            "set_auto_sync",
+            "set_paused",
+            "auto_sync_state",
         ]),
     ))
     .expect("failed to run tauri-build");

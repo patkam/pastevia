@@ -446,7 +446,7 @@ mod tests {
         outbox.push("สวัสดี\r\n🙂".into()).unwrap();
         let body = async {
             let got = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
-            assert_eq!(got.unwrap().unwrap(), "สวัสดี\r\n🙂");
+            assert_eq!(got.unwrap().unwrap().1, "สวัสดี\r\n🙂");
             while !outbox.is_empty() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -842,7 +842,7 @@ mod tests {
         let outbox = Outbox::new(4);
         outbox.push("secret".into()).unwrap();
         let body = async {
-            assert_eq!(rx.recv().await.unwrap(), "secret");
+            assert_eq!(rx.recv().await.unwrap().1, "secret");
             while !outbox.is_empty() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -928,7 +928,7 @@ mod tests {
         let outbox = Outbox::new(4);
         outbox.push(MARKER.into()).unwrap();
         let body = async {
-            assert_eq!(rx.recv().await.unwrap(), MARKER);
+            assert_eq!(rx.recv().await.unwrap().1, MARKER);
             while !outbox.is_empty() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }

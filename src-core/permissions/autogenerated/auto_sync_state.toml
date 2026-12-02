@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-auto-sync-state"
+description = "Enables the auto_sync_state command without any pre-configured scope."
+commands.allow = ["auto_sync_state"]
+
+[[permission]]
+identifier = "deny-auto-sync-state"
+description = "Denies the auto_sync_state command without any pre-configured scope."
+commands.deny = ["auto_sync_state"]

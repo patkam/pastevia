@@ -231,6 +231,19 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "overwrites the real system clipboard; run with cargo test -- --ignored"]
+    fn no_cloud_write_is_marked_sensitive() {
+        with_saved_clipboard(|| {
+            let mut cb = SystemClipboard::new().unwrap();
+            cb.write_text("pv-12 plain").unwrap();
+            assert_eq!(marked_sensitive(), Some(false));
+            cb.write_text_no_cloud("pv-12 synced").unwrap();
+            assert_eq!(marked_sensitive(), Some(true));
+            assert_eq!(cb.read_text().unwrap(), "pv-12 synced");
+        });
+    }
+
     fn start_into_channel() -> (WindowsWatcher, mpsc::Receiver<String>) {
         let (tx, rx) = mpsc::channel();
         let w = WindowsWatcher::start(move |t| {

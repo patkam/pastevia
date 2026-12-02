@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tokio::time::timeout;
 use uuid::Uuid;
 
+use crate::autosync::AutoSync;
 use crate::protocol::{Body, Envelope, MAX_TEXT_BYTES, Reason};
 use crate::transport::{
     Config, Fingerprint, Link, Listener, Peers, Tls, TransportError, dial, greet, run_receiver,
@@ -129,30 +130,109 @@ impl Inbox {
     }
 }
 
-/// Accepts pinned links forever; each link's texts go into `inbox` under
-/// the sender's paired name. A failed handshake never stops the loop.
-pub async fn serve(
-    listener: Listener,
-    own_id: String,
-    peers: Peers,
-    inbox: Arc<Inbox>,
-    cfg: Config,
-) {
+/// How many recent message ids `Seen` remembers.
+pub const SEEN_CAP: usize = 64;
+
+/// The last `cap` delivered message ids, so a repeated frame is not
+/// delivered twice.
+pub struct Seen {
+    cap: usize,
+    ids: VecDeque<Uuid>,
+}
+
+impl Seen {
+    pub fn new(cap: usize) -> Self {
+        Self {
+            cap,
+            ids: VecDeque::new(),
+        }
+    }
+
+    /// False when `id` was seen; otherwise remembers it, dropping the oldest.
+    pub fn insert(&mut self, id: Uuid) -> bool {
+        if self.ids.contains(&id) {
+            return false;
+        }
+        if self.ids.len() >= self.cap {
+            self.ids.pop_front();
+        }
+        self.ids.push_back(id);
+        true
+    }
+}
+
+/// Writes a received text to the local clipboard; errors are dropped.
+pub type Writer = Box<dyn Fn(&str) + Send + Sync>;
+
+/// Runs `write` on one thread in arrival order, so a slow write never lets
+/// an older text land after a newer one. Never blocks the caller.
+pub fn serial_writer(write: impl Fn(&str) + Send + 'static) -> Writer {
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for text in rx {
+            write(&text);
+        }
+    });
+    Box::new(move |text| {
+        let _ = tx.send(text.to_owned());
+    })
+}
+
+/// Where received texts go: once per message id into the inbox, and to the
+/// clipboard when auto sync accepts them.
+pub struct Sink {
+    seen: Mutex<Seen>,
+    pub inbox: Arc<Inbox>,
+    pub autosync: Arc<AutoSync>,
+    write: Writer,
+}
+
+impl Sink {
+    pub fn new(inbox: Arc<Inbox>, autosync: Arc<AutoSync>, write: Writer) -> Self {
+        Self {
+            seen: Mutex::new(Seen::new(SEEN_CAP)),
+            inbox,
+            autosync,
+            write,
+        }
+    }
+
+    pub fn accept(&self, from_name: &str, from_id: &str, id: Uuid, text: String) {
+        let fresh = self
+            .seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id);
+        if !fresh {
+            return;
+        }
+        let apply = self.autosync.incoming(from_id, &text);
+        self.inbox.push(from_name.to_owned(), text.clone());
+        if apply {
+            (self.write)(&text);
+        }
+    }
+}
+
+/// Accepts pinned links forever; each link's texts go to `sink` under the
+/// sender's paired name. A failed handshake never stops the loop.
+pub async fn serve(listener: Listener, own_id: String, peers: Peers, sink: Arc<Sink>, cfg: Config) {
     loop {
         let Ok(link) = listener.accept(&own_id, &cfg).await else {
             continue;
         };
         let fp = link.peer_fingerprint();
+        let from_id = fp.device_id();
         let from = peers
             .list()
             .into_iter()
             .find(|p| p.fingerprint == fp)
-            .map_or_else(|| fp.device_id()[..8].to_owned(), |p| p.name);
+            .map_or_else(|| from_id[..8].to_owned(), |p| p.name);
         let (tx, mut rx) = mpsc::channel(1);
-        let inbox = Arc::clone(&inbox);
+        let sink = Arc::clone(&sink);
         tokio::spawn(async move {
-            while let Some(text) = rx.recv().await {
-                inbox.push(from.clone(), text);
+            while let Some((id, text)) = rx.recv().await {
+                sink.accept(&from, &from_id, id, text);
             }
         });
         let own_id = own_id.clone();
@@ -178,6 +258,21 @@ pub async fn send_to(
         return Err("device not trusted");
     }
     send_once(&mut link, own_id, text, cfg).await.map_err(label)
+}
+
+/// A sink whose clipboard writes are recorded; auto sync `on` or off.
+#[cfg(test)]
+fn recording(on: bool) -> (Sink, Arc<Mutex<Vec<String>>>) {
+    let writes: Arc<Mutex<Vec<String>>> = Arc::default();
+    let w = Arc::clone(&writes);
+    let autosync = Arc::new(AutoSync::new());
+    autosync.set_on(on);
+    let sink = Sink::new(
+        Arc::new(Inbox::new(INBOX_CAP)),
+        autosync,
+        Box::new(move |t: &str| w.lock().unwrap().push(t.to_owned())),
+    );
+    (sink, writes)
 }
 
 #[cfg(test)]
@@ -206,22 +301,96 @@ mod net_tests {
         "127.0.0.1:0".parse().unwrap()
     }
 
-    /// Receiver `b` pinning `a` as "PC-A", serving into the returned inbox.
-    async fn receiver(a: &Identity, b: &Identity) -> (SocketAddr, Arc<Inbox>, Peers) {
+    /// Receiver `b` pinning `a` as "PC-A", serving into `sink`.
+    async fn receiver_with(a: &Identity, b: &Identity, sink: Arc<Sink>) -> (SocketAddr, Peers) {
         let pb = peers_with(&[(a, "PC-A")]);
         let listener = Listener::bind(local(), &Tls::pinned(b, pb.clone()))
             .await
             .unwrap();
         let addr = listener.local_addr();
-        let inbox = Arc::new(Inbox::new(INBOX_CAP));
         tokio::spawn(serve(
             listener,
             b.device_id(),
             pb.clone(),
-            Arc::clone(&inbox),
+            sink,
             Config::default(),
         ));
+        (addr, pb)
+    }
+
+    /// As `receiver_with`, auto sync off; returns the inbox.
+    async fn receiver(a: &Identity, b: &Identity) -> (SocketAddr, Arc<Inbox>, Peers) {
+        let (sink, _) = recording(false);
+        let inbox = Arc::clone(&sink.inbox);
+        let (addr, pb) = receiver_with(a, b, Arc::new(sink)).await;
         (addr, inbox, pb)
+    }
+
+    async fn send_x(a: &Identity, b: &Identity, addr: SocketAddr, text: &str) {
+        let ta = Tls::pinned(a, peers_with(&[(b, "PC-B")]));
+        let r = send_to(
+            addr,
+            b.fingerprint(),
+            &a.device_id(),
+            &ta,
+            text.to_owned(),
+            &Config::default(),
+        )
+        .await;
+        assert_eq!(r, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn serve_applies_when_on() {
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let (sink, writes) = recording(true);
+        let sink = Arc::new(sink);
+        let (addr, _) = receiver_with(&a, &b, Arc::clone(&sink)).await;
+        send_x(&a, &b, addr, "x").await;
+        newest(&sink.inbox, "x").await;
+        assert_eq!(*writes.lock().unwrap(), ["x"]);
+    }
+
+    #[tokio::test]
+    async fn serve_skips_apply_when_off() {
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let (sink, writes) = recording(false);
+        let sink = Arc::new(sink);
+        let (addr, _) = receiver_with(&a, &b, Arc::clone(&sink)).await;
+        send_x(&a, &b, addr, "x").await;
+        newest(&sink.inbox, "x").await;
+        assert!(writes.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn serve_skips_apply_from_paused_sender() {
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let (sink, writes) = recording(true);
+        sink.autosync.set_paused(&a.device_id(), true);
+        let sink = Arc::new(sink);
+        let (addr, _) = receiver_with(&a, &b, Arc::clone(&sink)).await;
+        send_x(&a, &b, addr, "x").await;
+        newest(&sink.inbox, "x").await;
+        assert!(writes.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn serve_applies_once_and_not_twice() {
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let (sink, writes) = recording(true);
+        let sink = Arc::new(sink);
+        let (addr, _) = receiver_with(&a, &b, Arc::clone(&sink)).await;
+        send_x(&a, &b, addr, "x").await;
+        newest(&sink.inbox, "x").await;
+        send_x(&a, &b, addr, "x").await;
+        for _ in 0..100 {
+            if sink.inbox.list().len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(sink.inbox.list().len(), 2);
+        assert_eq!(*writes.lock().unwrap(), ["x"]);
     }
 
     /// The ACK goes out once the text is handed to the forwarder, which may
@@ -502,6 +671,51 @@ mod tests {
         assert_eq!(e(true, Unexpected), "send failed");
         assert_eq!(e(true, Rejected(Reason::Malformed)), "send failed");
         assert_eq!(e(false, GaveUp), "send failed");
+    }
+
+    #[test]
+    fn seen_rejects_repeat_and_evicts_oldest() {
+        let mut seen = Seen::new(SEEN_CAP);
+        let first = uuid::Uuid::new_v4();
+        assert!(seen.insert(first));
+        assert!(!seen.insert(first));
+        for _ in 0..SEEN_CAP {
+            assert!(seen.insert(uuid::Uuid::new_v4()));
+        }
+        assert!(seen.insert(first));
+        assert_eq!(SEEN_CAP, 64);
+    }
+
+    #[test]
+    fn serial_writer_keeps_arrival_order() {
+        let got: Arc<Mutex<Vec<String>>> = Arc::default();
+        let g = Arc::clone(&got);
+        let write = serial_writer(move |t: &str| {
+            // The first write is slow, as when the clipboard is busy.
+            if t == "1" {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            g.lock().unwrap().push(t.to_owned());
+        });
+        write("1");
+        write("2");
+        for _ in 0..100 {
+            if got.lock().unwrap().len() == 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(*got.lock().unwrap(), ["1", "2"]);
+    }
+
+    #[test]
+    fn repeat_id_is_dropped() {
+        let (sink, writes) = recording(true);
+        let id = uuid::Uuid::new_v4();
+        sink.accept("PC-2", "b", id, "x".into());
+        sink.accept("PC-2", "b", id, "x".into());
+        assert_eq!(sink.inbox.list().len(), 1);
+        assert_eq!(*writes.lock().unwrap(), ["x"]);
     }
 
     #[test]

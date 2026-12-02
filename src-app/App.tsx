@@ -20,7 +20,10 @@ const ERROR_TEXT: Record<string, string> = {
   "device not paired": "อุปกรณ์นี้ไม่ได้จับคู่แล้ว",
   "invalid device id": "รหัสอุปกรณ์ไม่ถูกต้อง",
   "send failed": "ส่งไม่สำเร็จ",
+  "auto sync unavailable": "เปิด Auto Sync ไม่ได้",
 };
+
+type AutoSyncState = { on: boolean; paused: string[] };
 
 function App() {
   const [text, setText] = useState("");
@@ -29,7 +32,20 @@ function App() {
   const [devices, setDevices] = useState<Device[]>([]);
   const [addr, setAddr] = useState("");
   const [sending, setSending] = useState(false);
+  const [autoOn, setAutoOn] = useState(false);
+  const [paused, setPaused] = useState<Set<string>>(new Set());
   const pairing = usePairing();
+
+  // Memory-only on the Rust side: off after every app start.
+  useEffect(() => {
+    invoke<AutoSyncState>("auto_sync_state").then(
+      (s) => {
+        setAutoOn(s.on);
+        setPaused(new Set(s.paused));
+      },
+      () => {},
+    );
+  }, []);
 
   // A failed refresh keeps the last list instead of blanking it.
   const refresh = useCallback(
@@ -68,6 +84,30 @@ function App() {
     await run(() => invoke("send_text", { id, text }), "ส่งแล้ว", "ส่งไม่สำเร็จ");
     setSending(false);
   }
+
+  const toggleAuto = (on: boolean) =>
+    run(
+      async () => {
+        await invoke("set_auto_sync", { on });
+        setAutoOn(on);
+      },
+      on ? "เปิด Auto Sync แล้ว" : "ปิด Auto Sync แล้ว",
+      "เปิด Auto Sync ไม่ได้",
+    );
+  const pause = (id: string, p: boolean) =>
+    run(
+      async () => {
+        await invoke("set_paused", { id, paused: p });
+        setPaused((prev) => {
+          const next = new Set(prev);
+          if (p) next.add(id);
+          else next.delete(id);
+          return next;
+        });
+      },
+      p ? "หยุดชั่วคราวแล้ว" : "ทำต่อแล้ว",
+      "ทำรายการไม่สำเร็จ",
+    );
 
   const paste = () =>
     run(async () => setText(await invoke<string>("read_clipboard")), "วางแล้ว");
@@ -154,11 +194,21 @@ function App() {
       )}
 
       <PairingPanel pairing={pairing} />
+      <label className="flex items-center gap-2 font-medium">
+        <input
+          type="checkbox"
+          checked={autoOn}
+          onChange={(e) => toggleAuto(e.target.checked)}
+        />
+        Auto Sync
+      </label>
       <PairedList
         pairing={pairing}
         online={online}
         canSend={text.trim() !== "" && !sending}
         onSend={send}
+        paused={paused}
+        onPause={pause}
       />
       <IncomingList />
     </main>
