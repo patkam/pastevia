@@ -1,0 +1,532 @@
+//! Manual text sync (PV-11): one user-initiated send to a paired device and
+//! an in-memory inbox of texts received. Portable: the link is any `Link`.
+
+use std::collections::VecDeque;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use tokio::time::timeout;
+use uuid::Uuid;
+
+use crate::protocol::{Body, Envelope, MAX_TEXT_BYTES, Reason};
+use crate::transport::{
+    Config, Fingerprint, Link, Listener, Peers, Tls, TransportError, dial, greet, run_receiver,
+};
+use tokio::sync::mpsc;
+
+/// Why a send failed, and whether the `clipboard.sync` frame had already
+/// been written: before it the text cannot have arrived, after it delivery
+/// is unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SendError {
+    pub sent: bool,
+    pub error: TransportError,
+}
+
+/// Greets, sends `text` once and waits for its ACK.
+pub async fn send_once<L: Link>(
+    link: &mut L,
+    own_id: &str,
+    text: String,
+    cfg: &Config,
+) -> Result<(), SendError> {
+    let before = |error| SendError { sent: false, error };
+    let after = |error| SendError { sent: true, error };
+    if text.len() > MAX_TEXT_BYTES {
+        return Err(before(TransportError::Rejected(Reason::TooLarge)));
+    }
+    let mut seq = 0;
+    greet(link, own_id, &mut seq, cfg.reply_timeout)
+        .await
+        .map_err(before)?;
+    let id = Uuid::new_v4();
+    let sync = Envelope {
+        message_id: id,
+        origin_device_id: own_id.to_owned(),
+        sequence: seq,
+        body: Body::ClipboardSync { text },
+    };
+    link.send(&sync).await.map_err(before)?;
+    let reply = timeout(cfg.reply_timeout, link.recv())
+        .await
+        .map_err(|_| after(TransportError::Timeout))?
+        .map_err(after)?;
+    match reply.body {
+        Body::Ack { message_id } if message_id == id => Ok(()),
+        Body::Reject {
+            message_id: Some(message_id),
+            reason,
+        } if message_id == id => Err(after(TransportError::Rejected(reason))),
+        _ => Err(after(TransportError::Unexpected)),
+    }
+}
+
+/// The fixed label the UI shows for a failed send.
+pub fn label(e: SendError) -> &'static str {
+    use TransportError::{Closed, Io, Rejected, Timeout, Untrusted};
+    match (e.sent, e.error) {
+        (_, Untrusted) => "device not trusted",
+        (_, Rejected(Reason::TooLarge)) => "text exceeds 64 KiB",
+        (false, Io | Timeout | Closed) => "device offline",
+        (true, Io | Timeout | Closed) => "no reply from device",
+        _ => "send failed",
+    }
+}
+
+/// Incoming texts kept on screen; memory only, so nothing outlives the app.
+pub const INBOX_CAP: usize = 10;
+
+#[derive(Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Incoming {
+    pub id: u64,
+    pub from: String,
+    pub text: String,
+}
+
+/// Debug shows only the length of the text, so a `{:?}` log cannot leak it.
+impl std::fmt::Debug for Incoming {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Incoming")
+            .field("id", &self.id)
+            .field("from", &self.from)
+            .field("len", &self.text.len())
+            .finish()
+    }
+}
+
+/// The newest `cap` texts received, oldest dropped first.
+pub struct Inbox {
+    cap: usize,
+    inner: Mutex<(u64, VecDeque<Incoming>)>,
+}
+
+impl Inbox {
+    pub fn new(cap: usize) -> Self {
+        Self {
+            cap,
+            inner: Mutex::new((0, VecDeque::new())),
+        }
+    }
+
+    pub fn push(&self, from: String, text: String) {
+        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let (next, q) = &mut *guard;
+        *next += 1;
+        if q.len() >= self.cap {
+            q.pop_back();
+        }
+        q.push_front(Incoming {
+            id: *next,
+            from,
+            text,
+        });
+    }
+
+    /// Newest first.
+    pub fn list(&self) -> Vec<Incoming> {
+        let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.1.iter().cloned().collect()
+    }
+}
+
+/// Accepts pinned links forever; each link's texts go into `inbox` under
+/// the sender's paired name. A failed handshake never stops the loop.
+pub async fn serve(
+    listener: Listener,
+    own_id: String,
+    peers: Peers,
+    inbox: Arc<Inbox>,
+    cfg: Config,
+) {
+    loop {
+        let Ok(link) = listener.accept(&own_id, &cfg).await else {
+            continue;
+        };
+        let fp = link.peer_fingerprint();
+        let from = peers
+            .list()
+            .into_iter()
+            .find(|p| p.fingerprint == fp)
+            .map_or_else(|| fp.device_id()[..8].to_owned(), |p| p.name);
+        let (tx, mut rx) = mpsc::channel(1);
+        let inbox = Arc::clone(&inbox);
+        tokio::spawn(async move {
+            while let Some(text) = rx.recv().await {
+                inbox.push(from.clone(), text);
+            }
+        });
+        let own_id = own_id.clone();
+        tokio::spawn(async move { run_receiver(link, &own_id, &cfg, tx).await });
+    }
+}
+
+/// Dials `addr`, checks the link is the device the user picked, and sends
+/// `text` once. Errors are fixed labels.
+pub async fn send_to(
+    addr: SocketAddr,
+    expected: Fingerprint,
+    own_id: &str,
+    tls: &Tls,
+    text: String,
+    cfg: &Config,
+) -> Result<(), &'static str> {
+    let mut link = dial(addr, own_id, tls, cfg)
+        .await
+        .map_err(|error| label(SendError { sent: false, error }))?;
+    // Pinned TLS accepts any paired device and mDNS is only a hint.
+    if link.peer_fingerprint() != expected {
+        return Err("device not trusted");
+    }
+    send_once(&mut link, own_id, text, cfg).await.map_err(label)
+}
+
+#[cfg(test)]
+mod net_tests {
+    use super::*;
+    use crate::clipboard::SAMPLES;
+    use crate::transport::{Identity, Peer};
+    use std::time::Duration;
+
+    fn peers_with(list: &[(&Identity, &str)]) -> Peers {
+        let d = std::env::temp_dir().join(format!("pastevia-sync-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        let peers = Peers::load(d.join("peers.json")).unwrap();
+        for (id, name) in list {
+            peers
+                .add(Peer {
+                    fingerprint: id.fingerprint(),
+                    name: (*name).to_owned(),
+                })
+                .unwrap();
+        }
+        peers
+    }
+
+    fn local() -> SocketAddr {
+        "127.0.0.1:0".parse().unwrap()
+    }
+
+    /// Receiver `b` pinning `a` as "PC-A", serving into the returned inbox.
+    async fn receiver(a: &Identity, b: &Identity) -> (SocketAddr, Arc<Inbox>, Peers) {
+        let pb = peers_with(&[(a, "PC-A")]);
+        let listener = Listener::bind(local(), &Tls::pinned(b, pb.clone()))
+            .await
+            .unwrap();
+        let addr = listener.local_addr();
+        let inbox = Arc::new(Inbox::new(INBOX_CAP));
+        tokio::spawn(serve(
+            listener,
+            b.device_id(),
+            pb.clone(),
+            Arc::clone(&inbox),
+            Config::default(),
+        ));
+        (addr, inbox, pb)
+    }
+
+    /// The ACK goes out once the text is handed to the forwarder, which may
+    /// push it a moment later; wait up to 1 s for `text` to be newest.
+    async fn newest(inbox: &Inbox, text: &str) -> Incoming {
+        for _ in 0..100 {
+            if let Some(i) = inbox.list().into_iter().next().filter(|i| i.text == text) {
+                return i;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("text never reached the inbox");
+    }
+
+    #[tokio::test]
+    async fn serve_delivers_samples_with_sender_name() {
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let (addr, inbox, _) = receiver(&a, &b).await;
+        let ta = Tls::pinned(&a, peers_with(&[(&b, "PC-B")]));
+        let url = "https://example.com/a?b=c&d=ไทย";
+        for s in SAMPLES.iter().copied().chain([url]) {
+            let r = send_to(
+                addr,
+                b.fingerprint(),
+                &a.device_id(),
+                &ta,
+                s.to_owned(),
+                &Config::default(),
+            )
+            .await;
+            assert_eq!(r, Ok(()));
+            let first = newest(&inbox, s).await;
+            assert_eq!((first.from.as_str(), first.text.as_str()), ("PC-A", s));
+        }
+    }
+
+    #[tokio::test]
+    async fn closed_port_is_offline() {
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let tb = Tls::pinned(&b, peers_with(&[(&a, "PC-A")]));
+        let addr = Listener::bind(local(), &tb).await.unwrap().local_addr();
+        let ta = Tls::pinned(&a, peers_with(&[(&b, "PC-B")]));
+        let r = send_to(
+            addr,
+            b.fingerprint(),
+            &a.device_id(),
+            &ta,
+            "x".into(),
+            &Config::default(),
+        )
+        .await;
+        assert_eq!(r, Err("device offline"));
+    }
+
+    #[tokio::test]
+    async fn other_paired_device_is_not_trusted() {
+        let (a, b, c) = (
+            Identity::generate(),
+            Identity::generate(),
+            Identity::generate(),
+        );
+        let (addr, inbox, _) = receiver(&a, &b).await;
+        let ta = Tls::pinned(&a, peers_with(&[(&b, "PC-B"), (&c, "PC-C")]));
+        let r = send_to(
+            addr,
+            c.fingerprint(),
+            &a.device_id(),
+            &ta,
+            "x".into(),
+            &Config::default(),
+        )
+        .await;
+        assert_eq!(r, Err("device not trusted"));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(inbox.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn serve_survives_a_refused_handshake() {
+        let (a, b, stranger) = (
+            Identity::generate(),
+            Identity::generate(),
+            Identity::generate(),
+        );
+        let (addr, inbox, _) = receiver(&a, &b).await;
+        let ts = Tls::pinned(&stranger, peers_with(&[(&b, "PC-B")]));
+        let cfg = Config::default();
+        let sid = stranger.device_id();
+        let refused = send_to(addr, b.fingerprint(), &sid, &ts, "x".into(), &cfg).await;
+        assert!(refused.is_err());
+        let ta = Tls::pinned(&a, peers_with(&[(&b, "PC-B")]));
+        let r = send_to(addr, b.fingerprint(), &a.device_id(), &ta, "y".into(), &cfg).await;
+        assert_eq!(r, Ok(()));
+        newest(&inbox, "y").await;
+        assert_eq!(inbox.list().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn revoked_sender_text_is_not_kept() {
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let (addr, inbox, pb) = receiver(&a, &b).await;
+        assert_eq!(pb.revoke(&a.fingerprint()), Ok(true));
+        let ta = Tls::pinned(&a, peers_with(&[(&b, "PC-B")]));
+        let r = send_to(
+            addr,
+            b.fingerprint(),
+            &a.device_id(),
+            &ta,
+            "x".into(),
+            &Config::default(),
+        )
+        .await;
+        assert!(r.is_err());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(inbox.list().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clipboard::SAMPLES;
+    use crate::protocol::{Body, Reason};
+    use crate::transport::tests::{ID, pair};
+
+    const URL: &str = "https://example.com/a?b=c&d=ไทย";
+
+    async fn run(text: String) -> (Result<(), SendError>, Option<Body>) {
+        let (mut link, mut peer) = pair();
+        let cfg = Config::default();
+        let far = async move {
+            peer.greet().await;
+            let sync = peer.next().await;
+            peer.reply(Body::Ack {
+                message_id: sync.message_id,
+            });
+            sync.body
+        };
+        let (r, body) = tokio::join!(send_once(&mut link, ID, text, &cfg), far);
+        (r, Some(body))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ack_with_same_id_is_success() {
+        assert_eq!(run("x".into()).await.0, Ok(()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn samples_and_url_arrive_unchanged() {
+        for s in SAMPLES.iter().copied().chain([URL]) {
+            let (r, body) = run(s.to_owned()).await;
+            assert_eq!(r, Ok(()));
+            assert_eq!(body, Some(Body::ClipboardSync { text: s.to_owned() }));
+        }
+    }
+
+    /// Sends "x" and answers the sync with `reply(id)`; `None` = no answer.
+    async fn answered(reply: impl FnOnce(uuid::Uuid) -> Option<Body>) -> Result<(), SendError> {
+        let (mut link, mut peer) = pair();
+        let cfg = Config::default();
+        let far = async move {
+            peer.greet().await;
+            let sync = peer.next().await;
+            if let Some(b) = reply(sync.message_id) {
+                peer.reply(b);
+            }
+            peer // keep the far end open until the sender is done
+        };
+        let (r, _peer) = tokio::join!(send_once(&mut link, ID, "x".into(), &cfg), far);
+        r
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reject_with_same_id_is_rejected() {
+        let r = answered(|id| {
+            Some(Body::Reject {
+                message_id: Some(id),
+                reason: Reason::TooLarge,
+            })
+        })
+        .await;
+        assert_eq!(
+            r,
+            Err(SendError {
+                sent: true,
+                error: TransportError::Rejected(Reason::TooLarge)
+            })
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ack_for_other_id_is_unexpected() {
+        let r = answered(|_| {
+            Some(Body::Ack {
+                message_id: uuid::Uuid::new_v4(),
+            })
+        })
+        .await;
+        assert_eq!(
+            r,
+            Err(SendError {
+                sent: true,
+                error: TransportError::Unexpected
+            })
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn silence_after_sync_is_timeout() {
+        assert_eq!(
+            answered(|_| None).await,
+            Err(SendError {
+                sent: true,
+                error: TransportError::Timeout
+            })
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn close_after_sync_is_sent_closed() {
+        let (mut link, mut peer) = pair();
+        let cfg = Config::default();
+        let far = async move {
+            peer.greet().await;
+            peer.next().await;
+            drop(peer);
+        };
+        let (r, ()) = tokio::join!(send_once(&mut link, ID, "x".into(), &cfg), far);
+        assert_eq!(
+            r,
+            Err(SendError {
+                sent: true,
+                error: TransportError::Closed
+            })
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn silence_in_greet_is_not_sent() {
+        let (mut link, _peer) = pair();
+        let r = send_once(&mut link, ID, "x".into(), &Config::default()).await;
+        assert_eq!(
+            r,
+            Err(SendError {
+                sent: false,
+                error: TransportError::Timeout
+            })
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn limit_is_checked_before_any_frame() {
+        let (mut link, mut peer) = pair();
+        let r = send_once(&mut link, ID, "a".repeat(65537), &Config::default()).await;
+        assert_eq!(
+            r,
+            Err(SendError {
+                sent: false,
+                error: TransportError::Rejected(Reason::TooLarge)
+            })
+        );
+        assert!(peer.from_link.try_recv().is_err());
+        assert_eq!(run("a".repeat(65536)).await.0, Ok(()));
+    }
+
+    #[test]
+    fn labels() {
+        use TransportError::*;
+        let e = |sent, error| label(SendError { sent, error });
+        for err in [Io, Timeout, Closed] {
+            assert_eq!(e(false, err), "device offline");
+            assert_eq!(e(true, err), "no reply from device");
+        }
+        assert_eq!(e(false, Untrusted), "device not trusted");
+        assert_eq!(e(true, Untrusted), "device not trusted");
+        assert_eq!(e(false, Rejected(Reason::TooLarge)), "text exceeds 64 KiB");
+        assert_eq!(e(true, Rejected(Reason::TooLarge)), "text exceeds 64 KiB");
+        assert_eq!(e(true, Unexpected), "send failed");
+        assert_eq!(e(true, Rejected(Reason::Malformed)), "send failed");
+        assert_eq!(e(false, GaveUp), "send failed");
+    }
+
+    #[test]
+    fn inbox_keeps_newest_ten_first() {
+        let inbox = Inbox::new(INBOX_CAP);
+        for n in 0..11 {
+            inbox.push("PC-2".into(), n.to_string());
+        }
+        let list = inbox.list();
+        assert_eq!(list.len(), 10);
+        assert_eq!(list[0].text, "10");
+        assert_eq!(list[9].text, "1");
+        assert_eq!(list[0].from, "PC-2");
+        assert!(list.windows(2).all(|w| w[0].id > w[1].id));
+    }
+
+    #[test]
+    fn incoming_debug_hides_text() {
+        let i = Incoming {
+            id: 1,
+            from: "PC-2".into(),
+            text: "secret-text".into(),
+        };
+        let s = format!("{i:?}");
+        assert!(!s.contains("secret-text"));
+        assert!(s.contains("11"));
+    }
+}

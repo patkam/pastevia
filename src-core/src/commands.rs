@@ -4,7 +4,7 @@
 use crate::clipboard::Clipboard;
 use crate::discovery::{Device, DeviceList, is_device_id, parse_manual};
 use crate::keystore::{SecretStore, load_or_create};
-use crate::transport::{Identity, Peers};
+use crate::transport::{Fingerprint, Identity, Peers};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -93,6 +93,29 @@ pub fn revoke_from(peers: &Peers, id: &str) -> Result<(), String> {
         .revoke(&peer.fingerprint)
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+/// The pinned fingerprint and mDNS address of the paired device `id`.
+/// Manually entered addresses are never targets.
+pub fn send_target(
+    peers: &Peers,
+    devices: &[Device],
+    id: &str,
+) -> Result<(Fingerprint, SocketAddr), String> {
+    if !is_device_id(id) {
+        return Err("invalid device id".to_owned());
+    }
+    let peer = peers
+        .list()
+        .into_iter()
+        .find(|p| p.fingerprint.device_id() == id)
+        .ok_or("device not paired")?;
+    devices
+        .iter()
+        .find(|d| !d.manual && d.id == id)
+        .and_then(|d| d.addr.parse().ok())
+        .map(|addr| (peer.fingerprint, addr))
+        .ok_or_else(|| "device offline".to_owned())
 }
 
 /// The name other devices see while pairing: the computer name, trimmed and
@@ -284,6 +307,32 @@ mod tests {
     }
 
     #[test]
+    fn send_target_rules() {
+        let peers = Peers::load(temp_peers()).unwrap();
+        let p = paired(&peers);
+        let id = p.fingerprint.device_id();
+        let dev = |id: &str, addr: &str, manual| Device {
+            id: id.to_owned(),
+            addr: addr.to_owned(),
+            manual,
+        };
+        let err = |r: Result<_, String>| r.err().unwrap();
+        assert_eq!(err(send_target(&peers, &[], "xyz")), "invalid device id");
+        assert_eq!(
+            err(send_target(&peers, &[], &"a".repeat(32))),
+            "device not paired"
+        );
+        assert_eq!(err(send_target(&peers, &[], &id)), "device offline");
+        let manual = [dev(&id, "10.0.0.2:47321", true)];
+        assert_eq!(err(send_target(&peers, &manual, &id)), "device offline");
+        let found = [dev(&id, "10.0.0.2:47321", false)];
+        assert_eq!(
+            send_target(&peers, &found, &id),
+            Ok((p.fingerprint, "10.0.0.2:47321".parse().unwrap()))
+        );
+    }
+
+    #[test]
     fn display_name_rules() {
         assert_eq!(display_name(None), "Pastevia");
         assert_eq!(display_name(Some("  ".to_owned())), "Pastevia");
@@ -306,6 +355,8 @@ mod tests {
             "pairing-cancel",
             "list-paired",
             "revoke-device",
+            "send-text",
+            "list-incoming",
         ] {
             assert!(cap.contains(&format!("\"allow-{cmd}\"")), "{cmd}");
         }

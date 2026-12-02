@@ -13,6 +13,8 @@ fn main() {
             "pairing_cancel",
             "list_paired",
             "revoke_device",
+            "send_text",
+            "list_incoming",
         ]),
     ))
     .expect("failed to run tauri-build");

@@ -4,22 +4,32 @@ pub mod discovery;
 pub mod keystore;
 pub mod pairing_session;
 pub mod protocol;
+pub mod sync;
 pub mod transport;
 pub mod watcher;
 
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
+use std::sync::Arc;
 
 use clipboard::SystemClipboard;
 use commands::{PairedDevice, Trust};
-use discovery::{Device, Discovery};
+use discovery::{DEFAULT_PORT, Device, Discovery};
 use pairing_session::{PAIR_PORT, PairingSession, Status};
+use sync::{INBOX_CAP, Inbox, Incoming};
 use tauri::{Manager, RunEvent, State};
+use transport::{Config, Listener, Tls};
 
 /// The identity and paired devices, or why they could not be loaded.
 struct TrustState(Result<Trust, String>);
 
 /// The name other devices see while pairing.
 struct DeviceName(String);
+
+/// Whether the incoming-text listener is running.
+struct Receiver(Result<(), String>);
+
+const RECEIVER_UNAVAILABLE: &str = "receiver unavailable";
 
 fn trusted(state: &TrustState) -> Result<&Trust, String> {
     state.0.as_ref().map_err(Clone::clone)
@@ -97,6 +107,54 @@ fn revoke_device(trust: State<TrustState>, id: String) -> Result<(), String> {
     commands::revoke_from(&trusted(&trust)?.peers, &id)
 }
 
+#[tauri::command]
+async fn send_text(
+    trust: State<'_, TrustState>,
+    discovery: State<'_, Discovery>,
+    id: String,
+    text: String,
+) -> Result<(), String> {
+    let t = trusted(&trust)?;
+    let devices = commands::list_from(&discovery.list);
+    let (fp, addr) = commands::send_target(&t.peers, &devices, &id)?;
+    let tls = Tls::pinned(&t.identity, t.peers.clone());
+    sync::send_to(
+        addr,
+        fp,
+        &t.identity.device_id(),
+        &tls,
+        text,
+        &Config::default(),
+    )
+    .await
+    .map_err(str::to_owned)
+}
+
+#[tauri::command]
+fn list_incoming(
+    receiver: State<Receiver>,
+    inbox: State<Arc<Inbox>>,
+) -> Result<Vec<Incoming>, String> {
+    receiver.0.clone().map(|()| inbox.list())
+}
+
+/// Binds the pinned listener and serves it, or says why it cannot.
+fn start_receiver(trust: &Result<Trust, String>, inbox: &Arc<Inbox>) -> Result<(), String> {
+    let t = trust.as_ref().map_err(|_| RECEIVER_UNAVAILABLE)?;
+    let tls = Tls::pinned(&t.identity, t.peers.clone());
+    let addr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, DEFAULT_PORT));
+    let listener = tauri::async_runtime::block_on(Listener::bind(addr, &tls))
+        .map_err(|_| RECEIVER_UNAVAILABLE)?;
+    tauri::async_runtime::spawn(sync::serve(
+        listener,
+        t.identity.device_id(),
+        t.peers.clone(),
+        Arc::clone(inbox),
+        Config::default(),
+    ));
+    Ok(())
+}
+
 /// Identity from the Windows Credential Manager, paired devices from app
 /// data. A failure disables pairing; nothing is regenerated.
 fn load_trust(data_dir: Option<&Path>) -> Result<Trust, String> {
@@ -130,6 +188,9 @@ pub fn run() {
                 }
             };
             app.manage(Discovery::new(own_id));
+            let inbox = Arc::new(Inbox::new(INBOX_CAP));
+            app.manage(Receiver(start_receiver(&trust, &inbox)));
+            app.manage(inbox);
             app.manage(TrustState(trust));
             app.manage(PairingSession::new(PAIR_PORT));
             let name = commands::display_name(std::env::var("COMPUTERNAME").ok());
@@ -147,7 +208,9 @@ pub fn run() {
             pairing_answer,
             pairing_cancel,
             list_paired,
-            revoke_device
+            revoke_device,
+            send_text,
+            list_incoming
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

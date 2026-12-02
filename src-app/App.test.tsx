@@ -15,6 +15,7 @@ beforeEach(() => {
     list_devices: () => [],
     list_paired: () => [],
     pairing_status: () => ({ state: "idle" }),
+    list_incoming: () => [],
   };
   invokeMock.mockReset();
   invokeMock.mockImplementation(async (cmd, args) =>
@@ -442,4 +443,161 @@ describe("pairing", () => {
     );
     expect(statusCalls()).toBe(0);
   });
+});
+
+describe("manual send", () => {
+  const PAIRED = [{ id: ID, name: "PC-2" }];
+  const FOUND = [{ id: ID, addr: "192.168.1.5:47321", manual: false }];
+  const sendButton = () => screen.getByRole("button", { name: "ส่งไปยัง PC-2" });
+
+  async function ready(text = "สวัสดี\nhttps://x.y") {
+    handlers.list_paired = () => PAIRED;
+    handlers.list_devices = () => FOUND;
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("button", { name: "ส่งไปยัง PC-2" });
+    await screen.findByText("192.168.1.5:47321");
+    await user.type(screen.getByLabelText("ข้อความ"), text);
+    return user;
+  }
+
+  it("enables send only for a paired device found by mDNS with text", async () => {
+    handlers.list_paired = () => PAIRED;
+    handlers.list_devices = () => [
+      {
+        id: "manual-192.168.1.5:47321",
+        addr: "192.168.1.5:47321",
+        manual: true,
+      },
+    ];
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("192.168.1.5:47321");
+    await user.type(screen.getByLabelText("ข้อความ"), "x");
+    expect(sendButton()).toBeDisabled();
+  });
+
+  it("disables send without text", async () => {
+    handlers.list_paired = () => PAIRED;
+    handlers.list_devices = () => FOUND;
+    render(<App />);
+    await screen.findByText("192.168.1.5:47321");
+    expect(sendButton()).toBeDisabled();
+  });
+
+  it("sends the text box to the picked device", async () => {
+    handlers.send_text = () => undefined;
+    const user = await ready();
+    expect(sendButton()).toBeEnabled();
+    await user.click(sendButton());
+    expect(invokeMock).toHaveBeenCalledWith("send_text", {
+      id: ID,
+      text: "สวัสดี\nhttps://x.y",
+    });
+    expect(await screen.findByRole("status")).toHaveTextContent("ส่งแล้ว");
+  });
+
+  it.each([
+    ["device offline", "อุปกรณ์ออฟไลน์หรือไม่พบในเครือข่าย"],
+    ["no reply from device", "อุปกรณ์ไม่ตอบรับ ไม่แน่ใจว่าได้รับข้อความหรือไม่"],
+    ["device not trusted", "อุปกรณ์ไม่น่าเชื่อถือ ไม่ได้ส่ง"],
+    ["device not paired", "อุปกรณ์นี้ไม่ได้จับคู่แล้ว"],
+    ["invalid device id", "รหัสอุปกรณ์ไม่ถูกต้อง"],
+    ["send failed", "ส่งไม่สำเร็จ"],
+    ["something else", "ส่งไม่สำเร็จ"],
+  ])("shows %s in Thai", async (label, thai) => {
+    handlers.send_text = reject(label);
+    const user = await ready("x");
+    await user.click(sendButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent(thai);
+  });
+});
+
+describe("incoming texts", () => {
+  it("lists incoming texts and copies one", async () => {
+    handlers.list_incoming = () => [{ id: 1, from: "PC-2", text: "a\r\nb" }];
+    handlers.write_clipboard = () => undefined;
+    const user = userEvent.setup();
+    render(<App />);
+    const section = screen.getByRole("region", { name: "ข้อความเข้า" });
+    const copy = await within(section).findByRole("button", {
+      name: "คัดลอกข้อความจาก PC-2",
+    });
+    const text = within(section).getByText(/a\s+b/);
+    expect(text.textContent).toBe("a\r\nb");
+    expect(text).toHaveClass("whitespace-pre-wrap");
+    await user.click(copy);
+    expect(invokeMock).toHaveBeenCalledWith("write_clipboard", {
+      text: "a\r\nb",
+    });
+    expect(await within(section).findByRole("status")).toHaveTextContent(
+      "คัดลอกแล้ว",
+    );
+  });
+
+  it("shows the empty incoming state", async () => {
+    render(<App />);
+    expect(await screen.findByText("ยังไม่มีข้อความเข้า")).toBeInTheDocument();
+  });
+
+  it("shows the receiver error once", async () => {
+    handlers.list_incoming = reject("receiver unavailable");
+    render(<App />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "รับข้อความเข้าไม่ได้",
+    );
+  });
+
+  it("shows a failed copy", async () => {
+    handlers.list_incoming = () => [{ id: 1, from: "PC-2", text: "a" }];
+    handlers.write_clipboard = reject("clipboard busy");
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(
+      await screen.findByRole("button", { name: "คัดลอกข้อความจาก PC-2" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("ใช้คลิปบอร์ดไม่ได้");
+  });
+});
+
+it("clears the receiver error once a poll succeeds", async () => {
+  vi.useFakeTimers();
+  try {
+    handlers.list_incoming = reject("receiver unavailable");
+    render(<App />);
+    await act(async () => {});
+    expect(screen.getByText("รับข้อความเข้าไม่ได้")).toBeInTheDocument();
+    handlers.list_incoming = () => [];
+    await act(async () => vi.advanceTimersByTime(2000));
+    expect(screen.queryByText("รับข้อความเข้าไม่ได้")).not.toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("blocks a second send while one is running", async () => {
+  let finish = () => {};
+  handlers.list_paired = () => [{ id: ID, name: "PC-2" }];
+  handlers.list_devices = () => [
+    { id: ID, addr: "192.168.1.5:47321", manual: false },
+  ];
+  handlers.send_text = () =>
+    new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByText("192.168.1.5:47321");
+  await user.type(screen.getByLabelText("ข้อความ"), "x");
+  const button = screen.getByRole("button", { name: "ส่งไปยัง PC-2" });
+  await user.click(button);
+  expect(await screen.findByRole("status")).toHaveTextContent("กำลังส่ง");
+  expect(button).toBeDisabled();
+  await user.click(button);
+  const sends = () =>
+    invokeMock.mock.calls.filter(([c]) => c === "send_text").length;
+  expect(sends()).toBe(1);
+  await act(async () => finish());
+  expect(await screen.findByRole("status")).toHaveTextContent("ส่งแล้ว");
+  expect(button).toBeEnabled();
 });

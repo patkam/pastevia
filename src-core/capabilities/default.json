@@ -14,6 +14,8 @@
     "allow-pairing-answer",
     "allow-pairing-cancel",
     "allow-list-paired",
-    "allow-revoke-device"
+    "allow-revoke-device",
+    "allow-send-text",
+    "allow-list-incoming"
   ]
 }

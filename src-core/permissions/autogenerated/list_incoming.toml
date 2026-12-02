@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-incoming"
+description = "Enables the list_incoming command without any pre-configured scope."
+commands.allow = ["list_incoming"]
+
+[[permission]]
+identifier = "deny-list-incoming"
+description = "Denies the list_incoming command without any pre-configured scope."
+commands.deny = ["list_incoming"]

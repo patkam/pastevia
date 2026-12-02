@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { IncomingList } from "./Incoming";
 import { canPair, PairedList, PairingPanel, usePairing } from "./Pairing";
 
 type Device = { id: string; addr: string; manual: boolean };
@@ -13,6 +14,12 @@ const ERROR_TEXT: Record<string, string> = {
   "text exceeds 64 KiB": "ข้อความยาวเกิน 64 KiB",
   "invalid address": "ที่อยู่ IP ไม่ถูกต้อง",
   "device list full": "รายการอุปกรณ์เต็ม",
+  "device offline": "อุปกรณ์ออฟไลน์หรือไม่พบในเครือข่าย",
+  "no reply from device": "อุปกรณ์ไม่ตอบรับ ไม่แน่ใจว่าได้รับข้อความหรือไม่",
+  "device not trusted": "อุปกรณ์ไม่น่าเชื่อถือ ไม่ได้ส่ง",
+  "device not paired": "อุปกรณ์นี้ไม่ได้จับคู่แล้ว",
+  "invalid device id": "รหัสอุปกรณ์ไม่ถูกต้อง",
+  "send failed": "ส่งไม่สำเร็จ",
 };
 
 function App() {
@@ -21,6 +28,7 @@ function App() {
   const [error, setError] = useState("");
   const [devices, setDevices] = useState<Device[]>([]);
   const [addr, setAddr] = useState("");
+  const [sending, setSending] = useState(false);
   const pairing = usePairing();
 
   // A failed refresh keeps the last list instead of blanking it.
@@ -35,15 +43,30 @@ function App() {
     return () => clearInterval(timer);
   }, [refresh]);
 
-  async function run(action: () => Promise<void>, done: string) {
+  async function run(
+    action: () => Promise<void>,
+    done: string,
+    fallback = "ใช้คลิปบอร์ดไม่ได้",
+  ) {
     try {
       await action();
       setError("");
       setStatus(done);
     } catch (e) {
       setStatus("");
-      setError(ERROR_TEXT[String(e)] ?? "ใช้คลิปบอร์ดไม่ได้");
+      setError(ERROR_TEXT[String(e)] ?? fallback);
     }
+  }
+
+  const online = new Set(devices.filter((d) => !d.manual).map((d) => d.id));
+  // One send at a time: a wait can last 15 s, and a second press would
+  // show the text twice on the receiver.
+  async function send(id: string) {
+    setSending(true);
+    setError("");
+    setStatus("กำลังส่ง…");
+    await run(() => invoke("send_text", { id, text }), "ส่งแล้ว", "ส่งไม่สำเร็จ");
+    setSending(false);
   }
 
   const paste = () =>
@@ -131,7 +154,13 @@ function App() {
       )}
 
       <PairingPanel pairing={pairing} />
-      <PairedList pairing={pairing} />
+      <PairedList
+        pairing={pairing}
+        online={online}
+        canSend={text.trim() !== "" && !sending}
+        onSend={send}
+      />
+      <IncomingList />
     </main>
   );
 }

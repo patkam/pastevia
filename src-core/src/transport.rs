@@ -319,7 +319,7 @@ async fn receive<L: Link>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -346,12 +346,12 @@ mod tests {
 
     use tokio::time::Instant;
 
-    const ID: &str = "0123456789abcdef0123456789abcdef";
-    const PEER: &str = "fedcba9876543210fedcba9876543210";
+    pub(crate) const ID: &str = "0123456789abcdef0123456789abcdef";
+    pub(crate) const PEER: &str = "fedcba9876543210fedcba9876543210";
 
     type Inbound = mpsc::UnboundedSender<Result<Envelope, TransportError>>;
 
-    struct MockLink {
+    pub(crate) struct MockLink {
         rx: mpsc::UnboundedReceiver<Result<Envelope, TransportError>>,
         tx: mpsc::UnboundedSender<Envelope>,
     }
@@ -367,28 +367,28 @@ mod tests {
     }
 
     /// The far end of a mock link, driven by the test.
-    struct Peer {
-        to_link: Inbound,
-        from_link: mpsc::UnboundedReceiver<Envelope>,
+    pub(crate) struct Peer {
+        pub(crate) to_link: Inbound,
+        pub(crate) from_link: mpsc::UnboundedReceiver<Envelope>,
     }
 
     impl Peer {
-        async fn next(&mut self) -> Envelope {
+        pub(crate) async fn next(&mut self) -> Envelope {
             self.from_link.recv().await.expect("link sent nothing")
         }
-        fn send(&self, e: Envelope) {
+        pub(crate) fn send(&self, e: Envelope) {
             self.to_link.send(Ok(e)).unwrap();
         }
-        fn reply(&self, body: Body) {
+        pub(crate) fn reply(&self, body: Body) {
             self.send(from(PEER, body));
         }
-        async fn greet(&mut self) {
+        pub(crate) async fn greet(&mut self) {
             assert_eq!(self.next().await.body, Body::Hello);
             self.reply(Body::Hello);
         }
     }
 
-    fn from(origin: &str, body: Body) -> Envelope {
+    pub(crate) fn from(origin: &str, body: Body) -> Envelope {
         Envelope {
             message_id: Uuid::new_v4(),
             origin_device_id: origin.to_owned(),
@@ -397,7 +397,7 @@ mod tests {
         }
     }
 
-    fn pair() -> (MockLink, Peer) {
+    pub(crate) fn pair() -> (MockLink, Peer) {
         let (to_link, rx) = mpsc::unbounded_channel();
         let (tx, from_link) = mpsc::unbounded_channel();
         (MockLink { rx, tx }, Peer { to_link, from_link })

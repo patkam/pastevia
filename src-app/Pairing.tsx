@@ -192,7 +192,18 @@ export function PairingPanel({ pairing }: { pairing: Pairing }) {
   );
 }
 
-export function PairedList({ pairing }: { pairing: Pairing }) {
+export function PairedList({
+  pairing,
+  online,
+  canSend,
+  onSend,
+}: {
+  pairing: Pairing;
+  /** Ids of devices found by mDNS; only those can be sent to. */
+  online: Set<string>;
+  canSend: boolean;
+  onSend: (id: string) => void;
+}) {
   return (
     <section aria-labelledby="paired-heading">
       <h2 id="paired-heading" className="font-medium">
@@ -205,6 +216,13 @@ export function PairedList({ pairing }: { pairing: Pairing }) {
           {pairing.paired.map((d) => (
             <li key={d.id} className="flex items-center gap-2">
               <span className="flex-1">{d.name}</span>
+              <Button
+                aria-label={`ส่งไปยัง ${d.name}`}
+                disabled={!canSend || !online.has(d.id)}
+                onClick={() => onSend(d.id)}
+              >
+                ส่ง
+              </Button>
               <Button
                 variant="outline"
                 aria-label={`ยกเลิกการจับคู่ ${d.name}`}
