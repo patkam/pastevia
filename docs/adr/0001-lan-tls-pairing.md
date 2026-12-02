@@ -15,7 +15,7 @@ channel and the pairing check, without writing any cryptography of our own.
 
 | Threat                                     | Control                                                                                                                                                          | Owner               |
 | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
-| Untrusted device on the LAN connects       | Mutual TLS 1.3; client certificate mandatory; only pinned fingerprints accepted on normal links                                                                  | PV-08               |
+| Untrusted device on the LAN connects       | Mutual TLS 1.3; client certificate mandatory; only pinned fingerprints accepted on normal links; the sender stops when it gets `Untrusted` (fail closed)         | PV-08, PV-10        |
 | MITM during pairing                        | TLS exporter channel binding differs on the two sides of a MITM (PV-08); users compare a commit-then-reveal code built on it, one session per arming (PV-09)     | PV-08, PV-09        |
 | MITM after pairing                         | Pinned SHA-256 certificate fingerprint; the peer must prove the key with a TLS 1.3 signature                                                                     | PV-08               |
 | Replay of recorded traffic                 | TLS 1.3 fresh keys per connection, no 0-RTT, no session resumption (PV-09); record sequence numbers inside a connection                                          | PV-08, PV-09        |

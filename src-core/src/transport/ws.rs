@@ -786,29 +786,40 @@ mod tests {
         assert_ne!(at_b.peer_fingerprint(), a.fingerprint());
     }
 
-    /// Forwards one TCP connection to `to` and records every byte the
-    /// client sent.
-    async fn recording_proxy(to: SocketAddr) -> (SocketAddr, Arc<std::sync::Mutex<Vec<u8>>>) {
+    type Log = Arc<std::sync::Mutex<Vec<u8>>>;
+
+    /// Copies `from` to `to`, recording every byte into `log`.
+    async fn copy_recording(
+        mut from: impl tokio::io::AsyncRead + Unpin,
+        mut to: impl tokio::io::AsyncWrite + Unpin,
+        log: Log,
+    ) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut buf = [0; 4096];
+        while let Ok(n @ 1..) = from.read(&mut buf).await {
+            log.lock().unwrap().extend_from_slice(&buf[..n]);
+            if to.write_all(&buf[..n]).await.is_err() {
+                break;
+            }
+        }
+    }
+
+    /// Forwards one TCP connection to `to` and records the bytes each side
+    /// sent: (proxy address, client to server, server to client).
+    async fn recording_proxy(to: SocketAddr) -> (SocketAddr, Log, Log) {
         let front = tokio::net::TcpListener::bind(local()).await.unwrap();
         let addr = front.local_addr().unwrap();
-        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let rec = log.clone();
+        let (up, down) = (Log::default(), Log::default());
+        let (rec_up, rec_down) = (up.clone(), down.clone());
         tokio::spawn(async move {
             let (client, _) = front.accept().await.unwrap();
             let server = TcpStream::connect(to).await.unwrap();
-            let (mut cr, mut cw) = client.into_split();
-            let (mut sr, mut sw) = server.into_split();
-            tokio::spawn(async move { tokio::io::copy(&mut sr, &mut cw).await });
-            let mut buf = [0; 4096];
-            while let Ok(n @ 1..) = cr.read(&mut buf).await {
-                rec.lock().unwrap().extend_from_slice(&buf[..n]);
-                if sw.write_all(&buf[..n]).await.is_err() {
-                    break;
-                }
-            }
+            let (cr, cw) = client.into_split();
+            let (sr, sw) = server.into_split();
+            tokio::spawn(copy_recording(sr, cw, rec_down));
+            copy_recording(cr, sw, rec_up).await;
         });
-        (addr, log)
+        (addr, up, down)
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -820,7 +831,7 @@ mod tests {
         let idb2 = idb.clone();
         let listener = Arc::new(Listener::bind(local(), &tb).await.unwrap());
         let target = listener.local_addr();
-        let (proxy, log) = recording_proxy(target).await;
+        let (proxy, log, _) = recording_proxy(target).await;
         let (tx, mut rx) = mpsc::channel(4);
         let first = listener.clone();
         let tx1 = tx.clone();
@@ -856,6 +867,107 @@ mod tests {
         // run the receiver past this timeout.
         assert!(ended.expect("replay was not refused").is_ok());
         assert!(rx.try_recv().is_err(), "replay delivered a message");
+    }
+
+    fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+        haystack.windows(needle.len()).any(|w| w == needle)
+    }
+
+    /// True when `bytes` is a run of TLS records (content type, legacy
+    /// version 3.x, length). The last record may be cut short by the capture.
+    fn only_tls_records(bytes: &[u8]) -> bool {
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let typed = matches!(rest[0], 0x14..=0x17);
+            if !typed || rest.get(1).is_some_and(|&v| v != 0x03) {
+                return false;
+            }
+            let Some(len) = rest.get(3..5) else {
+                return true;
+            };
+            let end = 5 + usize::from(u16::from_be_bytes([len[0], len[1]]));
+            rest = rest.get(end..).unwrap_or_default();
+        }
+        !bytes.is_empty()
+    }
+
+    #[test]
+    fn tls_record_check_refuses_plaintext() {
+        // Handshake record, then application data, then a cut-off record.
+        let tls = [
+            0x16, 0x03, 0x01, 0x00, 0x02, 0xaa, 0xbb, 0x17, 0x03, 0x03, 0x00, 0x01, 0xcc, 0x17,
+            0x03, 0x03, 0x00, 0x09, 0xdd,
+        ];
+        assert!(only_tls_records(&tls));
+        assert!(!only_tls_records(b""));
+        assert!(!only_tls_records(br#"{"type":"clipboard.sync"}"#));
+        // An unmasked WebSocket text frame from a server.
+        assert!(!only_tls_records(&[
+            0x81, 0x05, b'h', b'e', b'l', b'l', b'o'
+        ]));
+        // A valid record followed by plaintext.
+        assert!(!only_tls_records(&[
+            0x17, 0x03, 0x03, 0x00, 0x01, 0x00, b'G', b'E', b'T', b' ', b'/'
+        ]));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn wire_carries_no_plaintext() {
+        const MARKER: &str = "pv10-plaintext-marker";
+        let cfg = Config::default();
+        let (a, b, ta, tb) = pinned_pair();
+        let (ida, idb) = (a.device_id(), b.device_id());
+        let idb2 = idb.clone();
+        let listener = Listener::bind(local(), &tb).await.unwrap();
+        let (proxy, sent, received) = recording_proxy(listener.local_addr()).await;
+        let (tx, mut rx) = mpsc::channel(4);
+        tokio::spawn(async move {
+            let link = listener.accept(&idb2, &cfg).await.unwrap();
+            run_receiver(link, &idb2, &cfg, tx).await
+        });
+        let outbox = Outbox::new(4);
+        outbox.push(MARKER.into()).unwrap();
+        let body = async {
+            assert_eq!(rx.recv().await.unwrap(), MARKER);
+            while !outbox.is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let run = async {
+            tokio::select! {
+                e = run_sender(|| dial(proxy, &ida, &ta, &cfg), &outbox, &ida, &cfg) => panic!("{e}"),
+                () = body => {}
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), run)
+            .await
+            .expect("sync did not finish");
+        let needles = [MARKER, "clipboard.sync", ida.as_str(), idb.as_str()];
+        // The JSON holds each needle. Client frames are masked (RFC 6455), so
+        // the needle search alone proves little for that side; the TLS record
+        // check below is what shows both sides are encrypted.
+        let plain = crate::protocol::encode(&crate::protocol::Envelope {
+            message_id: uuid::Uuid::new_v4(),
+            origin_device_id: ida.clone(),
+            sequence: 0,
+            body: Body::ClipboardSync {
+                text: format!("{MARKER} {idb}"),
+            },
+        });
+        for n in needles {
+            assert!(contains(&plain, n.as_bytes()), "{n} not in plaintext");
+        }
+        let sent = sent.lock().unwrap().clone();
+        let received = received.lock().unwrap().clone();
+        for (side, bytes) in [("client", &sent), ("server", &received)] {
+            assert!(
+                only_tls_records(bytes),
+                "{side} bytes are not all TLS records"
+            );
+            for n in needles {
+                assert!(!contains(bytes, n.as_bytes()), "{n} in {side} bytes");
+            }
+        }
     }
 
     #[tokio::test]

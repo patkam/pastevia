@@ -203,7 +203,8 @@ pub async fn greet<L: Link>(
 }
 
 /// Client lifecycle: dial, greet, send the outbox one entry at a time, ping
-/// when idle, and reconnect with backoff. Returns only `GaveUp`; stop it
+/// when idle, and reconnect with backoff. Returns `Untrusted` at once when
+/// the peer is not trusted (fail closed), otherwise only `GaveUp`; stop it
 /// early by dropping the future.
 pub async fn run_sender<L, D, F>(
     mut dial: D,
@@ -221,7 +222,11 @@ where
         let dialed = timeout(cfg.connect_timeout, dial())
             .await
             .unwrap_or(Err(TransportError::Timeout));
-        let _ = session(dialed, outbox, own_id, cfg, &mut failures).await;
+        if let Err(TransportError::Untrusted) =
+            session(dialed, outbox, own_id, cfg, &mut failures).await
+        {
+            return TransportError::Untrusted;
+        }
         failures += 1;
         match cfg.backoff.delay(failures) {
             Some(d) => sleep(d).await,
@@ -545,6 +550,36 @@ mod tests {
         assert_eq!(e, TransportError::GaveUp);
         // After the ACK: 15 s idle, ping, closed, then the first delay again.
         assert_eq!(dialer.gaps_ms()[..4], [500, 1000, 2000, 15500]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn untrusted_dial_stops_at_once() {
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let o = Outbox::new(4);
+        o.push("x".into()).unwrap();
+        let dial = || {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async { Err::<MockLink, _>(TransportError::Untrusted) }
+        };
+        let e = run_sender(dial, &o, ID, &Config::default()).await;
+        assert_eq!(e, TransportError::Untrusted);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(o.len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn untrusted_mid_session_stops_at_once() {
+        let (link, peer) = pair();
+        peer.reply(Body::Hello);
+        // A revoke while the sync waits for its ACK.
+        peer.to_link.send(Err(TransportError::Untrusted)).unwrap();
+        let dialer = Dialer::new(vec![Some(link)]);
+        let o = Outbox::new(4);
+        o.push("x".into()).unwrap();
+        let e = run_sender(|| dialer.dial(), &o, ID, &Config::default()).await;
+        assert_eq!(e, TransportError::Untrusted);
+        assert_eq!(dialer.count(), 1);
+        assert_eq!(o.len(), 1);
     }
 
     #[tokio::test(start_paused = true)]
