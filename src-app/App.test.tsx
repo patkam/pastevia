@@ -24,6 +24,8 @@ beforeEach(() => {
     list_incoming: () => [],
     auto_sync_state: () => ({ on: false, paused: [] }),
     device_name: () => "PC-1",
+    language: () => "th",
+    set_language: () => undefined,
   };
   invokeMock.mockReset();
   invokeMock.mockImplementation(async (cmd, args) =>
@@ -36,6 +38,11 @@ const reject = (msg: string) => () => {
 };
 
 const ID = "0123456789abcdef0123456789abcdef";
+
+const go = (name: string) =>
+  act(async () => {
+    fireEvent.click(screen.getByRole("button", { name }));
+  });
 
 it("shows the app heading inside the main landmark", () => {
   render(<App />);
@@ -50,7 +57,8 @@ it("lists discovered devices", async () => {
     { id: ID, addr: "192.168.1.5:47321", manual: false },
   ];
   render(<App />);
-  const devices = screen.getByRole("region", { name: "อุปกรณ์" });
+  await go("อุปกรณ์");
+  const devices = screen.getByRole("region", { name: "อุปกรณ์ในเครือข่าย" });
   expect(await within(devices).findByText("01234567")).toBeInTheDocument();
   expect(within(devices).getByText("192.168.1.5:47321")).toBeInTheDocument();
 });
@@ -60,12 +68,14 @@ it("shows a manual entry label", async () => {
     { id: "manual-10.0.0.7:5000", addr: "10.0.0.7:5000", manual: true },
   ];
   render(<App />);
+  await go("อุปกรณ์");
   expect(await screen.findByText("กรอกเอง")).toBeInTheDocument();
   expect(screen.getByText("10.0.0.7:5000")).toBeInTheDocument();
 });
 
 it("shows the empty device state", async () => {
   render(<App />);
+  await go("อุปกรณ์");
   expect(await screen.findByText("ยังไม่พบอุปกรณ์")).toBeInTheDocument();
 });
 
@@ -76,6 +86,7 @@ it("keeps the last list when a refresh fails", async () => {
       { id: ID, addr: "192.168.1.5:47321", manual: false },
     ];
     render(<App />);
+    await go("อุปกรณ์");
     await act(async () => {});
     handlers.list_devices = reject("boom");
     await act(async () => vi.advanceTimersByTime(2000));
@@ -107,6 +118,7 @@ it("adds a device by IP", async () => {
   handlers.add_device = () => undefined;
   const user = userEvent.setup();
   render(<App />);
+  await go("อุปกรณ์");
   await user.type(screen.getByLabelText("IP:พอร์ต"), "192.168.1.9");
   handlers.list_devices = () => [
     { id: "manual-192.168.1.9:47321", addr: "192.168.1.9:47321", manual: true },
@@ -123,6 +135,7 @@ it("shows a Thai error for a bad IP", async () => {
   handlers.add_device = reject("invalid address");
   const user = userEvent.setup();
   render(<App />);
+  await go("อุปกรณ์");
   await user.type(screen.getByLabelText("IP:พอร์ต"), "nope");
   await user.click(screen.getByRole("button", { name: "เพิ่ม" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("ที่อยู่ IP ไม่ถูกต้อง");
@@ -133,6 +146,7 @@ it("shows a Thai error when the manual list is full", async () => {
   handlers.add_device = reject("device list full");
   const user = userEvent.setup();
   render(<App />);
+  await go("อุปกรณ์");
   await user.type(screen.getByLabelText("IP:พอร์ต"), "10.0.0.1");
   await user.click(screen.getByRole("button", { name: "เพิ่ม" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("รายการอุปกรณ์เต็ม");
@@ -141,6 +155,7 @@ it("shows a Thai error when the manual list is full", async () => {
 it("add is disabled while the field is empty", async () => {
   const user = userEvent.setup();
   render(<App />);
+  await go("อุปกรณ์");
   expect(screen.getByRole("button", { name: "เพิ่ม" })).toBeDisabled();
   await user.type(screen.getByLabelText("IP:พอร์ต"), "   ");
   expect(screen.getByRole("button", { name: "เพิ่ม" })).toBeDisabled();
@@ -212,11 +227,11 @@ it("works from the keyboard", async () => {
   const user = userEvent.setup();
   render(<App />);
   await user.tab();
-  expect(screen.getByLabelText("ชื่ออุปกรณ์")).toHaveFocus();
+  expect(screen.getByRole("button", { name: "ส่งข้อความ" })).toHaveFocus();
   await user.tab();
-  expect(screen.getByRole("button", { name: "บันทึกชื่อ" })).toHaveFocus();
+  expect(screen.getByRole("button", { name: "อุปกรณ์" })).toHaveFocus();
   await user.tab();
-  expect(screen.getByLabelText("IP:พอร์ต")).toHaveFocus();
+  expect(screen.getByRole("button", { name: "ตั้งค่า" })).toHaveFocus();
   await user.tab();
   expect(screen.getByLabelText("ข้อความ")).toHaveFocus();
   await user.tab();
@@ -256,7 +271,10 @@ describe("pairing", () => {
     act(async () => {
       fireEvent.click(el);
     });
-  const setup = () => render(<App />);
+  const setup = async () => {
+    render(<App />);
+    await go("อุปกรณ์");
+  };
 
   async function armToCode() {
     await click(screen.getByRole("button", { name: "รออุปกรณ์" }));
@@ -266,7 +284,7 @@ describe("pairing", () => {
   }
 
   it("arms and shows the code", async () => {
-    setup();
+    await setup();
     await click(screen.getByRole("button", { name: "รออุปกรณ์" }));
     expect(invokeMock).toHaveBeenCalledWith("pairing_wait");
     await tick();
@@ -279,7 +297,7 @@ describe("pairing", () => {
   });
 
   it("accepts a matching code", async () => {
-    setup();
+    await setup();
     await armToCode();
     await click(screen.getByRole("button", { name: "ตรงกัน" }));
     expect(invokeMock).toHaveBeenCalledWith("pairing_answer", { accept: true });
@@ -297,7 +315,7 @@ describe("pairing", () => {
   });
 
   it("rejects a code", async () => {
-    setup();
+    await setup();
     await armToCode();
     await click(screen.getByRole("button", { name: "ไม่ตรง" }));
     expect(invokeMock).toHaveBeenCalledWith("pairing_answer", {
@@ -310,7 +328,7 @@ describe("pairing", () => {
       { id: ID, addr: "192.168.1.5:47321", manual: false },
       { id: "f".repeat(32), addr: "[fe80::1]:47321", manual: false },
     ];
-    setup();
+    await setup();
     await tick(0);
     await click(screen.getByRole("button", { name: "จับคู่ 192.168.1.5:47321" }));
     expect(invokeMock).toHaveBeenCalledWith("pairing_connect", {
@@ -333,7 +351,7 @@ describe("pairing", () => {
     ["could not save the paired device", "บันทึกอุปกรณ์ที่จับคู่ไม่ได้"],
     ["something new", "จับคู่ไม่สำเร็จ"],
   ])("maps failure %s", async (reason, text) => {
-    setup();
+    await setup();
     await click(screen.getByRole("button", { name: "รออุปกรณ์" }));
     setStatus({ state: "failed", reason });
     await tick();
@@ -341,7 +359,7 @@ describe("pairing", () => {
   });
 
   it("cancels while waiting", async () => {
-    setup();
+    await setup();
     await click(screen.getByRole("button", { name: "รออุปกรณ์" }));
     await tick();
     await click(screen.getByRole("button", { name: "ยกเลิก" }));
@@ -354,7 +372,7 @@ describe("pairing", () => {
     handlers.list_devices = () => [
       { id: ID, addr: "192.168.1.5:47321", manual: false },
     ];
-    setup();
+    await setup();
     await tick(0);
     await click(screen.getByRole("button", { name: "รออุปกรณ์" }));
     await tick();
@@ -365,7 +383,7 @@ describe("pairing", () => {
   });
 
   it("stops polling at a final state", async () => {
-    setup();
+    await setup();
     await click(screen.getByRole("button", { name: "รออุปกรณ์" }));
     setStatus({ state: "failed", reason: "pairing rejected" });
     await tick();
@@ -375,7 +393,8 @@ describe("pairing", () => {
   });
 
   it("stops polling on unmount", async () => {
-    const { unmount } = setup();
+    const { unmount } = render(<App />);
+    await go("อุปกรณ์");
     await click(screen.getByRole("button", { name: "รออุปกรณ์" }));
     await tick();
     const n = statusCalls();
@@ -385,7 +404,7 @@ describe("pairing", () => {
   });
 
   it("keeps the state when a poll fails", async () => {
-    setup();
+    await setup();
     await armToCode();
     handlers.pairing_status = reject("boom");
     await tick();
@@ -396,7 +415,7 @@ describe("pairing", () => {
   });
 
   it("shows the peer name as text", async () => {
-    setup();
+    await setup();
     await click(screen.getByRole("button", { name: "รออุปกรณ์" }));
     setStatus({ state: "code", code: "000001", peer: "<b>x</b>" });
     await tick();
@@ -408,7 +427,7 @@ describe("pairing", () => {
     handlers.revoke_device = () => {
       handlers.list_paired = () => [];
     };
-    setup();
+    await setup();
     await tick(0);
     await click(screen.getByRole("button", { name: "ยกเลิกการจับคู่ PC-2" }));
     expect(invokeMock).toHaveBeenCalledWith("revoke_device", { id: ID });
@@ -419,7 +438,7 @@ describe("pairing", () => {
   it("explains a revoke of a device that is gone", async () => {
     handlers.list_paired = () => [{ id: ID, name: "PC-2" }];
     handlers.revoke_device = reject("device not paired");
-    setup();
+    await setup();
     await tick(0);
     await click(screen.getByRole("button", { name: "ยกเลิกการจับคู่ PC-2" }));
     await tick(0);
@@ -431,7 +450,7 @@ describe("pairing", () => {
     handlers.list_devices = () => [
       { id: ID, addr: "192.168.1.5:47321", manual: false },
     ];
-    setup();
+    await setup();
     await tick(0);
     expect(screen.getByRole("alert")).toHaveTextContent(
       "ใช้การจับคู่ไม่ได้: รายการอุปกรณ์ที่จับคู่เสียหาย",
@@ -445,7 +464,7 @@ describe("pairing", () => {
 
   it("explains when pairing is unavailable", async () => {
     handlers.pairing_wait = reject("key store unavailable");
-    setup();
+    await setup();
     await click(screen.getByRole("button", { name: "รออุปกรณ์" }));
     await tick(0);
     expect(screen.getByRole("alert")).toHaveTextContent(
@@ -466,7 +485,7 @@ describe("manual send", () => {
     const user = userEvent.setup();
     render(<App />);
     await screen.findByRole("button", { name: "ส่งไปยัง PC-2" });
-    await screen.findByText("192.168.1.5:47321");
+    await screen.findByText("ออนไลน์");
     await user.type(screen.getByLabelText("ข้อความ"), text);
     return user;
   }
@@ -482,7 +501,7 @@ describe("manual send", () => {
     ];
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByText("192.168.1.5:47321");
+    await screen.findByText("ออฟไลน์");
     await user.type(screen.getByLabelText("ข้อความ"), "x");
     expect(sendButton()).toBeDisabled();
   });
@@ -491,7 +510,7 @@ describe("manual send", () => {
     handlers.list_paired = () => PAIRED;
     handlers.list_devices = () => FOUND;
     render(<App />);
-    await screen.findByText("192.168.1.5:47321");
+    await screen.findByText("ออนไลน์");
     expect(sendButton()).toBeDisabled();
   });
 
@@ -597,7 +616,7 @@ it("blocks a second send while one is running", async () => {
     });
   const user = userEvent.setup();
   render(<App />);
-  await screen.findByText("192.168.1.5:47321");
+  await screen.findByText("ออนไลน์");
   await user.type(screen.getByLabelText("ข้อความ"), "x");
   const button = screen.getByRole("button", { name: "ส่งไปยัง PC-2" });
   await user.click(button);
@@ -652,6 +671,7 @@ describe("auto sync", () => {
     handlers.set_paused = () => undefined;
     const user = userEvent.setup();
     render(<App />);
+    await go("อุปกรณ์");
     const pause = await screen.findByRole("button", {
       name: "หยุดชั่วคราว PC-2",
     });
@@ -674,6 +694,7 @@ describe("auto sync", () => {
     handlers.list_paired = () => [{ id: ID, name: "PC-2" }];
     handlers.auto_sync_state = () => ({ on: true, paused: [ID] });
     render(<App />);
+    await go("อุปกรณ์");
     expect(
       await screen.findByRole("button", { name: "ทำต่อ PC-2" }),
     ).toBeInTheDocument();
@@ -684,6 +705,7 @@ describe("auto sync", () => {
     handlers.set_paused = reject("device not paired");
     const user = userEvent.setup();
     render(<App />);
+    await go("อุปกรณ์");
     await user.click(
       await screen.findByRole("button", { name: "หยุดชั่วคราว PC-2" }),
     );
@@ -702,6 +724,7 @@ describe("device name", () => {
 
   it("shows the saved device name", async () => {
     render(<App />);
+    await go("ตั้งค่า");
     await waitFor(() => expect(field()).toHaveValue("PC-1"));
   });
 
@@ -713,6 +736,7 @@ describe("device name", () => {
     };
     const user = userEvent.setup();
     render(<App />);
+    await go("ตั้งค่า");
     await waitFor(() => expect(field()).toHaveValue("PC-1"));
     await user.clear(field());
     await user.type(field(), "Laptop");
@@ -728,6 +752,7 @@ describe("device name", () => {
     handlers.set_device_name = () => undefined;
     const user = userEvent.setup();
     render(<App />);
+    await go("ตั้งค่า");
     await waitFor(() => expect(field()).toHaveValue("PC-1"));
     await user.clear(field());
     await user.click(save());
@@ -738,6 +763,7 @@ describe("device name", () => {
     handlers.set_device_name = reject("invalid device name");
     const user = userEvent.setup();
     render(<App />);
+    await go("ตั้งค่า");
     await user.click(save());
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "ชื่ออุปกรณ์ต้องยาว 1–64 ตัวอักษร",
@@ -748,6 +774,7 @@ describe("device name", () => {
     handlers.set_device_name = reject("settings not saved");
     const user = userEvent.setup();
     render(<App />);
+    await go("ตั้งค่า");
     await user.click(save());
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "บันทึกการตั้งค่าไม่ได้",
@@ -768,4 +795,188 @@ it("follows Auto Sync changes made from the tray", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+describe("language", () => {
+  it("uses the saved language from the app", async () => {
+    handlers.language = () => "en";
+    render(<App />);
+    expect(await screen.findByLabelText("Text")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Paste from clipboard" }),
+    ).toBeInTheDocument();
+    expect(document.documentElement.lang).toBe("en");
+  });
+
+  it("keeps the system language when the app gives none", async () => {
+    handlers.language = reject("x");
+    render(<App />);
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("language"));
+    await act(async () => {});
+    expect(screen.getByLabelText("ข้อความ")).toBeInTheDocument();
+    expect(document.documentElement.lang).toBe("th");
+  });
+
+  it("ignores an unknown language code", async () => {
+    handlers.language = () => "fr";
+    render(<App />);
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("language"));
+    await act(async () => {});
+    expect(screen.getByLabelText("ข้อความ")).toBeInTheDocument();
+  });
+
+  it("switches and saves the language", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await go("ตั้งค่า");
+    const english = screen.getByRole("button", { name: "English" });
+    expect(english).toHaveAttribute("aria-pressed", "false");
+    await user.click(english);
+    expect(invokeMock).toHaveBeenCalledWith("set_language", { lang: "en" });
+    expect(await screen.findByLabelText("Device name")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "English" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await go("Send");
+    expect(screen.getByLabelText("Text")).toBeInTheDocument();
+    expect(
+      screen.getByRole("region", { name: "Paired devices" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("region", { name: "Received" }),
+    ).toBeInTheDocument();
+    await go("Devices");
+    expect(
+      screen.getByRole("region", { name: "Pair a device" }),
+    ).toBeInTheDocument();
+  });
+
+  it("does nothing when the current language is chosen again", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await go("ตั้งค่า");
+    await user.click(screen.getByRole("button", { name: "ไทย" }));
+    expect(invokeMock).not.toHaveBeenCalledWith(
+      "set_language",
+      expect.anything(),
+    );
+  });
+
+  it("stays put and says why when saving fails", async () => {
+    handlers.set_language = reject("settings not saved");
+    const user = userEvent.setup();
+    render(<App />);
+    await go("ตั้งค่า");
+    await user.click(screen.getByRole("button", { name: "English" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "บันทึกการตั้งค่าไม่ได้",
+    );
+    expect(screen.getByLabelText("ชื่ออุปกรณ์")).toBeInTheDocument();
+  });
+
+  it("clears the old message when the language changes", async () => {
+    handlers.read_clipboard = reject("clipboard has no text");
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "วางจากคลิปบอร์ด" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "คลิปบอร์ดไม่มีข้อความ",
+    );
+    handlers.set_language = () => undefined;
+    await go("ตั้งค่า");
+    expect(screen.getByRole("alert")).toHaveTextContent("คลิปบอร์ดไม่มีข้อความ");
+    await user.click(screen.getByRole("button", { name: "English" }));
+    expect(await screen.findByLabelText("Device name")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+});
+
+describe("pages", () => {
+  it("starts on the send page and marks it current", () => {
+    render(<App />);
+    expect(screen.getByRole("button", { name: "ส่งข้อความ" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(screen.getByRole("button", { name: "อุปกรณ์" })).not.toHaveAttribute(
+      "aria-current",
+    );
+    expect(screen.queryByLabelText("IP:พอร์ต")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("ชื่ออุปกรณ์")).not.toBeInTheDocument();
+  });
+
+  it("opens settings from the gear and comes back", async () => {
+    render(<App />);
+    await go("ตั้งค่า");
+    expect(screen.getByRole("button", { name: "ตั้งค่า" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(screen.getByLabelText("ชื่ออุปกรณ์")).toHaveAccessibleDescription(
+      "ชื่อนี้คืออุปกรณ์ที่เครื่องอื่นเห็นตอนจับคู่และรับข้อความ",
+    );
+    expect(screen.queryByLabelText("ข้อความ")).not.toBeInTheDocument();
+    await go("ส่งข้อความ");
+    expect(screen.getByLabelText("ข้อความ")).toBeInTheDocument();
+  });
+
+  it("sends the user to Devices when nothing is paired", async () => {
+    render(<App />);
+    await go("ไปหน้าอุปกรณ์");
+    expect(
+      screen.getByRole("region", { name: "จับคู่อุปกรณ์" }),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps send and management apart", async () => {
+    handlers.list_paired = () => [{ id: ID, name: "PC-2" }];
+    render(<App />);
+    await screen.findByRole("button", { name: "ส่งไปยัง PC-2" });
+    expect(
+      screen.queryByRole("button", { name: "หยุดชั่วคราว PC-2" }),
+    ).not.toBeInTheDocument();
+    await go("อุปกรณ์");
+    expect(
+      screen.getByRole("button", { name: "หยุดชั่วคราว PC-2" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "ส่งไปยัง PC-2" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("marks the Devices tab while a pairing runs on another page", async () => {
+    render(<App />);
+    await go("อุปกรณ์");
+    expect(screen.queryByText("กำลังจับคู่")).not.toBeInTheDocument();
+    await go("รออุปกรณ์");
+    expect(screen.queryByText("กำลังจับคู่")).not.toBeInTheDocument();
+    await go("ส่งข้อความ");
+    expect(screen.getByText("กำลังจับคู่")).toBeInTheDocument();
+  });
+
+  it("shows the theme choices and app info in settings", async () => {
+    localStorage.clear();
+    render(<App />);
+    await go("ตั้งค่า");
+    expect(screen.getByRole("button", { name: "ตามระบบ" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await go("มืด");
+    expect(document.documentElement).toHaveClass("dark");
+    expect(screen.getByRole("button", { name: "มืด" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await go("มืด");
+    await go("สว่าง");
+    expect(document.documentElement).not.toHaveClass("dark");
+    const about = screen.getByRole("region", { name: "เกี่ยวกับแอป" });
+    expect(within(about).getByText(__APP_VERSION__)).toBeInTheDocument();
+    expect(within(about).getByText(/47321/)).toHaveTextContent(
+      "47321 รับข้อความ · 47322 จับคู่",
+    );
+    localStorage.clear();
+  });
 });

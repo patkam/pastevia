@@ -5,6 +5,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use serde::{Deserialize, Serialize};
 
 use crate::discovery::is_device_id;
+use crate::i18n::Lang;
 use crate::transport::{Peers, valid_name};
 
 pub const NOT_SAVED: &str = "settings not saved";
@@ -16,6 +17,8 @@ pub struct Settings {
     pub name: Option<String>,
     pub auto_sync: bool,
     pub paused: Vec<String>,
+    #[serde(default)]
+    pub language: Option<Lang>,
 }
 
 impl Settings {
@@ -132,10 +135,26 @@ mod tests {
                 s.name = Some("PC-1".into());
                 s.auto_sync = true;
                 s.paused = vec![ID.into()];
+                s.language = Some(Lang::En);
             })
             .unwrap();
         assert_eq!(load(&path), store.get());
         assert!(store.get().auto_sync);
+    }
+
+    #[test]
+    fn file_without_language_keeps_its_values() {
+        let p = file_with(br#"{"name":"PC-1","auto_sync":true,"paused":[]}"#);
+        let s = load(&p);
+        assert_eq!(s.name.as_deref(), Some("PC-1"));
+        assert!(s.auto_sync);
+        assert_eq!(s.language, None);
+    }
+
+    #[test]
+    fn unknown_language_is_default() {
+        let p = file_with(br#"{"name":null,"auto_sync":true,"paused":[],"language":"fr"}"#);
+        assert_eq!(load(&p), Settings::default());
     }
 
     #[test]

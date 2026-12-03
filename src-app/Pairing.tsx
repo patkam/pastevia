@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useState } from "react";
+import { cn } from "cn";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { explain, type Problem, useMessages } from "./i18n";
 
 export type PairingStatus =
   | { state: "idle" | "waiting" | "connecting" | "confirming" }
@@ -12,40 +14,14 @@ type PairedDevice = { id: string; name: string };
 
 const POLL_MS = 300;
 
-const INTERRUPTED = "การจับคู่ถูกขัดจังหวะ อาจมีการรบกวนในเครือข่าย";
-const NOT_SAVED = "บันทึกอุปกรณ์ที่จับคู่ไม่ได้";
-
-const FAILURE_TEXT: Record<string, string> = {
-  "pairing wait expired": "หมดเวลารออุปกรณ์ จับคู่ไม่สำเร็จ",
-  "pairing protocol error": INTERRUPTED,
-  "pairing connection failed": INTERRUPTED,
-  "pairing timed out": "หมดเวลายืนยัน จับคู่ไม่สำเร็จ",
-  "pairing rejected": "การจับคู่ถูกปฏิเสธ",
-  "pairing port in use": "พอร์ต 47322 ถูกใช้อยู่ เปิดรอไม่ได้",
-  "could not save the paired device": NOT_SAVED,
-  "paired-device list unavailable": NOT_SAVED,
-  "paired-device list is invalid": NOT_SAVED,
-};
-
-const COMMAND_TEXT: Record<string, string> = {
-  "key store unavailable": "ใช้การจับคู่ไม่ได้: เข้าถึงที่เก็บกุญแจไม่ได้",
-  "stored identity is corrupt": "ใช้การจับคู่ไม่ได้: กุญแจของเครื่องเสียหาย",
-  "paired-device list unavailable": "ใช้การจับคู่ไม่ได้: เปิดรายการอุปกรณ์ที่จับคู่ไม่ได้",
-  "paired-device list is invalid": "ใช้การจับคู่ไม่ได้: รายการอุปกรณ์ที่จับคู่เสียหาย",
-  "pairing already running": "กำลังจับคู่อยู่",
-  "pairing port in use": "พอร์ต 47322 ถูกใช้อยู่ เปิดรอไม่ได้",
-  "invalid address": "ที่อยู่ IP ไม่ถูกต้อง",
-  "device not paired": "อุปกรณ์นี้ไม่ได้จับคู่แล้ว",
-};
-
 const RUNNING = new Set(["waiting", "connecting", "code", "confirming"]);
 
 export function usePairing() {
   const [status, setStatus] = useState<PairingStatus>({ state: "idle" });
   const [polling, setPolling] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<Problem | null>(null);
   const [paired, setPaired] = useState<PairedDevice[]>([]);
-  const [unavailable, setUnavailable] = useState("");
+  const [unavailable, setUnavailable] = useState<Problem | null>(null);
 
   const refreshPaired = useCallback(
     () => invoke<PairedDevice[]>("list_paired").then(setPaired, () => {}),
@@ -54,7 +30,7 @@ export function usePairing() {
 
   useEffect(() => {
     invoke<PairedDevice[]>("list_paired").then(setPaired, (e) =>
-      setUnavailable(COMMAND_TEXT[String(e)] ?? "ใช้การจับคู่ไม่ได้"),
+      setUnavailable({ code: String(e), fallback: "pairingUnavailable" }),
     );
   }, []);
 
@@ -78,10 +54,10 @@ export function usePairing() {
   async function call(cmd: string, args?: Record<string, unknown>) {
     try {
       await (args ? invoke(cmd, args) : invoke(cmd));
-      setError("");
+      setError(null);
       return true;
     } catch (e) {
-      setError(COMMAND_TEXT[String(e)] ?? "จับคู่ไม่สำเร็จ");
+      setError({ code: String(e), fallback: "pairFailed" });
       return false;
     }
   }
@@ -96,7 +72,7 @@ export function usePairing() {
   return {
     status,
     running: RUNNING.has(status.state),
-    blocked: RUNNING.has(status.state) || unavailable !== "",
+    blocked: RUNNING.has(status.state) || unavailable !== null,
     unavailable,
     error,
     paired,
@@ -118,67 +94,149 @@ export function canPair(addr: string) {
   return !addr.startsWith("[");
 }
 
+function CodeSlot({ code }: { code: string }) {
+  const m = useMessages();
+  const half = Math.ceil(code.length / 2);
+  return (
+    <output
+      aria-label={m.code}
+      className="inline-flex gap-4 self-start rounded-lg border border-primary/30 bg-code px-6 py-3 text-5xl font-semibold tabular-nums tracking-[0.12em] text-accent-foreground"
+    >
+      <span>{code.slice(0, half)}</span>
+      <span>{code.slice(half)}</span>
+    </output>
+  );
+}
+
 export function PairingPanel({ pairing }: { pairing: Pairing }) {
   const { status } = pairing;
+  const m = useMessages();
   return (
-    <section aria-labelledby="pairing-heading" className="flex flex-col gap-2">
-      <h2 id="pairing-heading" className="font-medium">
-        จับคู่อุปกรณ์
-      </h2>
-      <div>
-        <Button onClick={pairing.wait} disabled={pairing.blocked}>
-          รออุปกรณ์
+    <section aria-labelledby="pairing-heading" className="flex flex-col gap-3">
+      <div className="flex items-center gap-3">
+        <h2 id="pairing-heading" className="flex-1">
+          {m.pairing}
+        </h2>
+        <Button size="sm" onClick={pairing.wait} disabled={pairing.blocked}>
+          {m.wait}
         </Button>
       </div>
+      {status.state === "idle" && !pairing.unavailable && !pairing.error && (
+        <p className="text-sm text-muted-foreground">{m.pairHint}</p>
+      )}
       {(status.state === "waiting" || status.state === "connecting") && (
-        <div className="flex items-center gap-2">
-          <p>
-            {status.state === "waiting" ? "กำลังรออุปกรณ์อีกเครื่อง" : "กำลังเชื่อมต่อ"}
+        <div className="flex items-center gap-3 text-sm">
+          <span
+            aria-hidden
+            className="size-2 motion-safe:animate-pulse rounded-full bg-primary"
+          />
+          <p className="flex-1">
+            {status.state === "waiting" ? m.waiting : m.connecting}
           </p>
-          <Button variant="outline" onClick={pairing.cancel}>
-            ยกเลิก
+          <Button variant="outline" size="sm" onClick={pairing.cancel}>
+            {m.cancel}
           </Button>
         </div>
       )}
       {status.state === "code" && (
-        <div className="flex flex-col gap-2">
-          <output
-            aria-label="รหัสจับคู่"
-            className="font-mono text-4xl tracking-widest"
-          >
-            {status.code}
-          </output>
-          <p>{status.peer}</p>
-          <p>ตรวจว่ารหัสตรงกับอีกเครื่อง</p>
+        <div className="flex flex-col gap-3">
+          <CodeSlot code={status.code} />
+          <div className="text-sm">
+            <p className="font-medium">{status.peer}</p>
+            <p className="text-muted-foreground">{m.checkCode}</p>
+          </div>
           <div className="flex gap-2">
-            <Button onClick={() => pairing.answer(true)}>ตรงกัน</Button>
+            <Button onClick={() => pairing.answer(true)}>{m.match}</Button>
             <Button variant="outline" onClick={() => pairing.answer(false)}>
-              ไม่ตรง
+              {m.noMatch}
             </Button>
           </div>
         </div>
       )}
-      {status.state === "confirming" && <p>รออีกเครื่องยืนยัน</p>}
+      {status.state === "confirming" && (
+        <p className="text-sm">{m.confirming}</p>
+      )}
       {status.state === "paired" && (
-        <p role="status">จับคู่กับ {status.peer} แล้ว</p>
+        <p role="status" className="text-sm">
+          {m.pairedWith(status.peer)}
+        </p>
       )}
       {status.state === "failed" &&
         (status.reason === "cancelled" ? (
-          <p role="status">ยกเลิกแล้ว</p>
+          <p role="status" className="text-sm">
+            {m.cancelled}
+          </p>
         ) : (
-          <p role="alert" className="text-destructive">
-            {FAILURE_TEXT[status.reason] ?? "จับคู่ไม่สำเร็จ"}
+          <p role="alert" className="text-sm text-destructive">
+            {m.pairFailures[status.reason] ?? m.pairFailed}
           </p>
         ))}
       {pairing.unavailable && (
-        <p role="alert" className="text-destructive">
-          {pairing.unavailable}
+        <p role="alert" className="text-sm text-destructive">
+          {explain(m, pairing.unavailable, m.pairErrors)}
         </p>
       )}
       {pairing.error && (
-        <p role="alert" className="text-destructive">
-          {pairing.error}
+        <p role="alert" className="text-sm text-destructive">
+          {explain(m, pairing.error, m.pairErrors)}
         </p>
+      )}
+    </section>
+  );
+}
+
+function PairedRows({
+  pairing,
+  online,
+  paused,
+  action,
+  empty,
+  buttons,
+}: {
+  pairing: Pairing;
+  online: Set<string>;
+  paused: Set<string>;
+  action?: ReactNode;
+  empty?: ReactNode;
+  buttons: (d: PairedDevice, isOnline: boolean, isPaused: boolean) => ReactNode;
+}) {
+  const m = useMessages();
+  return (
+    <section aria-labelledby="paired-heading" className="flex flex-col gap-2">
+      <div className="flex items-center gap-3">
+        <h2 id="paired-heading" className="flex-1">
+          {m.paired}
+        </h2>
+        {action}
+      </div>
+      {pairing.unavailable ? null : pairing.paired.length === 0 ? (
+        <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
+          <p>{m.noPaired}</p>
+          {empty}
+        </div>
+      ) : (
+        <ul className="flex flex-col border-t">
+          {pairing.paired.map((d) => {
+            const isOnline = online.has(d.id);
+            const isPaused = paused.has(d.id);
+            return (
+              <li key={d.id} className="flex items-center gap-2 border-b py-2">
+                <span
+                  aria-hidden
+                  className={cn(
+                    "size-2 shrink-0 rounded-full",
+                    isOnline ? "bg-online" : "border border-muted-foreground",
+                  )}
+                />
+                <span className="flex-1 truncate font-medium">{d.name}</span>
+                <span className="text-xs text-muted-foreground">
+                  {isPaused ? m.isPaused : isOnline ? m.online : m.offline}
+                </span>
+                {buttons(d, isOnline, isPaused)}
+              </li>
+            );
+          })}
+        </ul>
       )}
     </section>
   );
@@ -187,56 +245,81 @@ export function PairingPanel({ pairing }: { pairing: Pairing }) {
 export function PairedList({
   pairing,
   online,
+  paused,
   canSend,
   onSend,
+  action,
+  empty,
+}: {
+  pairing: Pairing;
+  online: Set<string>;
+  paused: Set<string>;
+  canSend: boolean;
+  onSend: (id: string) => void;
+  action?: ReactNode;
+  empty?: ReactNode;
+}) {
+  const m = useMessages();
+  return (
+    <PairedRows
+      pairing={pairing}
+      online={online}
+      paused={paused}
+      action={action}
+      empty={empty}
+      buttons={(d, isOnline) => (
+        <Button
+          size="sm"
+          aria-label={m.sendTo(d.name)}
+          disabled={!canSend || !isOnline}
+          onClick={() => onSend(d.id)}
+        >
+          {m.send}
+        </Button>
+      )}
+    />
+  );
+}
+
+export function PairedManager({
+  pairing,
+  online,
   paused,
   onPause,
 }: {
   pairing: Pairing;
   online: Set<string>;
-  canSend: boolean;
-  onSend: (id: string) => void;
   paused: Set<string>;
   onPause: (id: string, paused: boolean) => void;
 }) {
+  const m = useMessages();
   return (
-    <section aria-labelledby="paired-heading">
-      <h2 id="paired-heading" className="font-medium">
-        อุปกรณ์ที่จับคู่แล้ว
-      </h2>
-      {pairing.unavailable ? null : pairing.paired.length === 0 ? (
-        <p className="text-muted-foreground">ยังไม่มีอุปกรณ์ที่จับคู่</p>
-      ) : (
-        <ul>
-          {pairing.paired.map((d) => (
-            <li key={d.id} className="flex items-center gap-2">
-              <span className="flex-1">{d.name}</span>
-              <Button
-                aria-label={`ส่งไปยัง ${d.name}`}
-                disabled={!canSend || !online.has(d.id)}
-                onClick={() => onSend(d.id)}
-              >
-                ส่ง
-              </Button>
-              <Button
-                variant="outline"
-                aria-pressed={paused.has(d.id)}
-                aria-label={`${paused.has(d.id) ? "ทำต่อ" : "หยุดชั่วคราว"} ${d.name}`}
-                onClick={() => onPause(d.id, !paused.has(d.id))}
-              >
-                {paused.has(d.id) ? "ทำต่อ" : "หยุดชั่วคราว"}
-              </Button>
-              <Button
-                variant="outline"
-                aria-label={`ยกเลิกการจับคู่ ${d.name}`}
-                onClick={() => pairing.revoke(d.id)}
-              >
-                ยกเลิกการจับคู่
-              </Button>
-            </li>
-          ))}
-        </ul>
+    <PairedRows
+      pairing={pairing}
+      online={online}
+      paused={paused}
+      buttons={(d, _isOnline, isPaused) => (
+        <>
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-pressed={isPaused}
+            aria-label={`${isPaused ? m.resume : m.pause} ${d.name}`}
+            onClick={() => onPause(d.id, !isPaused)}
+          >
+            {isPaused ? m.resume : m.pause}
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="text-muted-foreground hover:text-destructive"
+            aria-label={`${m.revoke} ${d.name}`}
+            onClick={() => pairing.revoke(d.id)}
+          >
+            {m.revoke}
+          </Button>
+        </>
       )}
-    </section>
+    />
   );
 }

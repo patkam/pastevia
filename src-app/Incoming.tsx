@@ -1,16 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { useMessages } from "./i18n";
 
 type Incoming = { id: number; from: string; text: string };
 
 const POLL_MS = 2000;
 
 export function IncomingList() {
+  const m = useMessages();
   const [items, setItems] = useState<Incoming[]>([]);
   const [unavailable, setUnavailable] = useState(false);
-  const [status, setStatus] = useState("");
-  const [error, setError] = useState("");
+  const [copied, setCopied] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     const refresh = () =>
@@ -29,49 +31,56 @@ export function IncomingList() {
   async function copy(text: string) {
     try {
       await invoke("write_clipboard", { text });
-      setError("");
-      setStatus("คัดลอกแล้ว");
+      setFailed(false);
+      setCopied(true);
     } catch {
-      setStatus("");
-      setError("ใช้คลิปบอร์ดไม่ได้");
+      setCopied(false);
+      setFailed(true);
     }
   }
 
   return (
     <section aria-labelledby="incoming-heading" className="flex flex-col gap-2">
-      <h2 id="incoming-heading" className="font-medium">
-        ข้อความเข้า
-      </h2>
+      <h2 id="incoming-heading">{m.incoming}</h2>
       {items.length === 0 ? (
-        <p className="text-muted-foreground">ยังไม่มีข้อความเข้า</p>
+        <p className="text-sm text-muted-foreground">{m.noIncoming}</p>
       ) : (
-        <ul className="flex flex-col gap-2">
-          {items.map((m) => (
-            <li key={m.id} className="flex items-start gap-2">
-              <div className="flex-1">
-                <p className="text-muted-foreground">{m.from}</p>
-                <p className="whitespace-pre-wrap break-words">{m.text}</p>
+        <ul className="flex flex-col border-t">
+          {items.map((msg) => (
+            <li key={msg.id} className="flex items-start gap-2 border-b py-3">
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-medium text-muted-foreground">
+                  {msg.from}
+                </p>
+                <p className="line-clamp-6 whitespace-pre-wrap break-words">
+                  {msg.text}
+                </p>
               </div>
               <Button
                 variant="outline"
-                aria-label={`คัดลอกข้อความจาก ${m.from}`}
-                onClick={() => copy(m.text)}
+                size="sm"
+                aria-label={m.copyFrom(msg.from)}
+                onClick={() => copy(msg.text)}
               >
-                คัดลอก
+                {m.copy}
               </Button>
             </li>
           ))}
         </ul>
       )}
-      {status && <p role="status">{status}</p>}
-      {unavailable && (
-        <p role="alert" className="text-destructive">
-          รับข้อความเข้าไม่ได้
+      {copied && (
+        <p role="status" className="text-sm">
+          {m.copied}
         </p>
       )}
-      {error && (
-        <p role="alert" className="text-destructive">
-          {error}
+      {unavailable && (
+        <p role="alert" className="text-sm text-destructive">
+          {m.incomingUnavailable}
+        </p>
+      )}
+      {failed && (
+        <p role="alert" className="text-sm text-destructive">
+          {m.clipboardUnavailable}
         </p>
       )}
     </section>

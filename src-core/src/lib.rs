@@ -2,6 +2,7 @@ pub mod autosync;
 pub mod clipboard;
 pub mod commands;
 pub mod discovery;
+pub mod i18n;
 pub mod keystore;
 pub mod pairing_session;
 pub mod protocol;
@@ -20,6 +21,7 @@ use autosync::AutoSync;
 use clipboard::SystemClipboard;
 use commands::{AutoSyncState, PairedDevice, Trust};
 use discovery::{DEFAULT_PORT, Device, Discovery};
+use i18n::Lang;
 use pairing_session::{PAIR_PORT, PairingSession, Status};
 use settings::SettingsStore;
 use status::StatusInput;
@@ -33,6 +35,8 @@ use transport::{Config, Listener, Tls};
 struct TrustState(Result<Trust, String>);
 
 struct DeviceName(Mutex<String>);
+
+struct Language(Mutex<Lang>);
 
 struct Server(Mutex<Option<tauri::async_runtime::JoinHandle<()>>>);
 
@@ -50,6 +54,10 @@ struct Outgoing(Arc<watch::Sender<Option<String>>>);
 
 fn trusted(state: &TrustState) -> Result<&Trust, String> {
     state.0.as_ref().map_err(Clone::clone)
+}
+
+fn current_lang(lang: &Language) -> Lang {
+    *lang.0.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn current_name(name: &DeviceName) -> String {
@@ -265,6 +273,23 @@ fn set_device_name(
 }
 
 #[tauri::command]
+fn language(lang: State<Language>) -> &'static str {
+    current_lang(&lang).code()
+}
+
+#[tauri::command]
+fn set_language(
+    store: State<SettingsStore>,
+    current: State<Language>,
+    lang: String,
+) -> Result<(), String> {
+    let next = Lang::parse(&lang)?;
+    store.update(|s| s.language = Some(next))?;
+    *current.0.lock().unwrap_or_else(PoisonError::into_inner) = next;
+    Ok(())
+}
+
+#[tauri::command]
 fn auto_sync_state(autosync: State<Arc<AutoSync>>) -> AutoSyncState {
     AutoSyncState {
         on: autosync.is_on(),
@@ -335,23 +360,26 @@ fn tray_status(app: &AppHandle) -> String {
         .unwrap_or_default();
     let devices = commands::list_from(&app.state::<Discovery>().list);
     let failed = autosync.failed();
-    status::status_text(&StatusInput {
-        receiver_ok: app.state::<Receiver>().0.is_ok(),
-        auto_on: autosync.is_on(),
-        start_failed: autosync.start_failed(),
-        save_failed: app.state::<SettingsStore>().save_failed(),
-        online: peers
-            .iter()
-            .filter(|p| commands::mdns_addr(&devices, &p.fingerprint.device_id()).is_some())
-            .count(),
-        paired: peers.len(),
-        paused: autosync.paused().len(),
-        failed_names: peers
-            .iter()
-            .filter(|p| failed.contains(&p.fingerprint.device_id()))
-            .map(|p| p.name.clone())
-            .collect(),
-    })
+    status::status_text(
+        &StatusInput {
+            receiver_ok: app.state::<Receiver>().0.is_ok(),
+            auto_on: autosync.is_on(),
+            start_failed: autosync.start_failed(),
+            save_failed: app.state::<SettingsStore>().save_failed(),
+            online: peers
+                .iter()
+                .filter(|p| commands::mdns_addr(&devices, &p.fingerprint.device_id()).is_some())
+                .count(),
+            paired: peers.len(),
+            paused: autosync.paused().len(),
+            failed_names: peers
+                .iter()
+                .filter(|p| failed.contains(&p.fingerprint.device_id()))
+                .map(|p| p.name.clone())
+                .collect(),
+        },
+        current_lang(&app.state::<Language>()),
+    )
 }
 
 fn show_main(app: &AppHandle) {
@@ -391,8 +419,9 @@ fn shutdown(app: &AppHandle) {
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, "status", "", false, None::<&str>)?;
     let auto = CheckMenuItem::with_id(app, "auto", "Auto Sync", true, false, None::<&str>)?;
-    let show = MenuItem::with_id(app, "show", "เปิดหน้าต่าง", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "ออก", true, None::<&str>)?;
+    let lang = current_lang(&app.state::<Language>());
+    let show = MenuItem::with_id(app, "show", lang.show_window(), true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", lang.quit(), true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&status, &auto, &show, &quit])?;
     let auto_item = auto.clone();
     let mut builder = TrayIconBuilder::new()
@@ -428,6 +457,9 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let handle = app.handle().clone();
     std::thread::spawn(move || {
         loop {
+            let lang = current_lang(&handle.state::<Language>());
+            let _ = show.set_text(lang.show_window());
+            let _ = quit.set_text(lang.quit());
             let text = tray_status(&handle);
             let _ = status.set_text(&text);
             let _ = tray.set_tooltip(Some(&text));
@@ -505,6 +537,8 @@ pub fn run() {
             app.manage(PairingSession::new(PAIR_PORT));
             let name = saved.name.clone().unwrap_or_else(computer_name);
             app.manage(DeviceName(Mutex::new(name)));
+            let lang = saved.language.unwrap_or_else(Lang::system);
+            app.manage(Language(Mutex::new(lang)));
             let restore = saved.auto_sync;
             app.manage(SettingsStore::new(settings_path, saved));
             if restore {
@@ -531,7 +565,9 @@ pub fn run() {
             set_paused,
             auto_sync_state,
             device_name,
-            set_device_name
+            set_device_name,
+            language,
+            set_language
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -1,42 +1,63 @@
 import { invoke } from "@tauri-apps/api/core";
+import { Settings } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { IncomingList } from "./Incoming";
-import { canPair, PairedList, PairingPanel, usePairing } from "./Pairing";
+import {
+  explain,
+  type Key,
+  LANG_NAMES,
+  type Lang,
+  MESSAGES,
+  MessagesContext,
+  type Problem,
+  systemLang,
+} from "./i18n";
+import {
+  canPair,
+  PairedList,
+  PairedManager,
+  PairingPanel,
+  usePairing,
+} from "./Pairing";
+import { THEMES, useTheme } from "./theme";
 
 type Device = { id: string; addr: string; manual: boolean };
 
 const POLL_MS = 2000;
 
-const ERROR_TEXT: Record<string, string> = {
-  "clipboard has no text": "คลิปบอร์ดไม่มีข้อความ",
-  "text exceeds 64 KiB": "ข้อความยาวเกิน 64 KiB",
-  "invalid address": "ที่อยู่ IP ไม่ถูกต้อง",
-  "device list full": "รายการอุปกรณ์เต็ม",
-  "device offline": "อุปกรณ์ออฟไลน์หรือไม่พบในเครือข่าย",
-  "no reply from device": "อุปกรณ์ไม่ตอบรับ ไม่แน่ใจว่าได้รับข้อความหรือไม่",
-  "device not trusted": "อุปกรณ์ไม่น่าเชื่อถือ ไม่ได้ส่ง",
-  "device not paired": "อุปกรณ์นี้ไม่ได้จับคู่แล้ว",
-  "invalid device id": "รหัสอุปกรณ์ไม่ถูกต้อง",
-  "send failed": "ส่งไม่สำเร็จ",
-  "auto sync unavailable": "เปิด Auto Sync ไม่ได้",
-  "invalid device name": "ชื่ออุปกรณ์ต้องยาว 1–64 ตัวอักษร",
-  "settings not saved": "บันทึกการตั้งค่าไม่ได้",
-};
-
 type AutoSyncState = { on: boolean; paused: string[] };
 
+type View = "send" | "devices" | "settings";
+
 function App() {
+  const [lang, setLang] = useState<Lang>(() => systemLang(navigator.language));
+  const m = MESSAGES[lang];
   const [text, setText] = useState("");
-  const [status, setStatus] = useState("");
-  const [error, setError] = useState("");
+  const [status, setStatus] = useState<Key | "">("");
+  const [error, setError] = useState<Problem | null>(null);
   const [devices, setDevices] = useState<Device[]>([]);
   const [addr, setAddr] = useState("");
   const [sending, setSending] = useState(false);
   const [autoOn, setAutoOn] = useState(false);
   const [paused, setPaused] = useState<Set<string>>(new Set());
   const [name, setName] = useState("");
+  const [view, setView] = useState<View>("send");
+  const [theme, setTheme] = useTheme();
   const pairing = usePairing();
+
+  useEffect(() => {
+    invoke<string>("language").then(
+      (l) => {
+        if (l === "th" || l === "en") setLang(l);
+      },
+      () => {},
+    );
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+  }, [lang]);
 
   const loadName = useCallback(
     () => invoke<string>("device_name").then(setName, () => {}),
@@ -71,25 +92,25 @@ function App() {
 
   async function run(
     action: () => Promise<void>,
-    done: string,
-    fallback = "ใช้คลิปบอร์ดไม่ได้",
+    done: Key,
+    fallback: Key = "clipboardUnavailable",
   ) {
     try {
       await action();
-      setError("");
+      setError(null);
       setStatus(done);
     } catch (e) {
       setStatus("");
-      setError(ERROR_TEXT[String(e)] ?? fallback);
+      setError({ code: String(e), fallback });
     }
   }
 
   const online = new Set(devices.filter((d) => !d.manual).map((d) => d.id));
   async function send(id: string) {
     setSending(true);
-    setError("");
-    setStatus("กำลังส่ง…");
-    await run(() => invoke("send_text", { id, text }), "ส่งแล้ว", "ส่งไม่สำเร็จ");
+    setError(null);
+    setStatus("sending");
+    await run(() => invoke("send_text", { id, text }), "sent", "sendFailed");
     setSending(false);
   }
 
@@ -99,8 +120,8 @@ function App() {
         await invoke("set_auto_sync", { on });
         setAutoOn(on);
       },
-      on ? "เปิด Auto Sync แล้ว" : "ปิด Auto Sync แล้ว",
-      "เปิด Auto Sync ไม่ได้",
+      on ? "autoOn" : "autoOff",
+      "autoUnavailable",
     );
   const pause = (id: string, p: boolean) =>
     run(
@@ -113,8 +134,8 @@ function App() {
           return next;
         });
       },
-      p ? "หยุดชั่วคราวแล้ว" : "ทำต่อแล้ว",
-      "ทำรายการไม่สำเร็จ",
+      p ? "pausedDone" : "resumed",
+      "actionFailed",
     );
 
   const saveName = () =>
@@ -123,127 +144,313 @@ function App() {
         await invoke("set_device_name", { name });
         await loadName();
       },
-      "บันทึกชื่อแล้ว",
-      "บันทึกการตั้งค่าไม่ได้",
+      "nameSaved",
+      "settingsNotSaved",
     );
 
+  const chooseLang = async (next: Lang) => {
+    try {
+      await invoke("set_language", { lang: next });
+      setLang(next);
+      setError(null);
+    } catch (e) {
+      setStatus("");
+      setError({ code: String(e), fallback: "settingsNotSaved" });
+    }
+  };
+
   const paste = () =>
-    run(async () => setText(await invoke<string>("read_clipboard")), "วางแล้ว");
-  const copy = () => run(() => invoke("write_clipboard", { text }), "คัดลอกแล้ว");
+    run(async () => setText(await invoke<string>("read_clipboard")), "pasted");
+  const copy = () => run(() => invoke("write_clipboard", { text }), "copied");
   const add = () =>
     run(async () => {
       await invoke("add_device", { addr });
       setAddr("");
       await refresh();
-    }, "เพิ่มอุปกรณ์แล้ว");
+    }, "deviceAdded");
 
-  return (
-    <main className="mx-auto flex min-h-screen max-w-xl flex-col gap-6 p-8">
-      <h1 className="text-3xl font-semibold">Pastevia</h1>
-
-      <div className="flex gap-2">
-        <label htmlFor="device-name" className="sr-only">
-          ชื่ออุปกรณ์
-        </label>
-        <input
-          id="device-name"
-          className="flex-1 rounded-md border p-2"
-          placeholder="ชื่ออุปกรณ์"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-        />
-        <Button onClick={saveName}>บันทึกชื่อ</Button>
-      </div>
-
-      <section aria-labelledby="devices-heading">
-        <h2 id="devices-heading" className="font-medium">
-          อุปกรณ์
-        </h2>
-        {devices.length === 0 ? (
-          <p className="text-muted-foreground">ยังไม่พบอุปกรณ์</p>
-        ) : (
-          <ul className="text-muted-foreground">
-            {devices.map((d) => (
-              <li key={d.id} className="flex items-center gap-2">
-                <span>{d.manual ? "กรอกเอง" : d.id.slice(0, 8)}</span>
-                <span className="flex-1">{d.addr}</span>
-                {canPair(d.addr) && (
-                  <Button
-                    variant="outline"
-                    aria-label={`จับคู่ ${d.addr}`}
-                    disabled={pairing.blocked}
-                    onClick={() => pairing.connect(d.addr)}
-                  >
-                    จับคู่
-                  </Button>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-        <div className="mt-2 flex gap-2">
-          <label htmlFor="device-addr" className="sr-only">
-            IP:พอร์ต
-          </label>
-          <input
-            id="device-addr"
-            className="flex-1 rounded-md border p-2"
-            placeholder="IP:พอร์ต"
-            value={addr}
-            onChange={(e) => setAddr(e.target.value)}
+  const tab = (v: View, label: string) => (
+    <Button
+      variant="ghost"
+      aria-current={view === v ? "page" : undefined}
+      className="relative rounded-none border-b-2 border-transparent px-3 aria-[current=page]:border-primary aria-[current=page]:text-foreground"
+      onClick={() => setView(v)}
+    >
+      {label}
+      {v === "devices" && pairing.running && view !== "devices" && (
+        <>
+          <span
+            aria-hidden
+            className="size-1.5 rounded-full bg-primary motion-safe:animate-pulse"
           />
-          <Button onClick={add} disabled={!addr.trim()}>
-            เพิ่ม
-          </Button>
-        </div>
-      </section>
+          <span className="sr-only">{m.pairingNow}</span>
+        </>
+      )}
+    </Button>
+  );
 
-      <div className="flex flex-col gap-2">
-        <label htmlFor="clip-text" className="font-medium">
-          ข้อความ
-        </label>
-        <textarea
-          id="clip-text"
-          className="min-h-40 rounded-md border p-2"
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-        />
-        {!text.trim() && <p className="text-muted-foreground">ยังไม่มีข้อความ</p>}
-      </div>
-
-      <div className="flex gap-2">
-        <Button onClick={paste}>วางจากคลิปบอร์ด</Button>
-        <Button onClick={copy} disabled={!text.trim()}>
-          คัดลอก
-        </Button>
-      </div>
-
-      {status && <p role="status">{status}</p>}
+  const feedback = (
+    <>
+      {status && <p role="status">{m[status]}</p>}
       {error && (
         <p role="alert" className="text-destructive">
-          {error}
+          {explain(m, error)}
         </p>
       )}
+    </>
+  );
 
-      <PairingPanel pairing={pairing} />
-      <label className="flex items-center gap-2 font-medium">
-        <input
-          type="checkbox"
-          checked={autoOn}
-          onChange={(e) => toggleAuto(e.target.checked)}
-        />
-        Auto Sync
-      </label>
-      <PairedList
-        pairing={pairing}
-        online={online}
-        canSend={text.trim() !== "" && !sending}
-        onSend={send}
-        paused={paused}
-        onPause={pause}
-      />
-      <IncomingList />
-    </main>
+  return (
+    <MessagesContext.Provider value={m}>
+      <main className="mx-auto flex min-h-screen max-w-5xl flex-col">
+        <header className="flex items-end gap-6 border-b bg-card px-6 pt-2">
+          <h1 className="pb-2.5 text-lg font-semibold tracking-tight">
+            Pastevia
+          </h1>
+          <nav aria-label={m.views} className="flex flex-1 items-end">
+            {tab("send", m.tabSend)}
+            {tab("devices", m.tabDevices)}
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={m.settings}
+              aria-current={view === "settings" ? "page" : undefined}
+              className="mb-1 ml-auto text-muted-foreground aria-[current=page]:bg-muted aria-[current=page]:text-foreground"
+              onClick={() => setView("settings")}
+            >
+              <Settings aria-hidden />
+            </Button>
+          </nav>
+        </header>
+
+        {view === "send" && (
+          <div className="grid flex-1 md:grid-cols-[3fr_2fr]">
+            <div className="flex flex-col gap-6 bg-card p-6 md:border-r">
+              <div className="flex flex-col gap-2">
+                <label htmlFor="clip-text" className="text-sm font-semibold">
+                  {m.text}
+                </label>
+                <textarea
+                  id="clip-text"
+                  className="min-h-44 resize-y leading-relaxed"
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button onClick={paste}>{m.paste}</Button>
+                  <Button
+                    variant="outline"
+                    onClick={copy}
+                    disabled={!text.trim()}
+                  >
+                    {m.copy}
+                  </Button>
+                  <div className="ml-auto text-sm">
+                    {feedback}
+                    {!text.trim() && !status && !error && (
+                      <p className="text-muted-foreground">{m.noText}</p>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <PairedList
+                pairing={pairing}
+                online={online}
+                paused={paused}
+                canSend={text.trim() !== "" && !sending}
+                onSend={send}
+                empty={
+                  <Button
+                    variant="link"
+                    size="sm"
+                    className="px-0"
+                    onClick={() => setView("devices")}
+                  >
+                    {m.goToDevices}
+                  </Button>
+                }
+                action={
+                  <label className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={autoOn}
+                      onChange={(e) => toggleAuto(e.target.checked)}
+                    />
+                    Auto Sync
+                  </label>
+                }
+              />
+            </div>
+
+            <div className="p-6">
+              <IncomingList />
+            </div>
+          </div>
+        )}
+
+        {view === "devices" && (
+          <div className="grid flex-1 md:grid-cols-2">
+            <div className="flex flex-col gap-8 bg-card p-6 md:border-r">
+              <PairingPanel pairing={pairing} />
+              <PairedManager
+                pairing={pairing}
+                online={online}
+                paused={paused}
+                onPause={pause}
+              />
+              {(status || error) && <div className="text-sm">{feedback}</div>}
+            </div>
+
+            <section
+              aria-labelledby="devices-heading"
+              className="flex flex-col gap-2 p-6"
+            >
+              <h2 id="devices-heading">{m.devices}</h2>
+              {devices.length === 0 ? (
+                <p className="text-sm text-muted-foreground">{m.noDevices}</p>
+              ) : (
+                <ul className="flex flex-col border-t text-sm">
+                  {devices.map((d) => (
+                    <li
+                      key={d.id}
+                      className="flex items-center gap-3 border-b py-1.5"
+                    >
+                      <span className="w-24 text-muted-foreground tabular-nums">
+                        {d.manual ? m.manual : d.id.slice(0, 8)}
+                      </span>
+                      <span className="flex-1 tabular-nums">{d.addr}</span>
+                      {canPair(d.addr) && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          aria-label={m.pairWith(d.addr)}
+                          disabled={pairing.blocked}
+                          onClick={() => pairing.connect(d.addr)}
+                        >
+                          {m.pair}
+                        </Button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <div className="mt-1 flex gap-2">
+                <label htmlFor="device-addr" className="sr-only">
+                  {m.address}
+                </label>
+                <input
+                  id="device-addr"
+                  className="h-8 flex-1 py-1 tabular-nums"
+                  placeholder={m.address}
+                  value={addr}
+                  onChange={(e) => setAddr(e.target.value)}
+                />
+                <Button variant="outline" onClick={add} disabled={!addr.trim()}>
+                  {m.add}
+                </Button>
+              </div>
+            </section>
+          </div>
+        )}
+
+        {view === "settings" && (
+          <div className="flex max-w-xl flex-col gap-8 p-6">
+            <h2 className="text-base">{m.settings}</h2>
+            <div className="flex flex-col gap-2">
+              <label htmlFor="device-name" className="text-sm font-semibold">
+                {m.deviceName}
+              </label>
+              <p
+                id="device-name-hint"
+                className="text-sm text-muted-foreground"
+              >
+                {m.settingsHint}
+              </p>
+              <div className="flex gap-2">
+                <input
+                  id="device-name"
+                  aria-describedby="device-name-hint"
+                  className="h-9 flex-1"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                />
+                <Button variant="outline" size="lg" onClick={saveName}>
+                  {m.saveName}
+                </Button>
+              </div>
+            </div>
+            <fieldset className="flex flex-col gap-2">
+              <legend className="mb-2 text-sm font-semibold">
+                {m.language}
+              </legend>
+              <Segmented
+                options={Object.keys(LANG_NAMES) as Lang[]}
+                value={lang}
+                label={(l) => LANG_NAMES[l]}
+                lang={(l) => l}
+                onChange={chooseLang}
+              />
+            </fieldset>
+            <fieldset className="flex flex-col gap-2">
+              <legend className="mb-2 text-sm font-semibold">{m.theme}</legend>
+              <Segmented
+                options={THEMES}
+                value={theme}
+                label={(t) => m.themes[t]}
+                onChange={setTheme}
+              />
+            </fieldset>
+            <section
+              aria-labelledby="about-heading"
+              className="flex flex-col gap-2"
+            >
+              <h2 id="about-heading">{m.about}</h2>
+              <p className="text-sm text-muted-foreground">{m.aboutNote}</p>
+              <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1 text-sm">
+                <dt className="text-muted-foreground">{m.version}</dt>
+                <dd className="tabular-nums">{__APP_VERSION__}</dd>
+                <dt className="text-muted-foreground">{m.ports}</dt>
+                <dd className="tabular-nums">
+                  47321 {m.portText} · 47322 {m.portPair}
+                </dd>
+              </dl>
+            </section>
+            {(status || error) && <div className="text-sm">{feedback}</div>}
+          </div>
+        )}
+      </main>
+    </MessagesContext.Provider>
+  );
+}
+
+function Segmented<T extends string>({
+  options,
+  value,
+  label,
+  lang,
+  onChange,
+}: {
+  options: readonly T[];
+  value: T;
+  label: (o: T) => string;
+  lang?: (o: T) => string;
+  onChange: (o: T) => void;
+}) {
+  return (
+    <div className="flex self-start rounded-md border p-0.5">
+      {options.map((o) => (
+        <Button
+          key={o}
+          lang={lang?.(o)}
+          variant={o === value ? "secondary" : "ghost"}
+          aria-pressed={o === value}
+          onClick={() => o !== value && onChange(o)}
+        >
+          {label(o)}
+        </Button>
+      ))}
+    </div>
   );
 }
 

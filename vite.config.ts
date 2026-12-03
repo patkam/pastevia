@@ -1,4 +1,5 @@
 /// <reference types="vitest/config" />
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import tailwindcss from "@tailwindcss/vite";
@@ -6,9 +7,13 @@ import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
 const host = process.env.TAURI_DEV_HOST;
+const tauriConf = JSON.parse(
+  readFileSync(path.resolve(__dirname, "src-core/tauri.conf.json"), "utf8"),
+);
 
 export default defineConfig(() => ({
   plugins: [react(), tailwindcss()],
+  define: { __APP_VERSION__: JSON.stringify(tauriConf.version) },
   resolve: {
     alias: { "@": path.resolve(__dirname, "./src-app") },
   },

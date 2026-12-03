@@ -21,6 +21,8 @@
     "allow-set-paused",
     "allow-auto-sync-state",
     "allow-device-name",
-    "allow-set-device-name"
+    "allow-set-device-name",
+    "allow-language",
+    "allow-set-language"
   ]
 }
