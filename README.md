@@ -2,7 +2,20 @@
 
 Pastevia ซิงก์ข้อความในคลิปบอร์ดระหว่างอุปกรณ์ในเครือข่ายเดียวกัน รุ่นแรกเริ่มบน Windows เฉพาะข้อความ ไม่มีเซิร์ฟเวอร์ บัญชี หรือประวัติ
 
-สถานะ: โครงโครงการ (PV-01) ยังไม่มีฟีเจอร์ซิงก์
+สถานะ: MVP 0.1.0 สำหรับ Windows 11 (build ในเครื่อง ยังไม่เผยแพร่) จับคู่อุปกรณ์ ซิงก์ข้อความด้วยมือหรืออัตโนมัติผ่าน LAN ที่เข้ารหัส
+
+## ติดตั้ง (Windows 11)
+
+1. สร้างตัวติดตั้งด้วย `pnpm tauri build` ได้ไฟล์ `src-core/target/release/bundle/nsis/Pastevia_0.1.0_x64-setup.exe`
+2. ตรวจ checksum ให้ตรงกับ `SHA256SUMS.txt` ที่อยู่ข้างไฟล์:
+
+   ```powershell
+   Get-FileHash -Algorithm SHA256 .\Pastevia_0.1.0_x64-setup.exe
+   ```
+
+3. รันตัวติดตั้ง ตัวติดตั้งติดตั้งให้ทุกผู้ใช้ จึงขอสิทธิ์ผู้ดูแล (UAC) ตัวติดตั้งยังไม่ได้เซ็นรหัส Windows SmartScreen จึงอาจเตือน
+4. ตัวติดตั้งเพิ่มกฎ Windows Firewall ขาเข้าเฉพาะเครือข่าย Private ผูกกับ `pastevia.exe`: TCP 47321 (ซิงก์), TCP 47322 (จับคู่), UDP 5353 (mDNS) บนเครือข่าย Public หรือ Domain จะไม่มีกฎให้แอปรับการเชื่อมต่อ ให้ตั้งเครือข่ายบ้านเป็น Private (เครื่องที่เข้าโดเมนต้องให้ผู้ดูแลเพิ่มกฎเอง)
+5. ถอนการติดตั้งจาก Settings > Apps การถอนจะลบกฎ firewall ทั้งสามด้วย
 
 ## ข้อกำหนดเบื้องต้น (Windows 11)
 
@@ -14,7 +27,6 @@ Pastevia ซิงก์ข้อความในคลิปบอร์ด�
 - Rust ผ่าน rustup ชุดเครื่องมือ MSVC (`rustc -V`, `cargo -V`)
 - Visual Studio Build Tools พร้อมชุดงาน "Desktop development with C++"
 - WebView2 (มีมากับ Windows 11)
-- cargo-llvm-cov สำหรับวัด coverage ฝั่ง Rust (`rustup component add llvm-tools-preview` แล้ว `cargo install cargo-llvm-cov --locked`)
 - cargo-llvm-cov สำหรับวัด coverage ฝั่ง Rust (`rustup component add llvm-tools-preview` แล้ว `cargo install cargo-llvm-cov --locked`)
 
 ติดตั้งด้วย winget ได้ดังนี้:

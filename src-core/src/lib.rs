@@ -581,6 +581,127 @@ pub fn run() {
 }
 
 #[cfg(test)]
+mod installer_tests {
+    use crate::{discovery::DEFAULT_PORT, pairing_session::PAIR_PORT};
+
+    const HOOKS: &str = include_str!("../windows/hooks.nsh");
+
+    fn conf() -> serde_json::Value {
+        serde_json::from_str(include_str!("../tauri.conf.json")).unwrap()
+    }
+
+    type Rule = std::collections::HashMap<String, String>;
+
+    /// The `key=value` arguments of one `netsh ... add rule` line, quotes
+    /// removed, so values compare exactly (`profile=private,public` is not
+    /// `private`).
+    fn parse_rule(line: &str) -> Rule {
+        let args = line.split("add rule ").nth(1).unwrap();
+        let args = args.trim_end().trim_end_matches('\'');
+        let (mut out, mut tok, mut quoted) = (Vec::new(), String::new(), false);
+        for c in args.chars() {
+            match c {
+                '"' => quoted = !quoted,
+                ' ' if !quoted => out.push(std::mem::take(&mut tok)),
+                _ => tok.push(c),
+            }
+        }
+        out.push(tok);
+        out.iter()
+            .filter_map(|t| t.split_once('='))
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect()
+    }
+
+    /// Add rules in the post-install macro, comment lines skipped.
+    fn add_rules() -> Vec<Rule> {
+        let post = HOOKS.split("NSIS_HOOK_POSTINSTALL").nth(1).unwrap();
+        let post = post.split("!macroend").next().unwrap();
+        post.lines()
+            .filter(|l| !l.trim_start().starts_with(';') && l.contains("add rule"))
+            .map(parse_rule)
+            .collect()
+    }
+
+    /// Why a rule is looser than Private-only inbound allow for the app.
+    fn loose(r: &Rule) -> Option<String> {
+        let want = [
+            ("dir", "in"),
+            ("action", "allow"),
+            ("profile", "private"),
+            ("program", r"$INSTDIR\${MAINBINARYNAME}.exe"),
+        ];
+        want.iter()
+            .find(|(k, v)| r.get(*k).map(String::as_str) != Some(*v))
+            .map(|(k, v)| format!("{k} must be {v}: {r:?}"))
+    }
+
+    /// The installer opens exactly the ports the app listens on, one each.
+    #[test]
+    fn hook_rules_match_app_ports() {
+        let mut got: Vec<_> = add_rules()
+            .iter()
+            .map(|r| (r["protocol"].clone(), r["localport"].clone()))
+            .collect();
+        got.sort();
+        let mut want = [("TCP", DEFAULT_PORT), ("TCP", PAIR_PORT), ("UDP", 5353)]
+            .map(|(p, n)| (p.to_owned(), n.to_string()));
+        want.sort();
+        assert_eq!(got, want);
+    }
+
+    /// No rule may reach Public networks or another program.
+    #[test]
+    fn every_rule_is_private_and_bound_to_the_app() {
+        let rules = add_rules();
+        assert_eq!(rules.len(), 3);
+        for r in &rules {
+            assert_eq!(loose(r), None);
+        }
+    }
+
+    /// The checks above catch a widened profile or port list.
+    #[test]
+    fn loose_rules_are_rejected() {
+        let ok = r#"x 'netsh advfirewall firewall add rule name="P" dir=in action=allow program="$INSTDIR\${MAINBINARYNAME}.exe" protocol=TCP localport=47321 profile=private'"#;
+        assert_eq!(loose(&parse_rule(ok)), None);
+        let public = ok.replace("profile=private", "profile=private,public");
+        assert!(loose(&parse_rule(&public)).is_some());
+        let ports = parse_rule(&ok.replace("47321", "47321,1-65535"));
+        assert_ne!(ports["localport"], DEFAULT_PORT.to_string());
+    }
+
+    /// Uninstall removes every rule the install added.
+    #[test]
+    fn uninstall_deletes_every_rule() {
+        let uninstall = HOOKS.split("NSIS_HOOK_PREUNINSTALL").nth(1).unwrap();
+        for r in add_rules() {
+            let del = format!("delete rule name=\"{}\"", r["name"]);
+            assert!(uninstall.contains(&del), "uninstall lacks {del}");
+        }
+    }
+
+    #[test]
+    fn bundle_is_nsis_per_machine_with_hooks() {
+        let b = &conf()["bundle"];
+        assert_eq!(b["targets"], serde_json::json!(["nsis"]));
+        assert_eq!(b["windows"]["nsis"]["installMode"], "perMachine");
+        assert_eq!(b["windows"]["nsis"]["installerHooks"], "windows/hooks.nsh");
+    }
+
+    /// The webview loads only the app's own code (no CDN, no eval).
+    #[test]
+    fn csp_is_set_and_strict() {
+        let csp = conf()["app"]["security"]["csp"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(csp.contains("default-src 'self'"), "{csp}");
+        assert!(!csp.contains("unsafe-eval") && !csp.contains('*'), "{csp}");
+    }
+}
+
+#[cfg(test)]
 mod no_print_tests {
     use std::path::Path;
 
