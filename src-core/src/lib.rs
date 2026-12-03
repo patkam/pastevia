@@ -73,12 +73,14 @@ fn computer_name() -> String {
 }
 
 #[cfg(target_os = "macos")]
-#[allow(deprecated)]
 fn computer_name() -> String {
     commands::display_name(
-        objc2_foundation::NSHost::currentHost()
-            .localizedName()
-            .map(|s| s.to_string()),
+        std::process::Command::new("/usr/sbin/scutil")
+            .args(["--get", "ComputerName"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok()),
     )
 }
 
@@ -877,5 +879,13 @@ mod no_print_tests {
             })
             .collect();
         assert!(hits.is_empty(), "{hits:?}");
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod mac_name_tests {
+    #[test]
+    fn computer_name_comes_from_the_system() {
+        assert_ne!(super::computer_name(), "Pastevia");
     }
 }

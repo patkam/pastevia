@@ -2757,6 +2757,7 @@ dependencies = [
  "arboard",
  "futures-util",
  "mdns-sd",
+ "objc2",
  "objc2-app-kit",
  "objc2-foundation",
  "rcgen",

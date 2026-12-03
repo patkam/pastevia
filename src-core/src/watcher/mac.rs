@@ -1,5 +1,6 @@
 use super::{POLL_EVERY, QUIET, debounce, is_concealed, poll_changes};
 use crate::clipboard::{Clipboard, ClipboardError, SystemClipboard};
+use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSPasteboard;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,7 +53,7 @@ impl Drop for MacWatcher {
 }
 
 fn change_count() -> isize {
-    NSPasteboard::generalPasteboard().changeCount()
+    autoreleasepool(|_| NSPasteboard::generalPasteboard().changeCount())
 }
 
 fn marked_concealed(pasteboard: &NSPasteboard) -> bool {
@@ -63,6 +64,10 @@ fn marked_concealed(pasteboard: &NSPasteboard) -> bool {
 }
 
 fn read_unless_concealed() -> Result<Option<String>, ClipboardError> {
+    autoreleasepool(|_| read_now())
+}
+
+fn read_now() -> Result<Option<String>, ClipboardError> {
     let pasteboard = NSPasteboard::generalPasteboard();
     let count = pasteboard.changeCount();
     if marked_concealed(&pasteboard) {
