@@ -546,13 +546,6 @@ pub fn run() {
             build_tray(app)?;
             Ok(())
         })
-        .on_window_event(|window, event| {
-            // Closing the window keeps the app running in the tray.
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
-            }
-        })
         .invoke_handler(tauri::generate_handler![
             read_clipboard,
             write_clipboard,
@@ -576,12 +569,43 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
+            // Closing the window keeps the app running in the tray. Handled
+            // here, not in on_window_event: its listener is registered
+            // asynchronously and misses a close right after launch.
+            if let RunEvent::WindowEvent {
+                label,
+                event: WindowEvent::CloseRequested { api, .. },
+                ..
+            } = &event
+            {
+                api.prevent_close();
+                if let Some(w) = app.get_webview_window(label) {
+                    let _ = w.hide();
+                }
+            }
             // Tauri exits the process without dropping state: stop the
             // network now (a no-op after the tray's quit already did).
             if let RunEvent::Exit = event {
                 shutdown(app);
             }
         });
+}
+
+#[cfg(test)]
+mod close_to_tray_tests {
+    /// Window events from the first moments after launch reach the run
+    /// callback but not `on_window_event`; a close handled only there lets an
+    /// early close destroy the window and end the app.
+    #[test]
+    fn close_is_kept_in_the_run_callback() {
+        let src = include_str!("lib.rs");
+        let run = src.split("pub fn run()").nth(1).unwrap();
+        let run = run.split("#[cfg(test)]").next().unwrap();
+        let callback = run.split(".run(|app, event|").nth(1).unwrap();
+        assert!(callback.contains("WindowEvent::CloseRequested"));
+        assert!(callback.contains("prevent_close()"));
+        assert!(!run.contains(".on_window_event("));
+    }
 }
 
 #[cfg(test)]
