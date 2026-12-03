@@ -1,6 +1,3 @@
-//! Logic behind the Tauri commands, kept free of Tauri types so it is testable
-//! without the OS clipboard or the network.
-
 use crate::clipboard::Clipboard;
 use crate::discovery::{Device, DeviceList, is_device_id, parse_manual};
 use crate::keystore::{SecretStore, load_or_create};
@@ -10,7 +7,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-/// NFR-03 limit for plain text.
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 
 pub fn read_from(cb: &mut impl Clipboard) -> Result<String, String> {
@@ -37,13 +33,11 @@ pub fn add_to(list: &Mutex<DeviceList>, input: &str) -> Result<(), String> {
     lock(list).add_manual(addr).map_err(|e| e.to_string())
 }
 
-/// The device identity and its paired devices, loaded once at start-up.
 pub struct Trust {
     pub identity: Arc<Identity>,
     pub peers: Peers,
 }
 
-/// Loads both; any failure is its fixed label and nothing is regenerated.
 pub fn load_trust(store: &dyn SecretStore, peers_path: PathBuf) -> Result<Trust, String> {
     let identity = load_or_create(store).map_err(|e| e.to_string())?;
     let peers = Peers::load(peers_path).map_err(|e| e.to_string())?;
@@ -53,8 +47,6 @@ pub fn load_trust(store: &dyn SecretStore, peers_path: PathBuf) -> Result<Trust,
     })
 }
 
-/// The IPv4 address to pair with, from a device-list entry. The pairing
-/// listener binds IPv4 only.
 pub fn pairing_ip(input: &str) -> Result<Ipv4Addr, String> {
     match parse_manual(input) {
         Ok(SocketAddr::V4(a)) => Ok(*a.ip()),
@@ -62,7 +54,6 @@ pub fn pairing_ip(input: &str) -> Result<Ipv4Addr, String> {
     }
 }
 
-/// A paired device as the UI sees it: the derived id, never the fingerprint.
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
 pub struct PairedDevice {
     pub id: String,
@@ -80,7 +71,6 @@ pub fn list_paired_from(peers: &Peers) -> Vec<PairedDevice> {
         .collect()
 }
 
-/// The paired device whose derived id is `id`.
 fn find_paired(peers: &Peers, id: &str) -> Result<Peer, String> {
     if !is_device_id(id) {
         return Err("invalid device id".to_owned());
@@ -92,12 +82,10 @@ fn find_paired(peers: &Peers, id: &str) -> Result<Peer, String> {
         .ok_or_else(|| "device not paired".to_owned())
 }
 
-/// Checks that `id` names a paired device (for pausing it).
 pub fn paired_id(peers: &Peers, id: &str) -> Result<(), String> {
     find_paired(peers, id).map(|_| ())
 }
 
-/// What the UI shows for auto sync.
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
 pub struct AutoSyncState {
     pub on: bool,
@@ -112,8 +100,6 @@ pub fn revoke_from(peers: &Peers, id: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// The pinned fingerprint and mDNS address of the paired device `id`.
-/// Manually entered addresses are never targets.
 pub fn send_target(
     peers: &Peers,
     devices: &[Device],
@@ -125,7 +111,6 @@ pub fn send_target(
         .ok_or_else(|| "device offline".to_owned())
 }
 
-/// The address mDNS lists for device `id`; manual entries never count.
 pub fn mdns_addr(devices: &[Device], id: &str) -> Option<SocketAddr> {
     devices
         .iter()
@@ -133,8 +118,6 @@ pub fn mdns_addr(devices: &[Device], id: &str) -> Option<SocketAddr> {
         .and_then(|d| d.addr.parse().ok())
 }
 
-/// The name other devices see while pairing: the computer name, trimmed and
-/// cut to 64 characters, or "Pastevia".
 pub fn display_name(raw: Option<String>) -> String {
     let name: String = raw.unwrap_or_default().trim().chars().take(64).collect();
     if name.is_empty() {

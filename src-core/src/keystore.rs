@@ -1,6 +1,3 @@
-//! Where the device identity lives between runs. The OS store sits behind
-//! `SecretStore` so tests never touch the real credential manager.
-
 use std::fmt;
 
 use crate::transport::Identity;
@@ -25,14 +22,11 @@ impl fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
-/// One secret blob in an OS store.
 pub trait SecretStore {
     fn load(&self) -> Result<Option<Vec<u8>>, StoreError>;
     fn save(&self, secret: &[u8]) -> Result<(), StoreError>;
 }
 
-/// The stored identity, or a new one saved first. A stored blob that does
-/// not parse is an error: a silent replacement would break every pairing.
 pub fn load_or_create(store: &dyn SecretStore) -> Result<Identity, StoreError> {
     if let Some(bytes) = store.load()? {
         return Identity::from_bytes(&bytes);

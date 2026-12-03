@@ -8,7 +8,6 @@ type Device = { id: string; addr: string; manual: boolean };
 
 const POLL_MS = 2000;
 
-// Rust returns fixed English labels; map them to UI text.
 const ERROR_TEXT: Record<string, string> = {
   "clipboard has no text": "คลิปบอร์ดไม่มีข้อความ",
   "text exceeds 64 KiB": "ข้อความยาวเกิน 64 KiB",
@@ -47,8 +46,6 @@ function App() {
     loadName();
   }, [loadName]);
 
-  // Restored from saved settings on the Rust side; re-read on every poll so
-  // changes made from the tray show here.
   const loadAuto = useCallback(
     () =>
       invoke<AutoSyncState>("auto_sync_state").then(
@@ -61,7 +58,6 @@ function App() {
     [],
   );
 
-  // A failed refresh keeps the last list instead of blanking it.
   const refresh = useCallback(() => {
     loadAuto();
     return invoke<Device[]>("list_devices").then(setDevices, () => {});
@@ -89,8 +85,6 @@ function App() {
   }
 
   const online = new Set(devices.filter((d) => !d.manual).map((d) => d.id));
-  // One send at a time: a wait can last 15 s, and a second press would
-  // show the text twice on the receiver.
   async function send(id: string) {
     setSending(true);
     setError("");

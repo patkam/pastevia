@@ -30,28 +30,22 @@ use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
 use tokio::sync::watch;
 use transport::{Config, Listener, Tls};
 
-/// The identity and paired devices, or why they could not be loaded.
 struct TrustState(Result<Trust, String>);
 
-/// The name other devices see while pairing.
 struct DeviceName(Mutex<String>);
 
-/// The incoming-text listener task; taken and aborted on quit.
 struct Server(Mutex<Option<tauri::async_runtime::JoinHandle<()>>>);
 
 const STATUS_EVERY: Duration = Duration::from_secs(2);
 
-/// Whether the incoming-text listener is running.
 struct Receiver(Result<(), String>);
 
 const RECEIVER_UNAVAILABLE: &str = "receiver unavailable";
 const AUTO_SYNC_UNAVAILABLE: &str = "auto sync unavailable";
 
-/// The clipboard watcher, running only while auto sync is on.
 #[cfg(windows)]
 struct Watcher(Mutex<Option<watcher::WindowsWatcher>>);
 
-/// Feeds user copies to the auto-sync sender task (latest wins).
 struct Outgoing(Arc<watch::Sender<Option<String>>>);
 
 fn trusted(state: &TrustState) -> Result<&Trust, String> {
@@ -105,7 +99,6 @@ async fn pairing_wait(
         .await
 }
 
-// Async so it runs on the runtime the pairing task is spawned on.
 #[tauri::command]
 async fn pairing_connect(
     trust: State<'_, TrustState>,
@@ -174,10 +167,6 @@ fn list_incoming(
     receiver.0.clone().map(|()| inbox.list())
 }
 
-/// The one Auto Sync switch, for the command and the tray. On: start the
-/// watcher, save, then turn on, so any failure leaves auto sync off. Off:
-/// stop the watcher first, even when the save then fails, so the clipboard
-/// is not read once the user said off.
 #[cfg(windows)]
 fn switch_auto_sync(app: &AppHandle, on: bool) -> Result<(), String> {
     let autosync = app.state::<Arc<AutoSync>>();
@@ -192,7 +181,6 @@ fn switch_auto_sync(app: &AppHandle, on: bool) -> Result<(), String> {
         }
         return store.update(|s| s.auto_sync = false);
     }
-    // Without an identity nothing can be sent: do not watch the clipboard.
     if app.state::<TrustState>().0.is_err() {
         autosync.set_start_failed(true);
         return Err(AUTO_SYNC_UNAVAILABLE.to_owned());
@@ -264,7 +252,6 @@ fn device_name(name: State<DeviceName>) -> String {
     current_name(&name)
 }
 
-/// An empty name goes back to the computer name.
 #[tauri::command]
 fn set_device_name(
     store: State<SettingsStore>,
@@ -285,7 +272,6 @@ fn auto_sync_state(autosync: State<Arc<AutoSync>>) -> AutoSyncState {
     }
 }
 
-/// Sends one auto-sync text to every current target; failures are dropped.
 async fn send_auto(app: AppHandle, text: String) {
     let (identity, peers, devices, autosync) = {
         let trust = app.state::<TrustState>();
@@ -315,15 +301,12 @@ async fn send_auto(app: AppHandle, text: String) {
     .await;
 }
 
-/// Writes a received text to the clipboard, kept out of Cloud Clipboard.
-/// Runs on the serial writer thread.
 fn write_synced(text: &str) {
     if let Ok(mut cb) = SystemClipboard::new() {
         let _ = cb.write_text_no_cloud(text);
     }
 }
 
-/// Binds the pinned listener and serves it, or says why it cannot.
 fn start_receiver(
     trust: &Result<Trust, String>,
     sink: &Arc<Sink>,
@@ -342,7 +325,6 @@ fn start_receiver(
     )))
 }
 
-/// The tray line: connection, pause and errors (FR-07).
 fn tray_status(app: &AppHandle) -> String {
     let autosync = app.state::<Arc<AutoSync>>();
     let peers = app
@@ -380,8 +362,6 @@ fn show_main(app: &AppHandle) {
     }
 }
 
-/// Stops everything that uses the network or the clipboard before the
-/// process ends. Every step takes its handle, so a second call is a no-op.
 fn shutdown(app: &AppHandle) {
     #[cfg(windows)]
     if let Some(w) = app
@@ -393,7 +373,6 @@ fn shutdown(app: &AppHandle) {
     {
         w.stop();
     }
-    // Memory only: the saved switch is the user's choice for the next start.
     app.state::<Arc<AutoSync>>().set_on(false);
     let server = app
         .state::<Server>()
@@ -403,14 +382,12 @@ fn shutdown(app: &AppHandle) {
         .take();
     if let Some(h) = server {
         h.abort();
-        // Waits until the task is dropped, so the port is closed.
         let _ = tauri::async_runtime::block_on(h);
     }
     let _ = app.state::<PairingSession>().cancel();
     app.state::<Discovery>().stop();
 }
 
-/// Status line, Auto Sync switch, show window, quit.
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, "status", "", false, None::<&str>)?;
     let auto = CheckMenuItem::with_id(app, "auto", "Auto Sync", true, false, None::<&str>)?;
@@ -425,7 +402,6 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             "auto" => {
                 let on = !app.state::<Arc<AutoSync>>().is_on();
                 let _ = switch_auto_sync(app, on);
-                // The click toggled the check mark itself; show the real state.
                 let _ = auto_item.set_checked(app.state::<Arc<AutoSync>>().is_on());
             }
             "show" => show_main(app),
@@ -450,8 +426,6 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     }
     let tray = builder.build(app)?;
     let handle = app.handle().clone();
-    // Menu and tray setters wait for the main thread: keep them off the
-    // async runtime, which `shutdown` blocks on from the main thread.
     std::thread::spawn(move || {
         loop {
             let text = tray_status(&handle);
@@ -464,8 +438,6 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Identity from the Windows Credential Manager, paired devices from app
-/// data. A failure disables pairing; nothing is regenerated.
 fn load_trust(data_dir: Option<&Path>) -> Result<Trust, String> {
     let dir = data_dir.ok_or("paired-device list unavailable")?;
     std::fs::create_dir_all(dir).map_err(|_| "paired-device list unavailable")?;
@@ -485,14 +457,11 @@ fn load_trust(data_dir: Option<&Path>) -> Result<Trust, String> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            // A second launch exits; this copy shows its window instead.
             show_main(app)
         }))
         .setup(|app| {
             let data = app.path().app_data_dir().ok();
             let trust = load_trust(data.as_deref());
-            // The announced id is the one bound to the certificate; without
-            // an identity, discovery still runs on the old stored id.
             let own_id = match &trust {
                 Ok(t) => t.identity.device_id(),
                 Err(_) => {
@@ -506,7 +475,6 @@ pub fn run() {
                 .as_deref()
                 .map(settings::load)
                 .unwrap_or_default();
-            // Without trust the paired list is unknown: keep every pause.
             if let Ok(t) = &trust {
                 saved.paused = settings::paired_only(saved.paused, &t.peers);
             }
@@ -539,7 +507,6 @@ pub fn run() {
             app.manage(DeviceName(Mutex::new(name)));
             let restore = saved.auto_sync;
             app.manage(SettingsStore::new(settings_path, saved));
-            // A failure keeps it off for this run; the tray shows why.
             if restore {
                 let _ = switch_auto_sync(app.handle(), true);
             }
@@ -569,9 +536,6 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
-            // Closing the window keeps the app running in the tray. Handled
-            // here, not in on_window_event: its listener is registered
-            // asynchronously and misses a close right after launch.
             if let RunEvent::WindowEvent {
                 label,
                 event: WindowEvent::CloseRequested { api, .. },
@@ -583,16 +547,12 @@ pub fn run() {
                     let _ = w.hide();
                 }
             }
-            // Tauri exits the process without dropping state: stop the
-            // network now (a no-op after the tray's quit already did).
             if let RunEvent::Exit = event {
                 shutdown(app);
             }
         });
 }
 
-/// The code of `run()` with `//` comments removed, so a source check
-/// cannot pass on comment text. Anchored on the definition at column 0.
 #[cfg(test)]
 fn run_code() -> String {
     let src = include_str!("lib.rs");
@@ -614,9 +574,6 @@ fn run_code() -> String {
 mod close_to_tray_tests {
     use super::run_code;
 
-    /// Window events from the first moments after launch reach the run
-    /// callback but not `on_window_event`; a close handled only there lets an
-    /// early close destroy the window and end the app.
     #[test]
     fn close_is_kept_in_the_run_callback() {
         let run = run_code();
@@ -629,7 +586,6 @@ mod close_to_tray_tests {
         assert!(!run.contains(".on_window_event("));
     }
 
-    /// Comment text does not count as code.
     #[test]
     fn run_code_drops_comments() {
         let run = run_code();
@@ -642,8 +598,6 @@ mod close_to_tray_tests {
 mod single_instance_tests {
     use super::run_code;
 
-    /// The plugin must come before any other plugin or setup, or a second
-    /// copy starts its network before it learns it is the second.
     #[test]
     fn single_instance_is_the_first_plugin() {
         let run = run_code();
@@ -672,9 +626,6 @@ mod installer_tests {
 
     type Rule = std::collections::HashMap<String, String>;
 
-    /// The `key=value` arguments of one `netsh ... add rule` line, quotes
-    /// removed, so values compare exactly (`profile=private,public` is not
-    /// `private`).
     fn parse_rule(line: &str) -> Rule {
         let args = line.split("add rule ").nth(1).unwrap();
         let args = args.trim_end().trim_end_matches('\'');
@@ -693,7 +644,6 @@ mod installer_tests {
             .collect()
     }
 
-    /// Add rules in the post-install macro, comment lines skipped.
     fn add_rules() -> Vec<Rule> {
         let post = HOOKS.split("NSIS_HOOK_POSTINSTALL").nth(1).unwrap();
         let post = post.split("!macroend").next().unwrap();
@@ -703,7 +653,6 @@ mod installer_tests {
             .collect()
     }
 
-    /// Why a rule is looser than Private-only inbound allow for the app.
     fn loose(r: &Rule) -> Option<String> {
         let want = [
             ("dir", "in"),
@@ -716,7 +665,6 @@ mod installer_tests {
             .map(|(k, v)| format!("{k} must be {v}: {r:?}"))
     }
 
-    /// The installer opens exactly the ports the app listens on, one each.
     #[test]
     fn hook_rules_match_app_ports() {
         let mut got: Vec<_> = add_rules()
@@ -730,7 +678,6 @@ mod installer_tests {
         assert_eq!(got, want);
     }
 
-    /// No rule may reach Public networks or another program.
     #[test]
     fn every_rule_is_private_and_bound_to_the_app() {
         let rules = add_rules();
@@ -740,7 +687,6 @@ mod installer_tests {
         }
     }
 
-    /// The checks above catch a widened profile or port list.
     #[test]
     fn loose_rules_are_rejected() {
         let ok = r#"x 'netsh advfirewall firewall add rule name="P" dir=in action=allow program="$INSTDIR\${MAINBINARYNAME}.exe" protocol=TCP localport=47321 profile=private'"#;
@@ -751,7 +697,6 @@ mod installer_tests {
         assert_ne!(ports["localport"], DEFAULT_PORT.to_string());
     }
 
-    /// A failed `netsh add rule` warns the user instead of passing silently.
     #[test]
     fn every_add_rule_checks_its_exit_code() {
         let post = HOOKS.split("NSIS_HOOK_POSTINSTALL").nth(1).unwrap();
@@ -787,8 +732,6 @@ mod installer_tests {
         }
     }
 
-    /// `nsExec` pushes its exit code; every call pops it at once, so no
-    /// stale value is left on the stack for a later `Pop` or check to read.
     #[test]
     fn every_exec_pops_its_result() {
         let lines: Vec<&str> = HOOKS
@@ -809,7 +752,6 @@ mod installer_tests {
         }
     }
 
-    /// Uninstall removes every rule the install added.
     #[test]
     fn uninstall_deletes_every_rule() {
         let uninstall = HOOKS.split("NSIS_HOOK_PREUNINSTALL").nth(1).unwrap();
@@ -827,7 +769,6 @@ mod installer_tests {
         assert_eq!(b["windows"]["nsis"]["installerHooks"], "windows/hooks.nsh");
     }
 
-    /// The webview loads only the app's own code (no CDN, no eval).
     #[test]
     fn csp_is_set_and_strict() {
         let csp = conf()["app"]["security"]["csp"]
@@ -854,8 +795,6 @@ mod no_print_tests {
         }
     }
 
-    /// Product code must not print: a print can carry clipboard text into a
-    /// console or log (NFR-01).
     #[test]
     fn product_code_has_no_print_macros() {
         let mut files = Vec::new();
@@ -868,9 +807,6 @@ mod no_print_tests {
             .iter()
             .filter(|path| {
                 let text = std::fs::read_to_string(path).unwrap();
-                // Cut at the first test module, not the first #[cfg(test)]: test-only
-                // items inside product code must not hide the code after them.
-                // shortcut: product code after a test module is not scanned, upgrade to a syn parse if one appears.
                 let mut parts = text.split("#[cfg(test)]");
                 let mut product = parts.next().unwrap_or_default().to_owned();
                 for part in parts {

@@ -1,5 +1,4 @@
 #!/bin/sh
-# Runs the same checks as AGENTS.md before every commit. Skip once with: git commit --no-verify
 set -e
 pnpm lint
 pnpm exec tsc
@@ -7,4 +6,4 @@ pnpm test
 cd src-core
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo cov  # runs the tests under coverage, fails below 95% lines
+cargo cov

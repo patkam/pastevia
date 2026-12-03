@@ -1,23 +1,16 @@
-//! The tray status line (PV-13, FR-07): connection, pause and errors.
-
-/// Windows tray tooltips hold 127 UTF-16 units plus the closing null.
 pub const TOOLTIP_MAX: usize = 127;
 
 pub struct StatusInput {
     pub receiver_ok: bool,
     pub auto_on: bool,
     pub start_failed: bool,
-    /// The last settings save failed.
     pub save_failed: bool,
-    /// Paired devices that mDNS lists now.
     pub online: usize,
     pub paired: usize,
     pub paused: usize,
-    /// Paired names of devices whose last auto-sync send failed.
     pub failed_names: Vec<String>,
 }
 
-/// The normal parts first, then any errors, cut to `TOOLTIP_MAX`.
 pub fn status_text(s: &StatusInput) -> String {
     let mut parts = vec![
         if s.auto_on {

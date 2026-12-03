@@ -1,6 +1,3 @@
-//! Paired devices. Verifiers and open links read this list at use time, so
-//! adding or revoking a device takes effect without new listeners.
-
 use std::fmt;
 use std::io::ErrorKind;
 use std::path::PathBuf;
@@ -10,14 +7,12 @@ use serde::{Deserialize, Serialize};
 
 use super::Fingerprint;
 
-/// Longest display name we keep, in characters.
 const MAX_NAME_CHARS: usize = 64;
 
 pub(crate) fn valid_name(name: &str) -> bool {
     (1..=MAX_NAME_CHARS).contains(&name.chars().count())
 }
 
-/// A paired device. Its `originDeviceId` is `fingerprint.device_id()`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Peer {
@@ -42,7 +37,6 @@ impl fmt::Display for PeersError {
 
 impl std::error::Error for PeersError {}
 
-/// The shared list, saved as JSON at `path` after every change.
 #[derive(Clone, Debug)]
 pub struct Peers {
     list: Arc<RwLock<Vec<Peer>>>,
@@ -50,8 +44,6 @@ pub struct Peers {
 }
 
 impl Peers {
-    /// A missing file is an empty list; a file that does not parse, or holds
-    /// an invalid entry, is an error rather than a silently empty list.
     pub fn load(path: PathBuf) -> Result<Self, PeersError> {
         let list = match std::fs::read(&path) {
             Ok(bytes) => {
@@ -71,7 +63,6 @@ impl Peers {
         })
     }
 
-    /// Adds the peer, or renames it when its fingerprint is already paired.
     pub fn add(&self, peer: Peer) -> Result<(), PeersError> {
         if !valid_name(&peer.name) {
             return Err(PeersError::Invalid);
@@ -82,7 +73,6 @@ impl Peers {
         })
     }
 
-    /// Removes the peer; `false` when it was not paired.
     pub fn revoke(&self, fp: &Fingerprint) -> Result<bool, PeersError> {
         self.change(|list| {
             let before = list.len();
@@ -103,8 +93,6 @@ impl Peers {
         self.list.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Applies `f` to a copy, writes the copy to disk, and only then makes it
-    /// the live list, so a failed write changes nothing.
     fn change<R>(&self, f: impl FnOnce(&mut Vec<Peer>) -> R) -> Result<R, PeersError> {
         let mut live = self.list.write().unwrap_or_else(PoisonError::into_inner);
         let mut next = live.clone();
@@ -121,7 +109,6 @@ impl Peers {
     }
 }
 
-/// An unsaved list holding `fps`, for tests.
 #[cfg(test)]
 pub(crate) fn pins(fps: &[Fingerprint]) -> Peers {
     let list = fps

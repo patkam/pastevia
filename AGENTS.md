@@ -5,6 +5,7 @@
 - ใช้ pnpm, Biome, React/TS, Rust แยก API เนทีฟด้วย trait
 - ไม่ออกแบบการเข้ารหัสที่ไม่ปลอดภัย ไม่บันทึกเนื้อหาคลิปบอร์ด เปิดซิงก์อัตโนมัติด้วยความสมัครใจ
 - จำกัดรายการอนุญาต Tauri IPC และตรวจข้อมูลภายนอกทั้งหมด
+- ห้ามเขียน comment ในโค้ดและไฟล์ตั้งค่า (รวม doc comment `///` `//!` `/** */` และ `// SAFETY:`) ให้ชื่อและการทดสอบอธิบายเจตนาแทน ยกเว้น directive ที่เครื่องมือต้องใช้ เช่น shebang `#!`, `/// <reference ...>`, `biome-ignore`
 - เพิ่มการทดสอบหน่วยและการถดถอย ใช้ mock สำหรับระบบและเครือข่าย
 - รัน pnpm lint, pnpm test, cargo fmt --check, cargo clippy, cargo test, cargo cov เมื่อกำหนดไว้ และบันทึกผลจริง
 - coverage ต้องไม่ต่ำกว่า 95% ทั้ง src-app (pnpm test) และ src-core (cargo cov)

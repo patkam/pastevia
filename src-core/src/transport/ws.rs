@@ -1,7 +1,3 @@
-//! WebSocket adapter over `tokio-tungstenite`, always inside mutually
-//! authenticated TLS 1.3 (`tls.rs`). There is no plaintext path: a link
-//! exists only once the peer's certificate is trusted and proven.
-
 use std::io::{self, ErrorKind};
 use std::net::SocketAddr;
 
@@ -27,8 +23,6 @@ fn ws_config() -> WebSocketConfig {
         .max_frame_size(Some(MAX_FRAME))
 }
 
-/// True when TLS failed because a certificate was refused, by us or (through
-/// an alert) by the peer.
 fn untrusted(io: &io::Error) -> bool {
     matches!(
         io.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()),
@@ -44,7 +38,6 @@ fn untrusted(io: &io::Error) -> bool {
     )
 }
 
-/// Maps I/O and TLS errors to fixed labels; their text is dropped.
 fn io_err(io: io::Error) -> TransportError {
     if untrusted(&io) {
         TransportError::Untrusted
@@ -53,7 +46,6 @@ fn io_err(io: io::Error) -> TransportError {
     }
 }
 
-/// Maps tungstenite errors to fixed labels; their text is dropped.
 fn map_err(e: WsError) -> TransportError {
     match e {
         WsError::ConnectionClosed
@@ -98,12 +90,10 @@ impl WsLink {
         })
     }
 
-    /// The fingerprint of the certificate the peer proved it holds.
     pub fn peer_fingerprint(&self) -> Fingerprint {
         self.peer
     }
 
-    /// Closes the link once the peer has been revoked.
     async fn still_trusted(&mut self) -> Result<(), TransportError> {
         if self.peers.contains(&self.peer) {
             return Ok(());
@@ -113,7 +103,6 @@ impl WsLink {
     }
 }
 
-/// TCP and the TLS client handshake; shared with pairing links.
 pub(crate) async fn tls_connect(
     addr: SocketAddr,
     tls: &Tls,
@@ -147,13 +136,8 @@ pub async fn dial(
         .map_err(|_| TransportError::Timeout)?
 }
 
-/// Exporter label for the pairing channel binding; both sides use the same.
 const PAIR_LABEL: &[u8] = b"EXPORTER-pastevia-pair-v1";
 
-/// A TLS link opened in pairing mode: any certificate, so no `Link` impl and
-/// no envelopes. It exposes the channel binding PV-09 must feed into a
-/// commit-then-reveal comparison code (ADR 0001); the binding alone must not
-/// be shown to users as a short code, since a man in the middle can grind it.
 pub struct PairingLink {
     pub(crate) stream: TlsStream<TcpStream>,
     binding: [u8; 32],
@@ -191,8 +175,6 @@ impl PairingLink {
         })
     }
 
-    /// 32 bytes of the TLS exporter: equal on both ends only when no one
-    /// sits in the middle.
     pub fn channel_binding(&self) -> [u8; 32] {
         self.binding
     }
@@ -214,7 +196,6 @@ pub async fn dial_pairing(
     PairingLink::new(TlsStream::Client(stream))
 }
 
-/// Accepts pairing links only; it has no way to produce a `WsLink`.
 pub struct PairingListener(pub(crate) Listener);
 
 impl PairingListener {
@@ -233,8 +214,6 @@ impl PairingListener {
     }
 }
 
-/// TLS handshakes a listener runs at once; a silent peer holds one slot for
-/// at most `connect_timeout`, not the whole listener.
 const MAX_HANDSHAKES: usize = 16;
 
 type Handshake = Result<tokio_rustls::server::TlsStream<TcpStream>, TransportError>;
@@ -248,7 +227,6 @@ pub struct Listener {
 }
 
 impl Listener {
-    /// Any address: the link is authenticated TLS or nothing.
     pub async fn bind(addr: SocketAddr, tls: &Tls) -> Result<Self, TransportError> {
         let tcp = TcpListener::bind(addr)
             .await
@@ -267,9 +245,6 @@ impl Listener {
         self.addr
     }
 
-    /// The next finished TLS server handshake, ok or not; shared with
-    /// pairing links. Handshakes run side by side, each under
-    /// `connect_timeout`, so one slow peer cannot stall the others.
     pub(crate) async fn tls_accept(&self, cfg: &Config) -> Handshake {
         let mut pending = self.pending.lock().await;
         loop {
@@ -291,7 +266,6 @@ impl Listener {
         }
     }
 
-    /// Waits for a client, then runs TLS and WebSocket under `connect_timeout`.
     pub async fn accept(&self, own_id: &str, cfg: &Config) -> Result<WsLink, TransportError> {
         let stream = TlsStream::Server(self.tls_accept(cfg).await?);
         let ws = timeout(
@@ -312,8 +286,6 @@ impl Link for WsLink {
         self.ws.send(Message::text(json)).await.map_err(map_err)
     }
 
-    /// The next envelope. A bad frame is answered with a `reject` here and
-    /// surfaced as `Rejected`; WebSocket ping/pong frames are skipped.
     async fn recv(&mut self) -> Result<Envelope, TransportError> {
         loop {
             let msg = match self.ws.next().await {
@@ -367,7 +339,6 @@ mod tests {
         "127.0.0.1:0".parse().unwrap()
     }
 
-    /// Client `a` and server `b`, each pinning the other.
     fn pinned_pair() -> (Identity, Identity, Tls, Tls) {
         let (a, b) = (Identity::generate(), Identity::generate());
         let ta = Tls::pinned(&a, pins(&[b.fingerprint()]));
@@ -391,8 +362,6 @@ mod tests {
             .0
     }
 
-    /// A TLS 1.3 client that trusts any server and uses `resolver` for its
-    /// own certificate.
     fn custom_client(resolver: Arc<dyn ResolvesClientCert>) -> Arc<rustls::ClientConfig> {
         let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),
@@ -405,7 +374,6 @@ mod tests {
         Arc::new(cfg)
     }
 
-    /// Presents one fixed certificate and key, without checking they match.
     #[derive(Debug)]
     struct Fixed(Option<Arc<CertifiedKey>>);
 
@@ -418,8 +386,6 @@ mod tests {
         }
     }
 
-    /// Runs a TLS client handshake and one read, so the server gets to check
-    /// the client certificate. The client's own result does not matter here.
     async fn tls_handshake(addr: SocketAddr, cfg: Arc<rustls::ClientConfig>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let tcp = TcpStream::connect(addr).await.unwrap();
@@ -507,8 +473,6 @@ mod tests {
         }
     }
 
-    /// A connected pinned pair: (client link, server link, client peers,
-    /// server peers, client id, server id).
     async fn open_pair() -> (WsLink, WsLink, Peers, Peers, String, String) {
         let cfg = Config::default();
         let (a, b) = (Identity::generate(), Identity::generate());
@@ -635,7 +599,6 @@ mod tests {
             .key_provider
             .load_private_key(thief.key())
             .unwrap();
-        // a's pinned certificate, signed with the thief's key.
         let stolen = CertifiedKey::new(vec![a.cert.clone()], key);
         let listener = Listener::bind(local(), &tb).await.unwrap();
         let addr = listener.local_addr();
@@ -677,7 +640,6 @@ mod tests {
             ..Config::default()
         };
         let (_, _, ta, _) = pinned_pair();
-        // Bound but never accepted: TCP connects, the handshake never answers.
         let silent = tokio::net::TcpListener::bind(local()).await.unwrap();
         let addr = silent.local_addr().unwrap();
         assert!(matches!(
@@ -772,7 +734,6 @@ mod tests {
         let lm = PairingListener::bind(local(), &m).await.unwrap();
         let m_addr = lm.local_addr();
         let at_b = tokio::spawn(async move { lb.accept(&cfg).await.unwrap() });
-        // The attacker answers A and dials B with its own identity.
         let mitm = tokio::spawn(async move {
             let to_a = lm.accept(&cfg).await.unwrap();
             let to_b = dial_pairing(b_addr, &m, &cfg).await.unwrap();
@@ -788,7 +749,6 @@ mod tests {
 
     type Log = Arc<std::sync::Mutex<Vec<u8>>>;
 
-    /// Copies `from` to `to`, recording every byte into `log`.
     async fn copy_recording(
         mut from: impl tokio::io::AsyncRead + Unpin,
         mut to: impl tokio::io::AsyncWrite + Unpin,
@@ -804,8 +764,6 @@ mod tests {
         }
     }
 
-    /// Forwards one TCP connection to `to` and records the bytes each side
-    /// sent: (proxy address, client to server, server to client).
     async fn recording_proxy(to: SocketAddr) -> (SocketAddr, Log, Log) {
         let front = tokio::net::TcpListener::bind(local()).await.unwrap();
         let addr = front.local_addr().unwrap();
@@ -853,7 +811,6 @@ mod tests {
         }
         let recorded = log.lock().unwrap().clone();
         assert!(!recorded.is_empty());
-        // Replay the whole recorded client side on a fresh connection.
         let second = tokio::spawn(async move {
             match listener.accept(&idb2, &cfg).await {
                 Ok(link) => run_receiver(link, &idb2, &cfg, tx).await,
@@ -863,8 +820,6 @@ mod tests {
         let mut replay = TcpStream::connect(target).await.unwrap();
         let _ = replay.write_all(&recorded).await;
         let ended = tokio::time::timeout(Duration::from_secs(2), second).await;
-        // The listener refuses the replay at once; a working replay would
-        // run the receiver past this timeout.
         assert!(ended.expect("replay was not refused").is_ok());
         assert!(rx.try_recv().is_err(), "replay delivered a message");
     }
@@ -873,8 +828,6 @@ mod tests {
         haystack.windows(needle.len()).any(|w| w == needle)
     }
 
-    /// True when `bytes` is a run of TLS records (content type, legacy
-    /// version 3.x, length). The last record may be cut short by the capture.
     fn only_tls_records(bytes: &[u8]) -> bool {
         let mut rest = bytes;
         while !rest.is_empty() {
@@ -893,7 +846,6 @@ mod tests {
 
     #[test]
     fn tls_record_check_refuses_plaintext() {
-        // Handshake record, then application data, then a cut-off record.
         let tls = [
             0x16, 0x03, 0x01, 0x00, 0x02, 0xaa, 0xbb, 0x17, 0x03, 0x03, 0x00, 0x01, 0xcc, 0x17,
             0x03, 0x03, 0x00, 0x09, 0xdd,
@@ -901,11 +853,9 @@ mod tests {
         assert!(only_tls_records(&tls));
         assert!(!only_tls_records(b""));
         assert!(!only_tls_records(br#"{"type":"clipboard.sync"}"#));
-        // An unmasked WebSocket text frame from a server.
         assert!(!only_tls_records(&[
             0x81, 0x05, b'h', b'e', b'l', b'l', b'o'
         ]));
-        // A valid record followed by plaintext.
         assert!(!only_tls_records(&[
             0x17, 0x03, 0x03, 0x00, 0x01, 0x00, b'G', b'E', b'T', b' ', b'/'
         ]));
@@ -943,9 +893,6 @@ mod tests {
             .await
             .expect("sync did not finish");
         let needles = [MARKER, "clipboard.sync", ida.as_str(), idb.as_str()];
-        // The JSON holds each needle. Client frames are masked (RFC 6455), so
-        // the needle search alone proves little for that side; the TLS record
-        // check below is what shows both sides are encrypted.
         let plain = crate::protocol::encode(&crate::protocol::Envelope {
             message_id: uuid::Uuid::new_v4(),
             origin_device_id: ida.clone(),
@@ -977,7 +924,6 @@ mod tests {
         let listener = Listener::bind(local(), &tb).await.unwrap();
         let addr = listener.local_addr();
         let server = tokio::spawn(async move { listener.accept(PEER, &cfg).await });
-        // Connects and never speaks: must not hold the listener for 5 s.
         let _silent = TcpStream::connect(addr).await.unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
         let client = tokio::time::timeout(Duration::from_secs(1), dial(addr, ID, &ta, &cfg)).await;

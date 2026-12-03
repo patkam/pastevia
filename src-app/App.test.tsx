@@ -16,7 +16,6 @@ const invokeMock = vi.mocked(invoke);
 type Handler = (args?: Record<string, unknown>) => unknown;
 let handlers: Record<string, Handler>;
 
-// Each command answers from `handlers`; a thrown string becomes a rejection.
 beforeEach(() => {
   handlers = {
     list_devices: () => [],
@@ -229,7 +228,6 @@ it("works from the keyboard", async () => {
   expect(screen.getByRole("button", { name: "คัดลอก" })).toHaveFocus();
 });
 
-// Pairing: the UI polls `pairing_status` every 300 ms while a pairing runs.
 describe("pairing", () => {
   type Status = Record<string, unknown>;
   let status: Status;
@@ -254,7 +252,6 @@ describe("pairing", () => {
     vi.useRealTimers();
   });
 
-  // userEvent waits on timers that fake timers never run; fireEvent does not.
   const click = (el: HTMLElement) =>
     act(async () => {
       fireEvent.click(el);

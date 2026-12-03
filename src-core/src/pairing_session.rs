@@ -1,9 +1,3 @@
-//! One pairing at a time for the app, with its state readable by the UI.
-//! The UI polls `status()`; the user's answer to the code reaches the core
-//! through `answer()`. Cancelling never aborts a pairing that may already
-//! have saved a pin: with a code on screen it answers "no", and once the
-//! user has answered it is refused (the core's 60 s limit ends it).
-
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -14,7 +8,6 @@ use tokio::task::JoinHandle;
 use crate::transport::pairing::{self, Code, Confirm, PairError};
 use crate::transport::{Config, Identity, PairingListener, Peer, Peers};
 
-/// The port a waiting device listens on for pairing.
 pub const PAIR_PORT: u16 = 47322;
 
 const ALREADY_RUNNING: &str = "pairing already running";
@@ -46,9 +39,6 @@ struct Inner {
     status: Status,
     answer: Option<oneshot::Sender<bool>>,
     task: Option<JoinHandle<()>>,
-    /// Bumped by every start and every abort. A task writes the status only
-    /// while its generation is current, so a cancelled task that is still
-    /// running can never overwrite a newer pairing.
     generation: u64,
 }
 
@@ -70,8 +60,6 @@ impl PairingSession {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Moves to `next` unless a pairing is already running; returns the new
-    /// generation.
     fn begin(&self, next: Status) -> Result<u64, String> {
         let mut inner = self.lock();
         match inner.status {
@@ -85,7 +73,6 @@ impl PairingSession {
         }
     }
 
-    /// Records how a pairing ended, if it is still the current one.
     fn finish(&self, generation: u64, result: Result<Peer, PairError>) {
         let mut inner = self.lock();
         if inner.generation != generation {
@@ -100,8 +87,6 @@ impl PairingSession {
         inner.answer = None;
     }
 
-    /// Puts the code on screen for the current pairing; `None` for a stale
-    /// one, which then answers "no".
     fn show_code(
         &self,
         generation: u64,
@@ -118,7 +103,6 @@ impl PairingSession {
         Some(rx)
     }
 
-    /// Arms this device: binds the pairing port and waits for one device.
     pub async fn start_wait(
         &self,
         identity: Arc<Identity>,
@@ -126,7 +110,6 @@ impl PairingSession {
         name: String,
     ) -> Result<(), String> {
         let generation = self.begin(Status::Waiting)?;
-        // A cancelled pairing may still hold the port until its task ends.
         let old = self.lock().task.take();
         if let Some(task) = old {
             task.abort();
@@ -152,7 +135,6 @@ impl PairingSession {
         Ok(())
     }
 
-    /// Connects once to a device that is waiting at `ip`.
     pub fn start_connect(
         &self,
         ip: Ipv4Addr,
@@ -173,7 +155,6 @@ impl PairingSession {
         Ok(())
     }
 
-    /// Stores the task, or aborts it if the user cancelled while it started.
     fn keep(&self, generation: u64, task: JoinHandle<()>) {
         let mut inner = self.lock();
         if inner.generation != generation {
@@ -186,7 +167,6 @@ impl PairingSession {
         self.lock().status.clone()
     }
 
-    /// The local user's decision on the code on screen.
     pub fn answer(&self, accept: bool) -> Result<(), String> {
         let mut inner = self.lock();
         if !matches!(inner.status, Status::Code { .. }) {
@@ -201,7 +181,6 @@ impl PairingSession {
     pub fn cancel(&self) -> Result<(), String> {
         let mut inner = self.lock();
         match inner.status {
-            // No pin can exist yet: the core saves one only after a "yes".
             Status::Waiting | Status::Connecting => {
                 if let Some(task) = &inner.task {
                     task.abort();
@@ -221,8 +200,6 @@ impl PairingSession {
     }
 }
 
-/// Puts the code on screen and waits for `answer`; a dropped answer, or a
-/// pairing that is no longer current, is "no".
 struct UiConfirm(PairingSession, u64);
 
 impl Confirm for UiConfirm {
@@ -454,8 +431,6 @@ mod tests {
         assert_eq!(a.session.status(), Status::Waiting);
     }
 
-    /// A task from a cancelled pairing that reaches the code or its end after
-    /// a new pairing began must not overwrite the new one's status.
     #[tokio::test(flavor = "multi_thread")]
     async fn stale_task_cannot_overwrite_a_new_pairing() {
         let s = PairingSession::new(free_port());

@@ -1,8 +1,3 @@
-//! Opt-in auto sync (PV-12): the switch, the paused devices and the last
-//! synced text, which stops a received text from being sent back. The app
-//! restores the switch and paused set from settings (PV-13); `last` and the
-//! send failures stay in memory.
-
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -14,18 +9,14 @@ use crate::commands::mdns_addr;
 use crate::discovery::Device;
 use crate::transport::{Fingerprint, Peers};
 
-/// No `Debug`: `last` is clipboard text.
 pub struct AutoSync(Mutex<State>);
 
 #[derive(Default)]
 struct State {
     on: bool,
-    /// Device ids (`Fingerprint::device_id`).
     paused: BTreeSet<String>,
     last: Option<String>,
-    /// Device ids whose most recent auto-sync send failed.
     failed: BTreeSet<String>,
-    /// The watcher could not start when Auto Sync was switched on.
     start_failed: bool,
 }
 
@@ -44,8 +35,6 @@ impl AutoSync {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Turning off keeps `last`, so a text received just before is still
-    /// not sent back after a quick off/on. It clears the send failures.
     pub fn set_on(&self, on: bool) {
         let mut s = self.state();
         s.on = on;
@@ -54,7 +43,6 @@ impl AutoSync {
         }
     }
 
-    /// The result of one auto-sync send to device `id`.
     pub fn record_send(&self, id: &str, ok: bool) {
         let mut s = self.state();
         if ok {
@@ -64,7 +52,6 @@ impl AutoSync {
         }
     }
 
-    /// Sorted device ids.
     pub fn failed(&self) -> Vec<String> {
         self.state().failed.iter().cloned().collect()
     }
@@ -90,12 +77,10 @@ impl AutoSync {
         }
     }
 
-    /// Sorted device ids.
     pub fn paused(&self) -> Vec<String> {
         self.state().paused.iter().cloned().collect()
     }
 
-    /// A user copy: true when it should be sent. Records it as `last`.
     pub fn outgoing(&self, text: &str) -> bool {
         let mut s = self.state();
         let send = s.on && !text.is_empty() && s.last.as_deref() != Some(text);
@@ -105,9 +90,6 @@ impl AutoSync {
         send
     }
 
-    /// A text received from `from_id`: true when it should be written to the
-    /// clipboard. Records it as `last`, so the watcher's report of that
-    /// write is not sent back.
     pub fn incoming(&self, from_id: &str, text: &str) -> bool {
         let mut s = self.state();
         let write = s.on
@@ -120,7 +102,6 @@ impl AutoSync {
         write
     }
 
-    /// Paired, not paused and listed by mDNS.
     pub fn targets(&self, peers: &Peers, devices: &[Device]) -> Vec<(Fingerprint, SocketAddr)> {
         let paused = self.paused();
         peers
@@ -137,9 +118,6 @@ impl AutoSync {
     }
 }
 
-/// Sends one text at a time, newest first: texts pushed while a send runs
-/// collapse to the last one, so peers never end on an older copy. Returns
-/// when the sender half is dropped.
 pub async fn run_sender<F, Fut>(mut rx: watch::Receiver<Option<String>>, mut send_all: F)
 where
     F: FnMut(String) -> Fut,
@@ -153,8 +131,6 @@ where
     }
 }
 
-/// Sends `text` to every current target at once. Targets and the switch are
-/// read now, so a pause or turning off applies to texts already queued.
 pub async fn send_all<F, Fut>(
     autosync: &AutoSync,
     peers: &Peers,
@@ -340,8 +316,6 @@ mod tests {
         assert!(on().targets(&peers, &devices).is_empty());
     }
 
-    /// A copy on A reaches B's clipboard; B's watcher then reports that
-    /// write, and nothing goes back to A.
     #[test]
     fn two_devices_do_not_loop() {
         let (a, b) = (on(), on());
@@ -368,13 +342,10 @@ mod tests {
 
         type Calls = Arc<Mutex<Vec<String>>>;
 
-        /// Lets the paused clock run every ready task.
         async fn settle() {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
 
-        /// A sender whose every send waits for `gate`; records each text and
-        /// the most sends ever in flight at once.
         struct Gated {
             tx: watch::Sender<Option<String>>,
             task: tokio::task::JoinHandle<()>,
@@ -505,7 +476,6 @@ mod tests {
             let peers = peers_with(&[&b]);
             let devices = [mdns(&b, "10.0.0.2:1")];
             let a = on();
-            // The text was queued before the pause; the send runs after it.
             a.set_paused(&b.device_id(), true);
             assert!(
                 sent_to(&a, &peers, &devices)

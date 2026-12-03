@@ -1,6 +1,3 @@
-//! Plain-text clipboard access behind a trait, so callers and tests do not
-//! depend on a platform API.
-
 use std::fmt;
 
 pub trait Clipboard {
@@ -8,8 +5,6 @@ pub trait Clipboard {
     fn write_text(&mut self, text: &str) -> Result<(), ClipboardError>;
 }
 
-/// Carries only fixed labels so clipboard content can never leak into
-/// messages or logs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClipboardError {
     Empty,
@@ -27,7 +22,6 @@ impl fmt::Display for ClipboardError {
 
 impl std::error::Error for ClipboardError {}
 
-// arboard's `Unknown` description is platform text we do not control, so drop it.
 fn map_error(err: arboard::Error) -> ClipboardError {
     match err {
         arboard::Error::ContentNotAvailable => ClipboardError::Empty,

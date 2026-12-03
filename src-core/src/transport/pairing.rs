@@ -1,14 +1,3 @@
-//! Pairing two devices (ADR 0001, PV-09). One user arms a device to wait,
-//! the other connects to it. After TLS in pairing mode, the initiator
-//! commits to a nonce, the responder sends its nonce, the initiator reveals,
-//! and both show a 6-digit code built from the channel binding and both
-//! nonces. Each side pins the other only if both users accept.
-//!
-//! The exchange is straight-line on purpose: every step reads exactly one
-//! message of one type, so a duplicate or out-of-order message aborts
-//! (review condition C1). A waiting device serves one TLS-completed
-//! connection per arming (C3) and reports expiry as a failure (C2).
-
 use std::fmt;
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -26,13 +15,10 @@ use super::{
     dial_pairing,
 };
 
-/// How long an armed device waits for a connection.
 pub const PAIR_ARM_LIFETIME: Duration = Duration::from_secs(120);
-/// How long the exchange may take after TLS, both users' decisions included.
 pub const PAIR_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_PAIR_FRAME: usize = 1024;
 
-/// The 6-digit comparison code. `Debug` hides it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Code(u32);
 
@@ -48,8 +34,6 @@ impl fmt::Debug for Code {
     }
 }
 
-/// Shows the code and the peer's name to the local user and returns their
-/// decision.
 #[allow(async_fn_in_trait)]
 pub trait Confirm {
     async fn confirm(&mut self, code: Code, peer_name: &str) -> bool;
@@ -136,7 +120,6 @@ async fn write_msg<S: AsyncWrite + Unpin>(s: &mut S, m: &Msg) -> Result<(), Pair
     s.flush().await.map_err(io)
 }
 
-/// One frame: a big-endian `u16` length, at most `MAX_PAIR_FRAME`, then JSON.
 async fn read_msg<S: AsyncRead + Unpin>(s: &mut S) -> Result<Msg, PairError> {
     let mut len = [0; 2];
     s.read_exact(&mut len).await.map_err(io)?;
@@ -157,7 +140,6 @@ fn checked(name: String) -> Result<String, PairError> {
     }
 }
 
-/// Waits on an armed listener for one pairing (the responder side).
 pub async fn wait(
     listener: PairingListener,
     name: &str,
@@ -177,7 +159,6 @@ pub async fn wait(
     .await
 }
 
-/// Connects once to a waiting device (the initiator side). No retry.
 pub async fn connect(
     addr: SocketAddr,
     identity: &Identity,
@@ -209,9 +190,6 @@ pub(crate) async fn wait_within(
     guarded(fp, peers, limit, exchange).await
 }
 
-/// The first connection whose TLS handshake succeeds. Failed handshakes do
-/// not use up the arming. Dropping the listener here aborts every other
-/// handshake, so no second session can start.
 async fn accept_one(
     listener: PairingListener,
     cfg: &Config,
@@ -230,9 +208,6 @@ async fn accept_one(
         .map_err(PairError::Transport)
 }
 
-/// Runs one side of the exchange under `limit`, and removes a pin it added
-/// if the pairing does not end with both users accepting (a timeout drops
-/// the exchange mid-way, so the undo cannot live inside it).
 async fn guarded(
     fp: Fingerprint,
     peers: &Peers,
@@ -243,7 +218,6 @@ async fn guarded(
     let r = timeout(limit, exchange)
         .await
         .unwrap_or(Err(PairError::Timeout));
-    // A failed undo leaves the device paired: say so, not "rejected".
     if r.is_err() && !was_paired && peers.revoke(&fp).is_err() {
         return Err(PairError::Store);
     }
@@ -305,8 +279,6 @@ async fn respond(
     finish(link, code(&binding, &ni, &nr), peer, confirm, peers).await
 }
 
-/// Asks the local user, saves the pin before saying yes (so a failed save
-/// is a "no" the peer hears), then exchanges decisions.
 async fn finish(
     link: &mut PairingLink,
     code: Code,
@@ -321,8 +293,6 @@ async fn finish(
     let accepted = confirm.confirm(code, &peer.name).await;
     if accepted && peers.add(peer.clone()).is_err() {
         let no = Msg::Confirm { accepted: false };
-        // Wait for the peer's decision too, so it hears our "no" rather
-        // than a dropped connection.
         if write_msg(&mut link.stream, &no).await.is_ok() {
             let _ = read_msg(&mut link.stream).await;
         }
@@ -390,7 +360,6 @@ mod tests {
         (id, l, addr)
     }
 
-    /// A raw initiator over a real pairing link, for scripted messages.
     async fn raw_client(addr: SocketAddr) -> PairingLink {
         dial_pairing(addr, &Identity::generate(), &Config::default())
             .await

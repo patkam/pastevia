@@ -1,7 +1,3 @@
-//! Transport: carries protocol v1 envelopes between two devices.
-//! The lifecycle here is portable and tested with a mock link; the
-//! WebSocket adapter lives in `ws.rs`.
-
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::fmt;
@@ -56,7 +52,6 @@ pub struct Backoff {
 }
 
 impl Backoff {
-    /// The wait after `failures` (≥ 1) failures in a row, or `None` to give up.
     pub fn delay(&self, failures: u32) -> Option<Duration> {
         if failures >= self.max_attempts {
             return None;
@@ -68,7 +63,6 @@ impl Backoff {
     }
 }
 
-/// Fixed labels only, so no address or clipboard text reaches a message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransportError {
     Untrusted,
@@ -96,8 +90,6 @@ impl fmt::Display for TransportError {
 
 impl std::error::Error for TransportError {}
 
-/// Clipboard texts waiting for an ACK. The id is fixed at push, so a resend
-/// carries the same messageId. The lock is never held across an await.
 pub struct Outbox {
     cap: usize,
     queue: Mutex<VecDeque<(Uuid, String)>>,
@@ -113,9 +105,6 @@ impl Outbox {
         }
     }
 
-    /// Queues `text`; `Ok(true)` when the oldest entry was dropped to fit.
-    /// Text over the protocol limit is refused here: the peer would cut the
-    /// link without a reject, and the entry would block the queue for good.
     pub fn push(&self, text: String) -> Result<bool, TransportError> {
         if text.len() > MAX_TEXT_BYTES {
             return Err(TransportError::Rejected(Reason::TooLarge));
@@ -161,14 +150,12 @@ impl Outbox {
     }
 }
 
-/// One connection carrying envelopes, real or mock.
 #[allow(async_fn_in_trait)]
 pub trait Link {
     async fn send(&mut self, e: &Envelope) -> Result<(), TransportError>;
     async fn recv(&mut self) -> Result<Envelope, TransportError>;
 }
 
-/// Builds our next envelope on a link and advances its sequence.
 fn next(own_id: &str, seq: &mut u64, message_id: Uuid, body: Body) -> Envelope {
     let e = Envelope {
         message_id,
@@ -186,8 +173,6 @@ async fn recv_within<L: Link>(link: &mut L, t: Duration) -> Result<Envelope, Tra
         .map_err(|_| TransportError::Timeout)?
 }
 
-/// Both sides send `hello` and expect one back. A `hello` with our own id
-/// means we dialed ourselves.
 pub async fn greet<L: Link>(
     link: &mut L,
     own_id: &str,
@@ -203,10 +188,6 @@ pub async fn greet<L: Link>(
     Ok(())
 }
 
-/// Client lifecycle: dial, greet, send the outbox one entry at a time, ping
-/// when idle, and reconnect with backoff. Returns `Untrusted` at once when
-/// the peer is not trusted (fail closed), otherwise only `GaveUp`; stop it
-/// early by dropping the future.
 pub async fn run_sender<L, D, F>(
     mut dial: D,
     outbox: &Outbox,
@@ -276,9 +257,6 @@ async fn session<L: Link>(
     }
 }
 
-/// Server side after accept: answers `ping`, delivers `clipboard.sync` text
-/// to `delivered` and ACKs only once it is handed over. Returns the first
-/// error, including a silent peer (no frame for heartbeat + reply timeout).
 pub async fn run_receiver<L: Link>(
     mut link: L,
     own_id: &str,
@@ -337,8 +315,8 @@ pub(crate) mod tests {
         assert!(!o.push("a".into()).unwrap());
         let (a, _) = o.front().unwrap();
         assert!(!o.push("b".into()).unwrap());
-        assert!(o.push("c".into()).unwrap()); // "a" dropped
-        assert!(!o.remove(a)); // a late id removes nothing
+        assert!(o.push("c".into()).unwrap());
+        assert!(!o.remove(a));
         assert_eq!(o.front().unwrap().1, "b");
         let (b, _) = o.front().unwrap();
         assert!(o.remove(b));
@@ -367,7 +345,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// The far end of a mock link, driven by the test.
     pub(crate) struct Peer {
         pub(crate) to_link: Inbound,
         pub(crate) from_link: mpsc::UnboundedReceiver<Envelope>,
@@ -404,7 +381,6 @@ pub(crate) mod tests {
         (MockLink { rx, tx }, Peer { to_link, from_link })
     }
 
-    /// A link whose inbound side is fixed in advance and then closes.
     fn scripted(inbound: Vec<Envelope>) -> MockLink {
         let (link, peer) = pair();
         for e in inbound {
@@ -413,7 +389,6 @@ pub(crate) mod tests {
         link
     }
 
-    /// Hands out the given links in order (`None` = dial fails), then fails.
     struct Dialer {
         links: Mutex<VecDeque<Option<MockLink>>>,
         calls: Mutex<Vec<Instant>>,
@@ -440,7 +415,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Runs the sender beside `body`; the sender must outlive it.
     async fn with_sender(dialer: &Dialer, outbox: &Outbox, body: impl Future<Output = ()>) {
         let cfg = Config::default();
         tokio::select! {
@@ -477,7 +451,7 @@ pub(crate) mod tests {
         o.push("x".into()).unwrap();
         with_sender(&dialer, &o, async {
             p1.greet().await;
-            let first = p1.next().await; // never answered
+            let first = p1.next().await;
             p2.greet().await;
             let second = p2.next().await;
             assert_eq!(first.message_id, second.message_id);
@@ -549,7 +523,6 @@ pub(crate) mod tests {
         let dialer = Dialer::new(vec![None, None, None, Some(good)]);
         let e = run_sender(|| dialer.dial(), &o, ID, &Config::default()).await;
         assert_eq!(e, TransportError::GaveUp);
-        // After the ACK: 15 s idle, ping, closed, then the first delay again.
         assert_eq!(dialer.gaps_ms()[..4], [500, 1000, 2000, 15500]);
     }
 
@@ -572,7 +545,6 @@ pub(crate) mod tests {
     async fn untrusted_mid_session_stops_at_once() {
         let (link, peer) = pair();
         peer.reply(Body::Hello);
-        // A revoke while the sync waits for its ACK.
         peer.to_link.send(Err(TransportError::Untrusted)).unwrap();
         let dialer = Dialer::new(vec![Some(link)]);
         let o = Outbox::new(4);
@@ -601,7 +573,7 @@ pub(crate) mod tests {
             peer.greet().await;
             assert_eq!(peer.next().await.body, Body::Ping);
             assert_eq!(start.elapsed().as_millis(), 15000);
-            sleep(Duration::from_secs(6)).await; // no pong
+            sleep(Duration::from_secs(6)).await;
         })
         .await;
         assert_eq!(dialer.gaps_ms()[0], 20500);
@@ -633,7 +605,7 @@ pub(crate) mod tests {
         with_sender(&dialer, &o, async {
             peer.greet().await;
             let a = peer.next().await;
-            assert!(o.push("b".into()).unwrap()); // drops "a" while it is in flight
+            assert!(o.push("b".into()).unwrap());
             peer.reply(Body::Ack {
                 message_id: a.message_id,
             });
@@ -664,7 +636,6 @@ pub(crate) mod tests {
             peer.greet().await;
             let sync = from(PEER, Body::ClipboardSync { text: "x".into() });
             let id = sync.message_id;
-            // The same envelope twice: the transport delivers both; `serve` dedupes.
             for _ in 0..2 {
                 peer.send(sync.clone());
                 assert_eq!(rx.recv().await.unwrap(), (id, "x".to_owned()));
@@ -715,7 +686,7 @@ pub(crate) mod tests {
             peer.greet().await;
             peer.reply(Body::ClipboardSync { text: "new".into() });
             sleep(Duration::from_secs(1)).await;
-            assert!(peer.from_link.try_recv().is_err()); // no ACK yet
+            assert!(peer.from_link.try_recv().is_err());
             assert_eq!(rx.recv().await.unwrap().1, "old");
             assert!(matches!(peer.next().await.body, Body::Ack { .. }));
         })
@@ -756,7 +727,6 @@ pub(crate) mod tests {
             p2.greet().await;
         })
         .await;
-        // Dropped at once and redialed after the first backoff, not resent.
         assert_eq!(dialer.gaps_ms(), [500]);
     }
 

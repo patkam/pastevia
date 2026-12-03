@@ -2,7 +2,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 
-// Mirrors `pairing_session::Status` in the Rust core.
 export type PairingStatus =
   | { state: "idle" | "waiting" | "connecting" | "confirming" }
   | { state: "code"; code: string; peer: string }
@@ -16,7 +15,6 @@ const POLL_MS = 300;
 const INTERRUPTED = "การจับคู่ถูกขัดจังหวะ อาจมีการรบกวนในเครือข่าย";
 const NOT_SAVED = "บันทึกอุปกรณ์ที่จับคู่ไม่ได้";
 
-// Fixed English labels from Rust, shown in Thai.
 const FAILURE_TEXT: Record<string, string> = {
   "pairing wait expired": "หมดเวลารออุปกรณ์ จับคู่ไม่สำเร็จ",
   "pairing protocol error": INTERRUPTED,
@@ -29,7 +27,6 @@ const FAILURE_TEXT: Record<string, string> = {
   "paired-device list is invalid": NOT_SAVED,
 };
 
-// Errors from the commands themselves, before or outside a pairing.
 const COMMAND_TEXT: Record<string, string> = {
   "key store unavailable": "ใช้การจับคู่ไม่ได้: เข้าถึงที่เก็บกุญแจไม่ได้",
   "stored identity is corrupt": "ใช้การจับคู่ไม่ได้: กุญแจของเครื่องเสียหาย",
@@ -43,13 +40,11 @@ const COMMAND_TEXT: Record<string, string> = {
 
 const RUNNING = new Set(["waiting", "connecting", "code", "confirming"]);
 
-/** Pairing state for the app; polls the core only while a pairing runs. */
 export function usePairing() {
   const [status, setStatus] = useState<PairingStatus>({ state: "idle" });
   const [polling, setPolling] = useState(false);
   const [error, setError] = useState("");
   const [paired, setPaired] = useState<PairedDevice[]>([]);
-  // Set when the identity or the paired list could not be loaded.
   const [unavailable, setUnavailable] = useState("");
 
   const refreshPaired = useCallback(
@@ -65,7 +60,6 @@ export function usePairing() {
 
   useEffect(() => {
     if (!polling) return;
-    // A failed poll keeps the last state; the next tick tries again.
     const timer = setInterval(() => {
       invoke<PairingStatus>("pairing_status").then(
         (s) => {
@@ -102,7 +96,6 @@ export function usePairing() {
   return {
     status,
     running: RUNNING.has(status.state),
-    // Starting a pairing is off while one runs or when it cannot work.
     blocked: RUNNING.has(status.state) || unavailable !== "",
     unavailable,
     error,
@@ -121,7 +114,6 @@ export function usePairing() {
 
 export type Pairing = ReturnType<typeof usePairing>;
 
-/** Only IPv4 devices can be paired; IPv6 rows get no button. */
 export function canPair(addr: string) {
   return !addr.startsWith("[");
 }
@@ -201,11 +193,9 @@ export function PairedList({
   onPause,
 }: {
   pairing: Pairing;
-  /** Ids of devices found by mDNS; only those can be sent to. */
   online: Set<string>;
   canSend: boolean;
   onSend: (id: string) => void;
-  /** Ids of devices auto sync skips in both directions. */
   paused: Set<string>;
   onPause: (id: string, paused: boolean) => void;
 }) {

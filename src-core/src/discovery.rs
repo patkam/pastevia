@@ -1,6 +1,3 @@
-//! LAN device discovery. The device list, input parsing and device id are
-//! portable and unit-tested; the mDNS adapter lives in `mdns.rs`.
-
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
@@ -11,15 +8,10 @@ mod mdns;
 pub use mdns::{Discovery, MdnsDiscovery};
 
 pub const SERVICE_TYPE: &str = "_pastevia._tcp.local.";
-/// Reserved for the PV-06 transport; nothing listens on it yet.
 pub const DEFAULT_PORT: u16 = 47321;
-/// Bounds the list so a noisy LAN cannot grow it without limit.
 pub const MAX_DEVICES: usize = 64;
-/// Manual entries get their own budget so a flooded LAN cannot block them.
 pub const MAX_MANUAL: usize = 16;
 
-/// Carries only fixed labels so addresses and network text never leak into
-/// messages or logs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiscoveryError {
     InvalidAddress,
@@ -39,15 +31,12 @@ impl fmt::Display for DiscoveryError {
 
 impl std::error::Error for DiscoveryError {}
 
-/// A device id is 32 lowercase hex chars: random, so it reveals nothing.
 pub fn is_device_id(s: &str) -> bool {
     s.len() == 32
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Parses `IP` or `IP:port` (IPv6 as `[addr]:port`); the port defaults to
-/// `DEFAULT_PORT`. Addresses no device can have are rejected.
 pub fn parse_manual(input: &str) -> Result<SocketAddr, DiscoveryError> {
     let input = input.trim();
     let addr = input
@@ -66,13 +55,11 @@ pub fn parse_manual(input: &str) -> Result<SocketAddr, DiscoveryError> {
     Ok(addr)
 }
 
-/// The device id of a Pastevia instance full name, if it is well formed.
 pub fn instance_id(fullname: &str) -> Option<&str> {
     let id = fullname.strip_suffix(SERVICE_TYPE)?.strip_suffix('.')?;
     is_device_id(id).then_some(id)
 }
 
-/// One stable address per device: the lowest IPv4, else the lowest IPv6.
 pub fn pick_addr(ips: impl IntoIterator<Item = IpAddr>, port: u16) -> Option<SocketAddr> {
     let ips: Vec<IpAddr> = ips.into_iter().collect();
     let v4 = ips.iter().filter(|ip| ip.is_ipv4()).min();
@@ -80,7 +67,6 @@ pub fn pick_addr(ips: impl IntoIterator<Item = IpAddr>, port: u16) -> Option<Soc
         .map(|ip| SocketAddr::new(*ip, port))
 }
 
-/// Returns the stored device id, replacing a missing or malformed one.
 pub fn load_or_create_id(path: &Path) -> io::Result<String> {
     if let Ok(text) = std::fs::read_to_string(path) {
         let text = text.trim();
@@ -96,8 +82,6 @@ pub fn load_or_create_id(path: &Path) -> io::Result<String> {
     Ok(id)
 }
 
-/// The stored id, or a fresh one for this session when it cannot be stored,
-/// so a bad app data folder never stops the app.
 pub fn id_or_ephemeral(path: Option<&Path>) -> String {
     path.and_then(|p| load_or_create_id(p).ok())
         .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string())
@@ -153,7 +137,6 @@ impl DeviceList {
             .collect()
     }
 
-    /// Inserts or updates; a new entry needs room in its own kind's budget.
     fn insert(&mut self, id: String, addr: SocketAddr, manual: bool, cap: usize) -> bool {
         let used = self.devices.values().filter(|d| d.manual == manual).count();
         if used >= cap && !self.devices.contains_key(&id) {

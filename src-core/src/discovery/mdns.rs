@@ -1,7 +1,3 @@
-//! mDNS adapter: announces this device and feeds the shared `DeviceList`.
-//! Touches the real network, so it is excluded from the coverage gate and
-//! tested by an ignored test.
-
 use super::{DEFAULT_PORT, DeviceList, DiscoveryError, SERVICE_TYPE, instance_id, pick_addr};
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -26,7 +22,6 @@ fn unavailable(_: mdns_sd::Error) -> DiscoveryError {
 impl MdnsDiscovery {
     pub fn start(own_id: &str, list: Arc<Mutex<DeviceList>>) -> Result<Self, DiscoveryError> {
         let daemon = ServiceDaemon::new().map_err(unavailable)?;
-        // The host name is the random id, so the computer name is never announced.
         let info = ServiceInfo::new(
             SERVICE_TYPE,
             own_id,
@@ -64,8 +59,6 @@ impl MdnsDiscovery {
             }
         });
 
-        // A peer that vanishes without a goodbye is flushed by verify, which
-        // sends ServiceRemoved when no answer comes within the timeout.
         let (stop, stopped) = mpsc::channel::<()>();
         let verify_daemon = daemon.clone();
         let verify_thread = thread::spawn(move || {
@@ -92,7 +85,6 @@ impl MdnsDiscovery {
 impl Drop for MdnsDiscovery {
     fn drop(&mut self) {
         drop(self.stop.take());
-        // Goodbye packet first, so peers drop this device at once.
         if let Ok(done) = self.daemon.unregister(&self.fullname) {
             let _ = done.recv_timeout(Duration::from_secs(1));
         }
@@ -100,24 +92,18 @@ impl Drop for MdnsDiscovery {
         if let Ok(done) = self.daemon.shutdown() {
             let _ = done.recv_timeout(Duration::from_secs(1));
         }
-        // Only the verify thread is joined: it ends as soon as `stop` drops.
-        // The event thread ends when the daemon drops its sender, which a
-        // failed shutdown may never do, so joining it could hang app exit.
         if let Some(verify) = self.verify_thread.take() {
             let _ = verify.join();
         }
     }
 }
 
-/// App-wide discovery state. Tauri never drops managed state (it exits the
-/// process), so the app calls `stop` on exit to send the goodbye.
 pub struct Discovery {
     pub list: Arc<Mutex<DeviceList>>,
     mdns: Mutex<Option<MdnsDiscovery>>,
 }
 
 impl Discovery {
-    /// Starts announcing; without a network the list holds manual entries only.
     pub fn new(own_id: String) -> Self {
         let list = Arc::new(Mutex::new(DeviceList::new(own_id.clone())));
         let mdns = MdnsDiscovery::start(&own_id, Arc::clone(&list)).ok();

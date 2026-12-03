@@ -1,6 +1,3 @@
-//! Protocol v1: the JSON message envelope every network layer shares.
-//! Portable: no I/O. Transport (PV-07) and pairing (PV-08) build on it.
-
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -10,12 +7,10 @@ use crate::discovery::is_device_id;
 
 pub const VERSION: u32 = 1;
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
-/// Worst-case JSON escaping of the text (`\u0000` is 6 bytes) plus the envelope.
 pub const MAX_FRAME: usize = 6 * MAX_TEXT_BYTES + 4 * 1024;
 
 const MIME_TEXT: &str = "text/plain";
 const KNOWN: [&str; 6] = ["hello", "clipboard.sync", "ack", "reject", "ping", "pong"];
-/// Named now so v1 peers reject them cleanly; PV-08 and chunking define them.
 const RESERVED: [&str; 3] = ["pair.request", "pair.response", "clipboard.chunk"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,7 +24,6 @@ pub struct Envelope {
 #[derive(Clone, PartialEq, Eq)]
 pub enum Body {
     Hello,
-    /// mimeType is always text/plain in v1; size is computed on encode.
     ClipboardSync {
         text: String,
     },
@@ -44,7 +38,6 @@ pub enum Body {
     Pong,
 }
 
-/// Debug shows only the length of clipboard text, so a `{:?}` log cannot leak it.
 impl std::fmt::Debug for Body {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -80,8 +73,6 @@ pub enum Reason {
     UnsupportedMime,
 }
 
-/// Why a frame was refused. Holds no input text, so clipboard content
-/// cannot leak through it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rejection {
     pub message_id: Option<Uuid>,
@@ -197,8 +188,6 @@ pub fn encode(envelope: &Envelope) -> Vec<u8> {
     serde_json::to_vec(&raw).expect("protocol types always serialize")
 }
 
-/// Validates a frame. serde_json errors can quote the input, so they are
-/// dropped and only a fixed reason is returned.
 pub fn decode(frame: &[u8]) -> Result<Envelope, Rejection> {
     let early = |reason| Rejection {
         message_id: None,
@@ -216,7 +205,6 @@ pub fn decode(frame: &[u8]) -> Result<Envelope, Rejection> {
         .and_then(|s| Uuid::parse_str(s).ok());
     let fail = |reason| Rejection { message_id, reason };
 
-    // Version first, so a future shape is reported as a version problem.
     match value.get("version").and_then(Value::as_u64) {
         None => return Err(fail(Reason::Malformed)),
         Some(v) if v != u64::from(VERSION) => return Err(fail(Reason::UnsupportedVersion)),
@@ -245,7 +233,6 @@ pub fn decode(frame: &[u8]) -> Result<Envelope, Rejection> {
 
 fn body_of(kind: &str, payload: Value) -> Result<Body, Reason> {
     fn parse<T: DeserializeOwned>(payload: Value) -> Result<T, Reason> {
-        // serde also builds structs from arrays; the wire format is objects only.
         if !payload.is_object() {
             return Err(Reason::Malformed);
         }
@@ -380,7 +367,6 @@ mod tests {
         })
     }
 
-    /// A valid frame for `e`, edited as JSON.
     fn with(e: &Envelope, f: impl FnOnce(&mut Value)) -> Vec<u8> {
         let mut v: Value = serde_json::from_slice(&encode(e)).unwrap();
         f(&mut v);
@@ -403,7 +389,7 @@ mod tests {
         let mut frame = encode(&sync("ab"));
         let key = br#""text":"ab""#;
         let at = frame.windows(key.len()).position(|w| w == key).unwrap();
-        frame[at + key.len() - 2] = 0xFF; // the "b" inside the text value
+        frame[at + key.len() - 2] = 0xFF;
         assert_eq!(reason(&frame), Reason::InvalidUtf8);
     }
 
@@ -496,7 +482,6 @@ mod tests {
 
     #[test]
     fn size_must_match_bytes() {
-        // 6 characters, 18 bytes: a char count is not a size.
         let frame = with(&sync("สวัสดี"), |v| {
             v["payload"]["size"] = 6.into()
         });

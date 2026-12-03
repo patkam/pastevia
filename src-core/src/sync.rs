@@ -1,6 +1,3 @@
-//! Manual text sync (PV-11): one user-initiated send to a paired device and
-//! an in-memory inbox of texts received. Portable: the link is any `Link`.
-
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -15,16 +12,12 @@ use crate::transport::{
 };
 use tokio::sync::mpsc;
 
-/// Why a send failed, and whether the `clipboard.sync` frame had already
-/// been written: before it the text cannot have arrived, after it delivery
-/// is unknown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SendError {
     pub sent: bool,
     pub error: TransportError,
 }
 
-/// Greets, sends `text` once and waits for its ACK.
 pub async fn send_once<L: Link>(
     link: &mut L,
     own_id: &str,
@@ -62,7 +55,6 @@ pub async fn send_once<L: Link>(
     }
 }
 
-/// The fixed label the UI shows for a failed send.
 pub fn label(e: SendError) -> &'static str {
     use TransportError::{Closed, Io, Rejected, Timeout, Untrusted};
     match (e.sent, e.error) {
@@ -74,7 +66,6 @@ pub fn label(e: SendError) -> &'static str {
     }
 }
 
-/// Incoming texts kept on screen; memory only, so nothing outlives the app.
 pub const INBOX_CAP: usize = 10;
 
 #[derive(Clone, PartialEq, Eq, serde::Serialize)]
@@ -84,7 +75,6 @@ pub struct Incoming {
     pub text: String,
 }
 
-/// Debug shows only the length of the text, so a `{:?}` log cannot leak it.
 impl std::fmt::Debug for Incoming {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Incoming")
@@ -95,7 +85,6 @@ impl std::fmt::Debug for Incoming {
     }
 }
 
-/// The newest `cap` texts received, oldest dropped first.
 pub struct Inbox {
     cap: usize,
     inner: Mutex<(u64, VecDeque<Incoming>)>,
@@ -123,18 +112,14 @@ impl Inbox {
         });
     }
 
-    /// Newest first.
     pub fn list(&self) -> Vec<Incoming> {
         let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         guard.1.iter().cloned().collect()
     }
 }
 
-/// How many recent message ids `Seen` remembers.
 pub const SEEN_CAP: usize = 64;
 
-/// The last `cap` delivered message ids, so a repeated frame is not
-/// delivered twice.
 pub struct Seen {
     cap: usize,
     ids: VecDeque<Uuid>,
@@ -148,7 +133,6 @@ impl Seen {
         }
     }
 
-    /// False when `id` was seen; otherwise remembers it, dropping the oldest.
     pub fn insert(&mut self, id: Uuid) -> bool {
         if self.ids.contains(&id) {
             return false;
@@ -161,11 +145,8 @@ impl Seen {
     }
 }
 
-/// Writes a received text to the local clipboard; errors are dropped.
 pub type Writer = Box<dyn Fn(&str) + Send + Sync>;
 
-/// Runs `write` on one thread in arrival order, so a slow write never lets
-/// an older text land after a newer one. Never blocks the caller.
 pub fn serial_writer(write: impl Fn(&str) + Send + 'static) -> Writer {
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     std::thread::spawn(move || {
@@ -178,8 +159,6 @@ pub fn serial_writer(write: impl Fn(&str) + Send + 'static) -> Writer {
     })
 }
 
-/// Where received texts go: once per message id into the inbox, and to the
-/// clipboard when auto sync accepts them.
 pub struct Sink {
     seen: Mutex<Seen>,
     pub inbox: Arc<Inbox>,
@@ -214,8 +193,6 @@ impl Sink {
     }
 }
 
-/// Accepts pinned links forever; each link's texts go to `sink` under the
-/// sender's paired name. A failed handshake never stops the loop.
 pub async fn serve(listener: Listener, own_id: String, peers: Peers, sink: Arc<Sink>, cfg: Config) {
     loop {
         let Ok(link) = listener.accept(&own_id, &cfg).await else {
@@ -240,8 +217,6 @@ pub async fn serve(listener: Listener, own_id: String, peers: Peers, sink: Arc<S
     }
 }
 
-/// Dials `addr`, checks the link is the device the user picked, and sends
-/// `text` once. Errors are fixed labels.
 pub async fn send_to(
     addr: SocketAddr,
     expected: Fingerprint,
@@ -253,14 +228,12 @@ pub async fn send_to(
     let mut link = dial(addr, own_id, tls, cfg)
         .await
         .map_err(|error| label(SendError { sent: false, error }))?;
-    // Pinned TLS accepts any paired device and mDNS is only a hint.
     if link.peer_fingerprint() != expected {
         return Err("device not trusted");
     }
     send_once(&mut link, own_id, text, cfg).await.map_err(label)
 }
 
-/// A sink whose clipboard writes are recorded; auto sync `on` or off.
 #[cfg(test)]
 fn recording(on: bool) -> (Sink, Arc<Mutex<Vec<String>>>) {
     let writes: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -301,7 +274,6 @@ mod net_tests {
         "127.0.0.1:0".parse().unwrap()
     }
 
-    /// Receiver `b` pinning `a` as "PC-A", serving into `sink`.
     async fn receiver_with(a: &Identity, b: &Identity, sink: Arc<Sink>) -> (SocketAddr, Peers) {
         let pb = peers_with(&[(a, "PC-A")]);
         let listener = Listener::bind(local(), &Tls::pinned(b, pb.clone()))
@@ -318,7 +290,6 @@ mod net_tests {
         (addr, pb)
     }
 
-    /// As `receiver_with`, auto sync off; returns the inbox.
     async fn receiver(a: &Identity, b: &Identity) -> (SocketAddr, Arc<Inbox>, Peers) {
         let (sink, _) = recording(false);
         let inbox = Arc::clone(&sink.inbox);
@@ -326,7 +297,6 @@ mod net_tests {
         (addr, inbox, pb)
     }
 
-    /// Quit relies on this: aborting `serve` drops the listener.
     #[tokio::test]
     async fn aborted_serve_refuses_connections() {
         let (a, b) = (Identity::generate(), Identity::generate());
@@ -416,8 +386,6 @@ mod net_tests {
         assert_eq!(*writes.lock().unwrap(), ["x"]);
     }
 
-    /// The ACK goes out once the text is handed to the forwarder, which may
-    /// push it a moment later; wait up to 1 s for `text` to be newest.
     async fn newest(inbox: &Inbox, text: &str) -> Incoming {
         for _ in 0..100 {
             if let Some(i) = inbox.list().into_iter().next().filter(|i| i.text == text) {
@@ -531,8 +499,6 @@ mod net_tests {
         assert!(inbox.list().is_empty());
     }
 
-    /// NFR-02 on loopback only: each send dials a fresh pinned TLS link,
-    /// greets, sends 1 KB and waits for the ACK, as a manual send does.
     #[tokio::test]
     async fn loopback_latency_p95_under_500ms() {
         let (a, b) = (Identity::generate(), Identity::generate());
@@ -580,8 +546,6 @@ mod net_tests {
     ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
         let peers = peers_with(&[(other, "PEER")]);
         let tls = Tls::pinned(me, peers.clone());
-        // A freed port can be taken for a moment as another test's ephemeral
-        // port (tests run in parallel); retry the bind, then fail loudly.
         let mut tries = 0;
         let listener = loop {
             match Listener::bind(at, &tls).await {
@@ -697,7 +661,6 @@ mod tests {
         }
     }
 
-    /// Sends "x" and answers the sync with `reply(id)`; `None` = no answer.
     async fn answered(reply: impl FnOnce(uuid::Uuid) -> Option<Body>) -> Result<(), SendError> {
         let (mut link, mut peer) = pair();
         let cfg = Config::default();
@@ -707,7 +670,7 @@ mod tests {
             if let Some(b) = reply(sync.message_id) {
                 peer.reply(b);
             }
-            peer // keep the far end open until the sender is done
+            peer
         };
         let (r, _peer) = tokio::join!(send_once(&mut link, ID, "x".into(), &cfg), far);
         r
@@ -841,7 +804,6 @@ mod tests {
         let got: Arc<Mutex<Vec<String>>> = Arc::default();
         let g = Arc::clone(&got);
         let write = serial_writer(move |t: &str| {
-            // The first write is slow, as when the clipboard is busy.
             if t == "1" {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }

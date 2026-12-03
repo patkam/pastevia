@@ -1,7 +1,3 @@
-//! TLS identity and trust for LAN links: a self-signed certificate per
-//! device, pinned by its SHA-256 fingerprint. All cryptography is rustls and
-//! ring; this file only compares fingerprints and formats the pairing code.
-
 use std::fmt;
 use std::sync::Arc;
 
@@ -20,10 +16,8 @@ use rustls::{
     SignatureScheme,
 };
 
-/// Our verifiers ignore the name; rustls still needs one to send.
 pub(crate) const SERVER_NAME: &str = "pastevia";
 
-/// A device's certificate and key; `keystore::load_or_create` persists it.
 pub struct Identity {
     pub(crate) cert: CertificateDer<'static>,
     key: PrivatePkcs8KeyDer<'static>,
@@ -51,7 +45,6 @@ impl Identity {
         self.fingerprint().device_id()
     }
 
-    /// Certificate DER and PKCS#8 key, each after a big-endian `u16` length.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::new();
         for part in [self.cert.as_ref(), self.key.secret_pkcs8_der()] {
@@ -62,8 +55,6 @@ impl Identity {
         out
     }
 
-    /// Parses `to_bytes` output; anything else, or a key that does not match
-    /// its certificate, is `Corrupt`.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, StoreError> {
         fn take<'a>(rest: &mut &'a [u8]) -> Result<&'a [u8], StoreError> {
             let (len, tail) = rest.split_at_checked(2).ok_or(StoreError::Corrupt)?;
@@ -92,7 +83,6 @@ impl Identity {
     }
 }
 
-/// SHA-256 of a certificate's DER. Debug hides the bytes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Fingerprint(pub [u8; 32]);
 
@@ -102,8 +92,6 @@ impl Fingerprint {
         Self(d.as_ref().try_into().expect("SHA-256 is 32 bytes"))
     }
 
-    /// The device's `originDeviceId`: lowercase hex of the first 16 bytes,
-    /// so an id cannot drift away from the certificate it belongs to.
     pub fn device_id(&self) -> String {
         self.0[..16].iter().map(|b| format!("{b:02x}")).collect()
     }
@@ -115,27 +103,19 @@ impl fmt::Debug for Fingerprint {
     }
 }
 
-/// Which peer certificates a link accepts. Pairing accepts any certificate
-/// (with proof of its key) so the users can compare the pairing code.
-/// Crate-private: outside code can build pinned configs only (`Tls::pinned`);
-/// pairing mode is reachable only through the pairing types in `ws.rs`.
 #[derive(Clone, Debug)]
 pub(crate) enum Trust {
     Pinned(Peers),
     Pairing,
 }
 
-/// Client and server configs for one identity and trust rule.
 pub struct Tls {
     client: Arc<ClientConfig>,
     server: Arc<ServerConfig>,
-    /// The pin list for normal links; `None` in pairing mode.
     pub(crate) peers: Option<Peers>,
 }
 
 impl Tls {
-    /// Configs that accept only certificates in `peers`, checked at each
-    /// handshake, so later adds and revokes apply to existing listeners.
     pub fn pinned(identity: &Identity, peers: Peers) -> Self {
         Self::new(identity, Trust::Pinned(peers))
     }
@@ -161,8 +141,6 @@ impl Tls {
             .with_single_cert(vec![identity.cert.clone()], identity.key())
             .expect("generated key matches its certificate");
         server.max_early_data_size = 0;
-        // A resumed handshake skips the certificate verifiers, so a revoked
-        // peer could come back on an old ticket: every link does a full one.
         client.resumption = Resumption::disabled();
         server.session_storage = Arc::new(NoServerSessionStorage {});
         server.send_tls13_tickets = 0;
@@ -182,13 +160,10 @@ impl Tls {
     }
 }
 
-/// The fingerprint of the peer's end-entity certificate, if it sent one.
 pub(crate) fn peer_fingerprint(certs: Option<&[CertificateDer<'_>]>) -> Option<Fingerprint> {
     certs?.first().map(|c| Fingerprint::of(c))
 }
 
-/// Checks the certificate against `Trust`; the TLS 1.3 signature check that
-/// proves the peer holds the key is rustls' own.
 #[derive(Debug)]
 pub(crate) struct Verifier {
     trust: Trust,
@@ -221,7 +196,6 @@ impl Verifier {
     }
 
     fn tls12() -> Result<HandshakeSignatureValid, Error> {
-        // Unreachable: both configs offer TLS 1.3 only.
         Err(Error::General("TLS 1.2 is not supported".into()))
     }
 

@@ -1,6 +1,3 @@
-//! User settings (PV-13): device name, the Auto Sync switch and paused
-//! devices, saved as `settings.json` in app data. Never clipboard text.
-
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -16,10 +13,8 @@ pub const BAD_NAME: &str = "invalid device name";
 #[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// `None` uses the computer name.
     pub name: Option<String>,
     pub auto_sync: bool,
-    /// Device ids (`Fingerprint::device_id`).
     pub paused: Vec<String>,
 }
 
@@ -29,8 +24,6 @@ impl Settings {
     }
 }
 
-/// A missing, unreadable or invalid file gives the defaults, so a damaged
-/// file never turns Auto Sync on.
 pub fn load(path: &Path) -> Settings {
     std::fs::read(path)
         .ok()
@@ -39,7 +32,6 @@ pub fn load(path: &Path) -> Settings {
         .unwrap_or_default()
 }
 
-/// Trimmed name; empty means the computer name (`None`).
 pub fn name_input(raw: &str) -> Result<Option<String>, String> {
     let name = raw.trim();
     if name.is_empty() {
@@ -51,7 +43,6 @@ pub fn name_input(raw: &str) -> Result<Option<String>, String> {
     }
 }
 
-/// Keeps only ids of devices that are still paired.
 pub fn paired_only(paused: Vec<String>, peers: &Peers) -> Vec<String> {
     let ids: Vec<String> = peers
         .list()
@@ -61,7 +52,6 @@ pub fn paired_only(paused: Vec<String>, peers: &Peers) -> Vec<String> {
     paused.into_iter().filter(|id| ids.contains(id)).collect()
 }
 
-/// The live settings and where they are saved.
 pub struct SettingsStore {
     path: Option<PathBuf>,
     live: Mutex<Settings>,
@@ -85,12 +75,10 @@ impl SettingsStore {
         self.lock().clone()
     }
 
-    /// Whether the last save failed, for the tray status.
     pub fn save_failed(&self) -> bool {
         self.save_failed.load(Ordering::Relaxed)
     }
 
-    /// Applies `f` to a copy and saves it; only a saved copy goes live.
     pub fn update(&self, f: impl FnOnce(&mut Settings)) -> Result<(), String> {
         let mut live = self.lock();
         let mut next = live.clone();

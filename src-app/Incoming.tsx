@@ -2,12 +2,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 
-// Mirrors `sync::Incoming` in the Rust core.
 type Incoming = { id: number; from: string; text: string };
 
 const POLL_MS = 2000;
 
-/** Texts other devices sent; copying is always the user's choice. */
 export function IncomingList() {
   const [items, setItems] = useState<Incoming[]>([]);
   const [unavailable, setUnavailable] = useState(false);
@@ -15,7 +13,6 @@ export function IncomingList() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    // A failed poll keeps the last list; the next tick tries again.
     const refresh = () =>
       invoke<Incoming[]>("list_incoming").then(
         (list) => {

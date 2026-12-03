@@ -1,6 +1,3 @@
-//! `SecretStore` over the Windows Credential Manager: one generic
-//! credential, readable only by this Windows user.
-
 use std::ptr;
 
 use windows_sys::Win32::Foundation::{ERROR_NOT_FOUND, GetLastError};
@@ -10,7 +7,6 @@ use windows_sys::Win32::Security::Credentials::{
 
 use super::{SecretStore, StoreError};
 
-/// Credential target name for the device identity.
 pub const IDENTITY_TARGET: &str = "pastevia/device-identity";
 
 pub struct CredentialStore {
@@ -27,7 +23,6 @@ impl CredentialStore {
     #[cfg(test)]
     fn delete(&self) {
         use windows_sys::Win32::Security::Credentials::CredDeleteW;
-        // SAFETY: `target` is a NUL-terminated UTF-16 string owned by self.
         unsafe { CredDeleteW(self.target.as_ptr(), CRED_TYPE_GENERIC, 0) };
     }
 }
@@ -35,17 +30,12 @@ impl CredentialStore {
 impl SecretStore for CredentialStore {
     fn load(&self) -> Result<Option<Vec<u8>>, StoreError> {
         let mut cred: *mut CREDENTIALW = ptr::null_mut();
-        // SAFETY: `target` is NUL-terminated; on success `cred` points to a
-        // buffer the OS allocated, which we free below.
         if unsafe { CredReadW(self.target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred) } == 0 {
-            // SAFETY: plain thread-local read of the last error.
             return match unsafe { GetLastError() } {
                 ERROR_NOT_FOUND => Ok(None),
                 _ => Err(StoreError::Io),
             };
         }
-        // SAFETY: CredReadW succeeded, so `cred` and its blob are valid for
-        // `CredentialBlobSize` bytes until CredFree.
         let blob = unsafe {
             let c = &*cred;
             let blob = if c.CredentialBlob.is_null() {
@@ -69,8 +59,6 @@ impl SecretStore for CredentialStore {
             Persist: CRED_PERSIST_LOCAL_MACHINE,
             ..Default::default()
         };
-        // SAFETY: every pointer in `cred` outlives the call; CredWriteW
-        // copies the blob and does not write through it.
         if unsafe { CredWriteW(&cred, 0) } == 0 {
             return Err(StoreError::Io);
         }

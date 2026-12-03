@@ -1,6 +1,3 @@
-//! Clipboard change detection. The debounce loop and the password-manager rule
-//! are portable and unit-tested; the Windows listener lives in `win32.rs`.
-
 use crate::clipboard::ClipboardError;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
@@ -10,12 +7,8 @@ mod win32;
 #[cfg(windows)]
 pub use win32::WindowsWatcher;
 
-/// How long the clipboard must stay quiet before it is read.
 pub const QUIET: Duration = Duration::from_millis(150);
 
-/// Turns change signals into one read per burst. Blocks until `rx` disconnects;
-/// a disconnect during the quiet period means "stopped", so no read follows.
-/// `Ok(None)` and errors are dropped without logging, so content never leaks.
 pub fn debounce(
     rx: Receiver<()>,
     quiet: Duration,
@@ -36,8 +29,6 @@ pub fn debounce(
     }
 }
 
-/// Password managers mark secrets with `ExcludeClipboardContentFromMonitorProcessing`
-/// or set `CanIncludeInClipboardHistory` / `CanUploadToCloudClipboard` to 0.
 pub fn is_sensitive(
     exclude_present: bool,
     can_history: Option<u32>,
@@ -56,8 +47,6 @@ mod tests {
 
     const Q: Duration = Duration::from_millis(20);
 
-    /// Runs `debounce` on a thread fed by `signals`, where each entry is a pause
-    /// before sending one signal. Returns the callbacks and how often `read` ran.
     fn run(
         signals: &[u64],
         mut reads: Vec<Result<Option<String>, ClipboardError>>,
@@ -82,7 +71,6 @@ mod tests {
             thread::sleep(Duration::from_millis(*ms));
             tx.send(()).unwrap();
         }
-        // Let the last quiet period pass before closing the channel.
         thread::sleep(Q * 3);
         drop(tx);
         let count = worker.join().unwrap();
