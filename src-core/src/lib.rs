@@ -579,3 +579,53 @@ pub fn run() {
             }
         });
 }
+
+#[cfg(test)]
+mod no_print_tests {
+    use std::path::Path;
+
+    fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                rust_files(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// Product code must not print: a print can carry clipboard text into a
+    /// console or log (NFR-01).
+    #[test]
+    fn product_code_has_no_print_macros() {
+        let mut files = Vec::new();
+        rust_files(
+            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")),
+            &mut files,
+        );
+        assert!(files.len() >= 10, "scanned only {} files", files.len());
+        let hits: Vec<_> = files
+            .iter()
+            .filter(|path| {
+                let text = std::fs::read_to_string(path).unwrap();
+                // Cut at the first test module, not the first #[cfg(test)]: test-only
+                // items inside product code must not hide the code after them.
+                // shortcut: product code after a test module is not scanned, upgrade to a syn parse if one appears.
+                let mut parts = text.split("#[cfg(test)]");
+                let mut product = parts.next().unwrap_or_default().to_owned();
+                for part in parts {
+                    let item = part.trim_start();
+                    if item.starts_with("mod ") || item.starts_with("pub(crate) mod ") {
+                        break;
+                    }
+                    product.push_str(part);
+                }
+                ["print!(", "println!(", "eprint!(", "eprintln!(", "dbg!("]
+                    .iter()
+                    .any(|m| product.contains(m))
+            })
+            .collect();
+        assert!(hits.is_empty(), "{hits:?}");
+    }
+}

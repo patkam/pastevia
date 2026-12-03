@@ -530,6 +530,133 @@ mod net_tests {
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(inbox.list().is_empty());
     }
+
+    /// NFR-02 on loopback only: each send dials a fresh pinned TLS link,
+    /// greets, sends 1 KB and waits for the ACK, as a manual send does.
+    #[tokio::test]
+    async fn loopback_latency_p95_under_500ms() {
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let (addr, _inbox, _) = receiver(&a, &b).await;
+        let ta = Tls::pinned(&a, peers_with(&[(&b, "PC-B")]));
+        let (cfg, text, n) = (Config::default(), "a".repeat(1024), 200);
+        let mut d = Vec::with_capacity(n);
+        for _ in 0..n {
+            let t = std::time::Instant::now();
+            let r = send_to(
+                addr,
+                b.fingerprint(),
+                &a.device_id(),
+                &ta,
+                text.clone(),
+                &cfg,
+            )
+            .await;
+            d.push(t.elapsed());
+            assert_eq!(r, Ok(()));
+        }
+        d.sort();
+        let p95 = d[(n * 95).div_ceil(100) - 1];
+        eprintln!(
+            "pv14 latency n={n} p50={:?} p95={p95:?} max={:?}",
+            d[n / 2],
+            d[n - 1]
+        );
+        assert!(p95 < Duration::from_millis(500), "p95 {p95:?}");
+    }
+
+    async fn serving(
+        me: &Identity,
+        other: &Identity,
+        inbox: Arc<Inbox>,
+    ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        serving_at(local(), me, other, inbox).await
+    }
+
+    async fn serving_at(
+        at: SocketAddr,
+        me: &Identity,
+        other: &Identity,
+        inbox: Arc<Inbox>,
+    ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        let peers = peers_with(&[(other, "PEER")]);
+        let tls = Tls::pinned(me, peers.clone());
+        // A freed port can be taken for a moment as another test's ephemeral
+        // port (tests run in parallel); retry the bind, then fail loudly.
+        let mut tries = 0;
+        let listener = loop {
+            match Listener::bind(at, &tls).await {
+                Ok(l) => break l,
+                Err(e) if tries == 10 => panic!("bind {at}: {e:?}"),
+                Err(_) => tries += 1,
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        let addr = listener.local_addr();
+        let sink = Sink::new(inbox, Arc::new(AutoSync::new()), Box::new(|_: &str| {}));
+        let h = tokio::spawn(serve(
+            listener,
+            me.device_id(),
+            peers,
+            Arc::new(sink),
+            Config::default(),
+        ));
+        (addr, h)
+    }
+
+    async fn send(
+        from: &Identity,
+        to: &Identity,
+        addr: SocketAddr,
+        text: &str,
+    ) -> Result<(), &'static str> {
+        let tls = Tls::pinned(from, peers_with(&[(to, "PEER")]));
+        send_to(
+            addr,
+            to.fingerprint(),
+            &from.device_id(),
+            &tls,
+            text.to_owned(),
+            &Config::default(),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn disconnect_then_recover_on_same_port() {
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let inbox = Arc::new(Inbox::new(INBOX_CAP));
+        let (addr, h) = serving(&b, &a, Arc::clone(&inbox)).await;
+        assert_eq!(send(&a, &b, addr, "one").await, Ok(()));
+        h.abort();
+        let _ = h.await;
+        assert_eq!(send(&a, &b, addr, "two").await, Err("device offline"));
+        let (_, _h) = serving_at(addr, &b, &a, Arc::clone(&inbox)).await;
+        assert_eq!(send(&a, &b, addr, "three").await, Ok(()));
+        newest(&inbox, "three").await;
+    }
+
+    #[tokio::test]
+    async fn both_devices_send_at_once() {
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let (inbox_a, inbox_b) = (
+            Arc::new(Inbox::new(INBOX_CAP)),
+            Arc::new(Inbox::new(INBOX_CAP)),
+        );
+        let (addr_a, _ha) = serving(&a, &b, Arc::clone(&inbox_a)).await;
+        let (addr_b, _hb) = serving(&b, &a, Arc::clone(&inbox_b)).await;
+        let both = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                send(&a, &b, addr_b, "from-a"),
+                send(&b, &a, addr_a, "from-b")
+            )
+        })
+        .await
+        .expect("simultaneous sends hung");
+        assert_eq!(both, (Ok(()), Ok(())));
+        newest(&inbox_b, "from-a").await;
+        newest(&inbox_a, "from-b").await;
+        assert_eq!((inbox_a.list().len(), inbox_b.list().len()), (1, 1));
+    }
 }
 
 #[cfg(test)]
