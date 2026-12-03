@@ -89,6 +89,7 @@ mod tests {
     ) -> (Vec<String>, usize) {
         let (tx, rx) = mpsc::channel();
         let (out_tx, out_rx) = mpsc::channel();
+        let (read_tx, read_rx) = mpsc::channel();
         let worker = thread::spawn(move || {
             let mut count = 0;
             reads.reverse();
@@ -97,17 +98,23 @@ mod tests {
                 Q,
                 || {
                     count += 1;
+                    let _ = read_tx.send(());
                     reads.pop().unwrap_or(Ok(None))
                 },
                 |t| out_tx.send(t).unwrap(),
             );
             count
         });
-        for ms in signals {
-            thread::sleep(Duration::from_millis(*ms));
+        let read_done = || read_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        for (i, ms) in signals.iter().enumerate() {
+            if i > 0 && *ms > 0 {
+                read_done();
+            }
             tx.send(()).unwrap();
         }
-        thread::sleep(Q * 3);
+        if !signals.is_empty() {
+            read_done();
+        }
         drop(tx);
         let count = worker.join().unwrap();
         (out_rx.iter().collect(), count)
