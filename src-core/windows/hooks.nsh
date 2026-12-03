@@ -3,6 +3,8 @@
 ; TCP 47321 sync, TCP 47322 pairing, UDP 5353 mDNS. A delete runs before
 ; each add so a reinstall keeps one copy of each rule. Every nsExec result
 ; is popped; a failed add warns and the install continues (/SD: silent).
+; Keep `${If} $0 != 0` a string compare: nsExec also returns "error" or
+; "timeout", which the integer compare `<>` reads as 0, i.e. success.
 
 !macro NSIS_HOOK_POSTINSTALL
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Pastevia Sync (TCP)"'

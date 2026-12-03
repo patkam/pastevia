@@ -591,32 +591,66 @@ pub fn run() {
         });
 }
 
+/// The code of `run()` with `//` comments removed, so a source check
+/// cannot pass on comment text. Anchored on the definition at column 0.
+#[cfg(test)]
+fn run_code() -> String {
+    let src = include_str!("lib.rs");
+    let body = src
+        .split("\npub fn run() {")
+        .nth(1)
+        .expect("`pub fn run() {` not found at column 0 in lib.rs");
+    let body = body
+        .split("\n#[cfg(test)]")
+        .next()
+        .expect("split always yields a first part");
+    body.lines()
+        .map(|l| l.split("//").next().unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[cfg(test)]
 mod close_to_tray_tests {
+    use super::run_code;
+
     /// Window events from the first moments after launch reach the run
     /// callback but not `on_window_event`; a close handled only there lets an
     /// early close destroy the window and end the app.
     #[test]
     fn close_is_kept_in_the_run_callback() {
-        let src = include_str!("lib.rs");
-        let run = src.split("pub fn run()").nth(1).unwrap();
-        let run = run.split("#[cfg(test)]").next().unwrap();
-        let callback = run.split(".run(|app, event|").nth(1).unwrap();
+        let run = run_code();
+        let callback = run
+            .split(".run(|app, event|")
+            .nth(1)
+            .expect("run() has no `.run(|app, event|` callback");
         assert!(callback.contains("WindowEvent::CloseRequested"));
         assert!(callback.contains("prevent_close()"));
         assert!(!run.contains(".on_window_event("));
+    }
+
+    /// Comment text does not count as code.
+    #[test]
+    fn run_code_drops_comments() {
+        let run = run_code();
+        assert!(!run.contains("Closing the window keeps the app running"));
+        assert!(run.contains("api.prevent_close();"));
     }
 }
 
 #[cfg(test)]
 mod single_instance_tests {
+    use super::run_code;
+
     /// The plugin must come before any other plugin or setup, or a second
     /// copy starts its network before it learns it is the second.
     #[test]
     fn single_instance_is_the_first_plugin() {
-        let src = include_str!("lib.rs");
-        let run = src.split("pub fn run()").nth(1).unwrap();
-        let chain = run.split("tauri::Builder::default()").nth(1).unwrap();
+        let run = run_code();
+        let chain = run
+            .split("tauri::Builder::default()")
+            .nth(1)
+            .expect("run() does not build with tauri::Builder::default()");
         assert!(
             chain
                 .trim_start()
@@ -750,6 +784,28 @@ mod installer_tests {
                 "no silent-safe warning after {}",
                 lines[i]
             );
+        }
+    }
+
+    /// `nsExec` pushes its exit code; every call pops it at once, so no
+    /// stale value is left on the stack for a later `Pop` or check to read.
+    #[test]
+    fn every_exec_pops_its_result() {
+        let lines: Vec<&str> = HOOKS
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with(';'))
+            .collect();
+        let execs: Vec<usize> = (0..lines.len())
+            .filter(|&i| lines[i].starts_with("nsExec::"))
+            .collect();
+        assert_eq!(
+            execs.len(),
+            9,
+            "3 delete + 3 add on install, 3 delete on uninstall"
+        );
+        for i in execs {
+            assert_eq!(lines.get(i + 1), Some(&"Pop $0"), "after {}", lines[i]);
         }
     }
 
