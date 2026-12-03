@@ -484,6 +484,10 @@ fn load_trust(data_dir: Option<&Path>) -> Result<Trust, String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            // A second launch exits; this copy shows its window instead.
+            show_main(app)
+        }))
         .setup(|app| {
             let data = app.path().app_data_dir().ok();
             let trust = load_trust(data.as_deref());
@@ -581,6 +585,24 @@ pub fn run() {
 }
 
 #[cfg(test)]
+mod single_instance_tests {
+    /// The plugin must come before any other plugin or setup, or a second
+    /// copy starts its network before it learns it is the second.
+    #[test]
+    fn single_instance_is_the_first_plugin() {
+        let src = include_str!("lib.rs");
+        let run = src.split("pub fn run()").nth(1).unwrap();
+        let chain = run.split("tauri::Builder::default()").nth(1).unwrap();
+        assert!(
+            chain
+                .trim_start()
+                .starts_with(".plugin(tauri_plugin_single_instance::init("),
+            "first builder call is not the single-instance plugin"
+        );
+    }
+}
+
+#[cfg(test)]
 mod installer_tests {
     use crate::{discovery::DEFAULT_PORT, pairing_session::PAIR_PORT};
 
@@ -669,6 +691,42 @@ mod installer_tests {
         assert!(loose(&parse_rule(&public)).is_some());
         let ports = parse_rule(&ok.replace("47321", "47321,1-65535"));
         assert_ne!(ports["localport"], DEFAULT_PORT.to_string());
+    }
+
+    /// A failed `netsh add rule` warns the user instead of passing silently.
+    #[test]
+    fn every_add_rule_checks_its_exit_code() {
+        let post = HOOKS.split("NSIS_HOOK_POSTINSTALL").nth(1).unwrap();
+        let post = post.split("!macroend").next().unwrap();
+        let lines: Vec<&str> = post
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with(';'))
+            .collect();
+        let adds: Vec<usize> = (0..lines.len())
+            .filter(|&i| lines[i].contains("add rule"))
+            .collect();
+        assert_eq!(adds.len(), 3);
+        for i in adds {
+            assert_eq!(lines.get(i + 1), Some(&"Pop $0"), "after {}", lines[i]);
+            assert_eq!(
+                lines.get(i + 2),
+                Some(&"${If} $0 != 0"),
+                "after {}",
+                lines[i]
+            );
+            let block: Vec<&str> = lines[i + 3..]
+                .iter()
+                .take_while(|l| **l != "${EndIf}")
+                .copied()
+                .collect();
+            let warn = block.join(" ");
+            assert!(
+                warn.contains("MessageBox") && warn.contains("/SD IDOK"),
+                "no silent-safe warning after {}",
+                lines[i]
+            );
+        }
     }
 
     /// Uninstall removes every rule the install added.
