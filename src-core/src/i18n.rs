@@ -35,6 +35,14 @@ impl Lang {
         }
     }
 
+    pub fn from_tag(tag: &str) -> Self {
+        if tag == "th" || tag.starts_with("th-") {
+            Self::Th
+        } else {
+            Self::En
+        }
+    }
+
     pub fn system() -> Self {
         #[cfg(windows)]
         {
@@ -42,7 +50,13 @@ impl Lang {
                 windows_sys::Win32::Globalization::GetUserDefaultUILanguage()
             })
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            objc2_foundation::NSLocale::preferredLanguages()
+                .firstObject()
+                .map_or(Self::En, |tag| Self::from_tag(&tag.to_string()))
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         Self::En
     }
 
@@ -88,6 +102,16 @@ mod tests {
         assert_eq!(Lang::from_langid(0x081e), Lang::Th);
         assert_eq!(Lang::from_langid(0x0409), Lang::En);
         assert_eq!(Lang::from_langid(0x0411), Lang::En);
+    }
+
+    #[test]
+    fn from_tag_rules() {
+        for th in ["th", "th-TH", "th-Thai-TH"] {
+            assert_eq!(Lang::from_tag(th), Lang::Th, "{th}");
+        }
+        for en in ["en-US", "", "tha", "TH", "the"] {
+            assert_eq!(Lang::from_tag(en), Lang::En, "{en}");
+        }
     }
 
     #[test]

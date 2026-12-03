@@ -1,11 +1,17 @@
 use crate::clipboard::ClipboardError;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::thread;
 use std::time::Duration;
 
+#[cfg(target_os = "macos")]
+mod mac;
 #[cfg(windows)]
 mod win32;
+#[cfg(target_os = "macos")]
+pub use mac::MacWatcher as PlatformWatcher;
 #[cfg(windows)]
-pub use win32::WindowsWatcher;
+pub use win32::WindowsWatcher as PlatformWatcher;
 
 pub const QUIET: Duration = Duration::from_millis(150);
 
@@ -27,6 +33,36 @@ pub fn debounce(
             on_change(text);
         }
     }
+}
+
+pub const POLL_EVERY: Duration = Duration::from_millis(250);
+
+const CONCEALED_TYPES: [&str; 2] = [
+    "org.nspasteboard.ConcealedType",
+    "org.nspasteboard.TransientType",
+];
+
+pub fn poll_changes(
+    mut count: impl FnMut() -> isize,
+    every: Duration,
+    stop: &AtomicBool,
+    signal: Sender<()>,
+) {
+    let mut last = count();
+    while !stop.load(Ordering::Relaxed) {
+        thread::sleep(every);
+        let now = count();
+        if now != last {
+            last = now;
+            if signal.send(()).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+pub fn is_concealed<'a>(types: impl IntoIterator<Item = &'a str>) -> bool {
+    types.into_iter().any(|t| CONCEALED_TYPES.contains(&t))
 }
 
 pub fn is_sensitive(
@@ -128,6 +164,93 @@ mod tests {
     #[test]
     fn quiet_is_150_ms() {
         assert_eq!(QUIET, Duration::from_millis(150));
+    }
+
+    fn poll(counts: Vec<isize>) -> usize {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let (tx, rx) = mpsc::channel();
+        let mut left = counts.into_iter();
+        let mut last = 0;
+        poll_changes(
+            || match left.next() {
+                Some(c) => {
+                    last = c;
+                    c
+                }
+                None => {
+                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    last
+                }
+            },
+            Duration::from_millis(1),
+            &stop,
+            tx,
+        );
+        rx.try_iter().count()
+    }
+
+    #[test]
+    fn poll_interval_is_250_ms() {
+        assert_eq!(POLL_EVERY, Duration::from_millis(250));
+    }
+
+    #[test]
+    fn count_change_gives_one_signal() {
+        assert_eq!(poll(vec![1, 1, 2, 2, 2]), 1);
+    }
+
+    #[test]
+    fn count_jump_gives_one_signal() {
+        assert_eq!(poll(vec![1, 5]), 1);
+    }
+
+    #[test]
+    fn each_change_signals() {
+        assert_eq!(poll(vec![1, 2, 2, 3]), 2);
+    }
+
+    #[test]
+    fn first_read_is_baseline() {
+        assert_eq!(poll(vec![7, 7, 7]), 0);
+    }
+
+    #[test]
+    fn poll_stops_when_flag_set() {
+        assert_eq!(poll(vec![]), 0);
+    }
+
+    #[test]
+    fn poll_stops_when_receiver_dropped() {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let (tx, rx) = mpsc::channel();
+        drop(rx);
+        let mut n = 0;
+        poll_changes(
+            || {
+                n += 1;
+                n
+            },
+            Duration::from_millis(1),
+            &stop,
+            tx,
+        );
+        assert_eq!(n, 2);
+    }
+
+    #[test]
+    fn concealed_rules() {
+        assert!(!is_concealed(["public.utf8-plain-text"]));
+        assert!(is_concealed(["org.nspasteboard.ConcealedType"]));
+        assert!(is_concealed(["org.nspasteboard.TransientType"]));
+        assert!(!is_concealed([]));
+    }
+
+    #[test]
+    fn concealed_alongside_text_is_concealed() {
+        assert!(is_concealed([
+            "public.utf8-plain-text",
+            "org.nspasteboard.ConcealedType"
+        ]));
     }
 
     #[test]

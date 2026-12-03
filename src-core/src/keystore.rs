@@ -4,6 +4,8 @@ use crate::transport::Identity;
 
 #[cfg(windows)]
 pub mod credential;
+#[cfg(target_os = "macos")]
+pub mod keychain;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreError {

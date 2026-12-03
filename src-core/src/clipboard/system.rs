@@ -21,7 +21,23 @@ impl SystemClipboard {
                 .text(text)
                 .map_err(map_error)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            use objc2_app_kit::{
+                NSPasteboard, NSPasteboardContentsOptions, NSPasteboardTypeString,
+            };
+            let pasteboard = NSPasteboard::generalPasteboard();
+            pasteboard
+                .prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
+            let text_type = unsafe { NSPasteboardTypeString };
+            if pasteboard.setString_forType(&objc2_foundation::NSString::from_str(text), text_type)
+            {
+                Ok(())
+            } else {
+                Err(ClipboardError::Unavailable("clipboard write failed"))
+            }
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         self.write_text(text)
     }
 }
@@ -50,6 +66,18 @@ mod tests {
             cb.write_text(s).unwrap();
             assert_eq!(cb.read_text().unwrap(), *s);
         }
+        if let Some(prev) = saved {
+            let _ = cb.write_text(&prev);
+        }
+    }
+
+    #[test]
+    #[ignore = "overwrites the real system clipboard; run with cargo test -- --ignored"]
+    fn no_cloud_write_reads_back() {
+        let mut cb = SystemClipboard::new().unwrap();
+        let saved = cb.read_text().ok();
+        cb.write_text_no_cloud("pv16-no-cloud ไทย").unwrap();
+        assert_eq!(cb.read_text().unwrap(), "pv16-no-cloud ไทย");
         if let Some(prev) = saved {
             let _ = cb.write_text(&prev);
         }

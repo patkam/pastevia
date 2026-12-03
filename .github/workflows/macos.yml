@@ -1,0 +1,73 @@
+name: macos
+
+on:
+  push:
+    paths:
+      - "src-core/**"
+      - "src-app/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/macos.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    runs-on: macos-14
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt, llvm-tools-preview
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-core
+      - name: environment
+        run: sw_vers && uname -m && rustc --version && node --version
+      - name: pnpm install
+        run: pnpm install --frozen-lockfile
+      - name: pnpm lint
+        run: pnpm lint
+      - name: pnpm test
+        run: pnpm test
+      - name: pnpm build
+        run: pnpm build
+      - name: cargo fmt
+        working-directory: src-core
+        run: cargo fmt --check
+      - name: cargo clippy
+        working-directory: src-core
+        run: cargo clippy --all-targets -- -D warnings
+      - name: cargo test
+        working-directory: src-core
+        run: cargo test
+      - name: cargo test ignored
+        working-directory: src-core
+        timeout-minutes: 10
+        run: cargo test -- --ignored --test-threads=1
+      - name: cargo cov
+        working-directory: src-core
+        run: cargo cov
+      - name: tauri build dmg
+        timeout-minutes: 20
+        run: pnpm tauri build --bundles dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pastevia-macos-dmg
+          path: src-core/target/release/bundle/dmg/*.dmg
+          if-no-files-found: error

@@ -47,8 +47,8 @@ struct Receiver(Result<(), String>);
 const RECEIVER_UNAVAILABLE: &str = "receiver unavailable";
 const AUTO_SYNC_UNAVAILABLE: &str = "auto sync unavailable";
 
-#[cfg(windows)]
-struct Watcher(Mutex<Option<watcher::WindowsWatcher>>);
+#[cfg(any(windows, target_os = "macos"))]
+struct Watcher(Mutex<Option<watcher::PlatformWatcher>>);
 
 struct Outgoing(Arc<watch::Sender<Option<String>>>);
 
@@ -67,8 +67,19 @@ fn current_name(name: &DeviceName) -> String {
         .clone()
 }
 
+#[cfg(not(target_os = "macos"))]
 fn computer_name() -> String {
     commands::display_name(std::env::var("COMPUTERNAME").ok())
+}
+
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+fn computer_name() -> String {
+    commands::display_name(
+        objc2_foundation::NSHost::currentHost()
+            .localizedName()
+            .map(|s| s.to_string()),
+    )
 }
 
 #[tauri::command]
@@ -175,7 +186,7 @@ fn list_incoming(
     receiver.0.clone().map(|()| inbox.list())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn switch_auto_sync(app: &AppHandle, on: bool) -> Result<(), String> {
     let autosync = app.state::<Arc<AutoSync>>();
     let store = app.state::<SettingsStore>();
@@ -199,7 +210,7 @@ fn switch_auto_sync(app: &AppHandle, on: bool) -> Result<(), String> {
             Arc::clone(&autosync),
             Arc::clone(&app.state::<Outgoing>().0),
         );
-        let Ok(w) = watcher::WindowsWatcher::start(move |text| {
+        let Ok(w) = watcher::PlatformWatcher::start(move |text| {
             if a.outgoing(&text) {
                 tx.send_replace(Some(text));
             }
@@ -220,7 +231,7 @@ fn switch_auto_sync(app: &AppHandle, on: bool) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn switch_auto_sync(app: &AppHandle, on: bool) -> Result<(), String> {
     app.state::<Arc<AutoSync>>().set_on(false);
     if on {
@@ -391,7 +402,7 @@ fn show_main(app: &AppHandle) {
 }
 
 fn shutdown(app: &AppHandle) {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if let Some(w) = app
         .state::<Watcher>()
         .0
@@ -481,7 +492,15 @@ fn load_trust(data_dir: Option<&Path>) -> Result<Trust, String> {
             dir.join("peers.json"),
         )
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        use keystore::keychain::{IDENTITY_ACCOUNT, IDENTITY_SERVICE, KeychainStore};
+        commands::load_trust(
+            &KeychainStore::new(IDENTITY_SERVICE, IDENTITY_ACCOUNT),
+            dir.join("peers.json"),
+        )
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     Err("key store unavailable".to_owned())
 }
 
@@ -530,7 +549,7 @@ pub fn run() {
             }));
             app.manage(Outgoing(Arc::new(tx)));
             app.manage(autosync);
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             app.manage(Watcher(Mutex::new(None)));
             app.manage(inbox);
             app.manage(TrustState(trust));

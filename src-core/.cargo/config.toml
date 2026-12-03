@@ -1,2 +1,2 @@
 [alias]
-cov = ["llvm-cov", "--fail-under-lines", "95", "--ignore-filename-regex", '(main|lib)\.rs$|clipboard.system\.rs$|watcher.win32\.rs$|discovery.mdns\.rs$|keystore.credential\.rs$']
+cov = ["llvm-cov", "--fail-under-lines", "95", "--ignore-filename-regex", '(main|lib)\.rs$|clipboard.system\.rs$|watcher.win32\.rs$|watcher.mac\.rs$|keystore.keychain\.rs$|discovery.mdns\.rs$|keystore.credential\.rs$']
