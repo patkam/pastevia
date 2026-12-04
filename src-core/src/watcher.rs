@@ -47,12 +47,12 @@ const CONCEALED_TYPES: [&str; 2] = [
 ];
 
 pub fn poll_changes(
+    mut last: isize,
     mut count: impl FnMut() -> isize,
     every: Duration,
     stop: &AtomicBool,
     signal: Sender<()>,
 ) {
-    let mut last = count();
     while !stop.load(Ordering::Relaxed) {
         thread::sleep(every);
         let now = count();
@@ -229,12 +229,13 @@ mod tests {
         assert_eq!(QUIET, Duration::from_millis(150));
     }
 
-    fn poll(counts: Vec<isize>) -> usize {
+    fn poll(baseline: isize, counts: Vec<isize>) -> usize {
         let stop = std::sync::atomic::AtomicBool::new(false);
         let (tx, rx) = mpsc::channel();
         let mut left = counts.into_iter();
-        let mut last = 0;
+        let mut last = baseline;
         poll_changes(
+            baseline,
             || match left.next() {
                 Some(c) => {
                     last = c;
@@ -259,27 +260,32 @@ mod tests {
 
     #[test]
     fn count_change_gives_one_signal() {
-        assert_eq!(poll(vec![1, 1, 2, 2, 2]), 1);
+        assert_eq!(poll(1, vec![1, 2, 2, 2]), 1);
     }
 
     #[test]
     fn count_jump_gives_one_signal() {
-        assert_eq!(poll(vec![1, 5]), 1);
+        assert_eq!(poll(1, vec![5]), 1);
     }
 
     #[test]
     fn each_change_signals() {
-        assert_eq!(poll(vec![1, 2, 2, 3]), 2);
+        assert_eq!(poll(1, vec![2, 2, 3]), 2);
     }
 
     #[test]
-    fn first_read_is_baseline() {
-        assert_eq!(poll(vec![7, 7, 7]), 0);
+    fn unchanged_count_gives_no_signal() {
+        assert_eq!(poll(7, vec![7, 7]), 0);
+    }
+
+    #[test]
+    fn change_before_the_first_poll_signals() {
+        assert_eq!(poll(7, vec![8, 8]), 1);
     }
 
     #[test]
     fn poll_stops_when_flag_set() {
-        assert_eq!(poll(vec![]), 0);
+        assert_eq!(poll(0, vec![]), 0);
     }
 
     #[test]
@@ -289,6 +295,7 @@ mod tests {
         drop(rx);
         let mut n = 0;
         poll_changes(
+            0,
             || {
                 n += 1;
                 n
@@ -297,7 +304,7 @@ mod tests {
             &stop,
             tx,
         );
-        assert_eq!(n, 2);
+        assert_eq!(n, 1);
     }
 
     #[test]

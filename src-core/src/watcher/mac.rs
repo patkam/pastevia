@@ -19,8 +19,9 @@ impl MacWatcher {
         let stop = Arc::new(AtomicBool::new(false));
         let (signal_tx, signal_rx) = mpsc::channel();
         let flag = Arc::clone(&stop);
+        let baseline = change_count();
         let poller = thread::Builder::new()
-            .spawn(move || poll_changes(change_count, POLL_EVERY, &flag, signal_tx))
+            .spawn(move || poll_changes(baseline, change_count, POLL_EVERY, &flag, signal_tx))
             .map_err(|_| START_FAILED)?;
         let debouncer = thread::Builder::new()
             .spawn(move || debounce(signal_rx, QUIET, read_unless_concealed, on_change));
