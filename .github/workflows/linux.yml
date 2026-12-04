@@ -76,6 +76,8 @@ jobs:
       - name: cargo cov
         working-directory: src-core
         run: cargo cov
+      - name: free disk for release build
+        run: rm -rf src-core/target/debug src-core/target/llvm-cov-target && df -h .
       - name: tauri build deb appimage
         timeout-minutes: 20
         run: pnpm tauri build --bundles deb,appimage
