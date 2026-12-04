@@ -73,7 +73,11 @@ impl Drop for LinuxWatcher {
 
 fn read_unless_secret(wayland: bool) -> Result<Option<String>, ClipboardError> {
     let clear = || {
-        let types = if wayland { wl::types() } else { x11::types() };
+        let types = if wayland {
+            wl::types()
+        } else {
+            x11::types().ok()
+        };
         types.is_some_and(|t| !has_secret_hint(t.iter().map(String::as_str)))
     };
     if !clear() {
@@ -210,38 +214,57 @@ mod x11 {
         }
     }
 
-    pub fn types() -> Option<Vec<String>> {
-        let (conn, screen) = x11rb::connect(None).ok()?;
-        let win = hidden_window(&conn, screen)?;
-        let clipboard = atom(&conn, b"CLIPBOARD")?;
-        let targets = atom(&conn, b"TARGETS")?;
-        let prop = atom(&conn, b"PASTEVIA_TARGETS")?;
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum TypesError {
+        Connect,
+        Window,
+        Atom,
+        Request,
+        Timeout { owner: u32 },
+        Property,
+        Format,
+    }
+
+    pub fn types() -> Result<Vec<String>, TypesError> {
+        let (conn, screen) = x11rb::connect(None).map_err(|_| TypesError::Connect)?;
+        let win = hidden_window(&conn, screen).ok_or(TypesError::Window)?;
+        let clipboard = atom(&conn, b"CLIPBOARD").ok_or(TypesError::Atom)?;
+        let targets = atom(&conn, b"TARGETS").ok_or(TypesError::Atom)?;
+        let prop = atom(&conn, b"PASTEVIA_TARGETS").ok_or(TypesError::Atom)?;
         conn.convert_selection(win, clipboard, targets, prop, CURRENT_TIME)
-            .ok()?;
-        conn.flush().ok()?;
+            .map_err(|_| TypesError::Request)?;
+        conn.flush().map_err(|_| TypesError::Request)?;
         let deadline = Instant::now() + Duration::from_secs(1);
         let property = loop {
-            match conn.poll_for_event().ok()? {
+            match conn.poll_for_event().map_err(|_| TypesError::Request)? {
                 Some(Event::SelectionNotify(e)) if e.requestor == win => break e.property,
                 Some(_) => {}
-                None if Instant::now() > deadline => return None,
+                None if Instant::now() > deadline => {
+                    let owner = conn
+                        .get_selection_owner(clipboard)
+                        .ok()
+                        .and_then(|c| c.reply().ok())
+                        .map_or(NONE, |r| r.owner);
+                    return Err(TypesError::Timeout { owner });
+                }
                 None => thread::sleep(Duration::from_millis(5)),
             }
         };
         if property == NONE {
-            return Some(Vec::new());
+            return Ok(Vec::new());
         }
         let reply = conn
             .get_property(true, win, prop, AtomEnum::ATOM, 0, 1024)
-            .ok()?
-            .reply()
-            .ok()?;
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .ok_or(TypesError::Property)?;
         let names = reply
-            .value32()?
+            .value32()
+            .ok_or(TypesError::Format)?
             .filter_map(|a| conn.get_atom_name(a).ok()?.reply().ok())
             .map(|r| String::from_utf8_lossy(&r.name).into_owned())
             .collect();
-        Some(names)
+        Ok(names)
     }
 }
 
@@ -496,7 +519,7 @@ mod tests {
         });
     }
 
-    fn offer_x11_targets(names: &'static [&'static str]) -> JoinHandle<()> {
+    fn offer_x11_targets(names: &'static [&'static str]) -> (JoinHandle<Vec<u32>>, Sender<()>) {
         use x11rb::connection::Connection;
         use x11rb::protocol::Event;
         use x11rb::protocol::xproto::{
@@ -505,6 +528,7 @@ mod tests {
         };
         use x11rb::wrapper::ConnectionExt as _;
         let (ready_tx, ready_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
         let owner = thread::spawn(move || {
             let (conn, screen) = x11rb::connect(None).unwrap();
             let root = conn.setup().roots[screen].root;
@@ -542,8 +566,9 @@ mod tests {
                 .unwrap();
             assert_eq!(owner.owner, win);
             ready_tx.send(()).unwrap();
+            let mut served = Vec::new();
             let deadline = Instant::now() + Duration::from_secs(3);
-            while Instant::now() < deadline {
+            while Instant::now() < deadline && done_rx.try_recv().is_err() {
                 match conn.poll_for_event().unwrap() {
                     Some(Event::SelectionRequest(e)) if e.target == targets => {
                         conn.change_property32(
@@ -566,15 +591,16 @@ mod tests {
                         conn.send_event(false, e.requestor, EventMask::NO_EVENT, reply)
                             .unwrap();
                         conn.flush().unwrap();
-                        return;
+                        served.push(e.requestor);
                     }
                     Some(_) => {}
                     None => thread::sleep(Duration::from_millis(5)),
                 }
             }
+            served
         });
         ready_rx.recv().unwrap();
-        owner
+        (owner, done_tx)
     }
 
     #[test]
@@ -583,9 +609,12 @@ mod tests {
         if on_wayland() || !set("DISPLAY") {
             return;
         }
-        let owner = offer_x11_targets(&["UTF8_STRING", crate::watcher::SECRET_HINT]);
-        let types = x11::types().unwrap();
-        owner.join().unwrap();
+        let (owner, done) = offer_x11_targets(&["UTF8_STRING", crate::watcher::SECRET_HINT]);
+        let types = x11::types();
+        let _ = done.send(());
+        let served = owner.join().unwrap();
+        let types = types
+            .unwrap_or_else(|e| panic!("x11::types failed: {e:?}; requests served: {served:?}"));
         assert!(types.iter().any(|t| t == "UTF8_STRING"));
         assert!(has_secret_hint(types.iter().map(String::as_str)));
     }
