@@ -82,4 +82,26 @@ mod tests {
             let _ = cb.write_text(&prev);
         }
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "overwrites the real system clipboard; run with cargo test -- --ignored"]
+    fn received_text_outlives_writer() {
+        let owner = SystemClipboard::new().unwrap();
+        SystemClipboard::new()
+            .unwrap()
+            .write_text_no_cloud("pv17-owner")
+            .unwrap();
+        let wayland = std::env::var("WAYLAND_DISPLAY").is_ok_and(|v| !v.is_empty());
+        let out = if wayland {
+            std::process::Command::new("wl-paste").arg("-n").output()
+        } else {
+            std::process::Command::new("xclip")
+                .args(["-o", "-selection", "clipboard"])
+                .output()
+        }
+        .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "pv17-owner");
+        drop(owner);
+    }
 }

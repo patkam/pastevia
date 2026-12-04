@@ -4,10 +4,14 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
 
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(windows)]
 mod win32;
+#[cfg(target_os = "linux")]
+pub use linux::LinuxWatcher as PlatformWatcher;
 #[cfg(target_os = "macos")]
 pub use mac::MacWatcher as PlatformWatcher;
 #[cfg(windows)]
@@ -63,6 +67,58 @@ pub fn poll_changes(
 
 pub fn is_concealed<'a>(types: impl IntoIterator<Item = &'a str>) -> bool {
     types.into_iter().any(|t| CONCEALED_TYPES.contains(&t))
+}
+
+pub struct Probe {
+    pub wayland_display: bool,
+    pub display: bool,
+    pub data_control: bool,
+    pub xfixes: bool,
+    pub xwayland: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Session {
+    X11,
+    Wayland,
+    NotSupported,
+}
+
+pub fn detect(p: &Probe) -> Session {
+    if p.wayland_display {
+        if p.data_control {
+            Session::Wayland
+        } else {
+            Session::NotSupported
+        }
+    } else if p.display && p.xfixes && !p.xwayland {
+        Session::X11
+    } else {
+        Session::NotSupported
+    }
+}
+
+pub fn looks_like_xwayland<'a>(
+    extension: bool,
+    outputs: impl IntoIterator<Item = &'a str>,
+) -> bool {
+    extension || outputs.into_iter().any(|o| o.starts_with("XWAYLAND"))
+}
+
+pub const SECRET_HINT: &str = "x-kde-passwordManagerHint";
+
+pub fn has_secret_hint<'a>(types: impl IntoIterator<Item = &'a str>) -> bool {
+    types.into_iter().any(|t| t == SECRET_HINT)
+}
+
+pub const NOT_SUPPORTED: ClipboardError = ClipboardError::Unavailable("desktop not supported");
+
+pub fn start_error(e: &ClipboardError) -> &'static str {
+    if *e == NOT_SUPPORTED {
+        "auto sync not supported"
+    } else {
+        "auto sync unavailable"
+    }
 }
 
 pub fn is_sensitive(
@@ -267,5 +323,80 @@ mod tests {
         assert!(is_sensitive(false, None, Some(0)));
         assert!(!is_sensitive(false, None, None));
         assert!(!is_sensitive(false, Some(1), Some(1)));
+    }
+
+    fn probe(wayland: bool, display: bool, dc: bool, xfixes: bool, xwayland: bool) -> Probe {
+        Probe {
+            wayland_display: wayland,
+            display,
+            data_control: dc,
+            xfixes,
+            xwayland,
+        }
+    }
+
+    #[test]
+    fn detect_rules() {
+        assert_eq!(
+            detect(&probe(true, false, true, false, false)),
+            Session::Wayland
+        );
+        assert_eq!(
+            detect(&probe(true, true, true, true, true)),
+            Session::Wayland
+        );
+        assert_eq!(
+            detect(&probe(true, true, false, true, false)),
+            Session::NotSupported
+        );
+        assert_eq!(
+            detect(&probe(false, true, false, true, false)),
+            Session::X11
+        );
+        assert_eq!(
+            detect(&probe(false, true, false, true, true)),
+            Session::NotSupported
+        );
+        assert_eq!(
+            detect(&probe(false, true, true, false, false)),
+            Session::NotSupported
+        );
+        assert_eq!(
+            detect(&probe(false, false, false, false, false)),
+            Session::NotSupported
+        );
+    }
+
+    #[test]
+    fn secret_hint_rules() {
+        assert!(!has_secret_hint(["text/plain;charset=utf-8"]));
+        assert!(!has_secret_hint([]));
+        assert!(has_secret_hint([
+            "text/plain;charset=utf-8",
+            "x-kde-passwordManagerHint"
+        ]));
+        assert_eq!(SECRET_HINT, "x-kde-passwordManagerHint");
+    }
+
+    #[test]
+    fn start_error_messages() {
+        assert_eq!(start_error(&NOT_SUPPORTED), "auto sync not supported");
+        assert_eq!(
+            start_error(&ClipboardError::Unavailable("watcher start failed")),
+            "auto sync unavailable"
+        );
+        assert_eq!(
+            start_error(&ClipboardError::Unavailable("not supported")),
+            "auto sync unavailable"
+        );
+    }
+
+    #[test]
+    fn xwayland_signs() {
+        assert!(looks_like_xwayland(true, []));
+        assert!(looks_like_xwayland(false, ["XWAYLAND0"]));
+        assert!(looks_like_xwayland(false, ["HDMI-1", "XWAYLAND1"]));
+        assert!(!looks_like_xwayland(false, ["HDMI-1", "screen"]));
+        assert!(!looks_like_xwayland(false, []));
     }
 }

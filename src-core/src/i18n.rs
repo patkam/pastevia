@@ -36,11 +36,19 @@ impl Lang {
     }
 
     pub fn from_tag(tag: &str) -> Self {
-        if tag == "th" || tag.starts_with("th-") {
+        if tag.split(['-', '_', '.', '@']).next() == Some("th") {
             Self::Th
         } else {
             Self::En
         }
+    }
+
+    pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Self {
+        ["LC_ALL", "LC_MESSAGES", "LANG"]
+            .into_iter()
+            .filter_map(get)
+            .find(|v| !v.is_empty())
+            .map_or(Self::En, |v| Self::from_tag(&v))
     }
 
     pub fn system() -> Self {
@@ -56,7 +64,11 @@ impl Lang {
                 .firstObject()
                 .map_or(Self::En, |tag| Self::from_tag(&tag.to_string()))
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(target_os = "linux")]
+        {
+            Self::from_env(|k| std::env::var(k).ok())
+        }
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         Self::En
     }
 
@@ -112,6 +124,43 @@ mod tests {
         for en in ["en-US", "", "tha", "TH", "the"] {
             assert_eq!(Lang::from_tag(en), Lang::En, "{en}");
         }
+    }
+
+    #[test]
+    fn from_tag_accepts_posix_locales() {
+        for th in ["th_TH.UTF-8", "th_TH", "th_TH@latin", "th.UTF-8"] {
+            assert_eq!(Lang::from_tag(th), Lang::Th, "{th}");
+        }
+        for en in ["C", "POSIX", "en_US.UTF-8", "thx", "thx_TH"] {
+            assert_eq!(Lang::from_tag(en), Lang::En, "{en}");
+        }
+    }
+
+    fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        move |k| {
+            pairs
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| (*v).to_owned())
+        }
+    }
+
+    #[test]
+    fn from_env_order() {
+        assert_eq!(
+            Lang::from_env(env(&[("LC_ALL", "th_TH.UTF-8"), ("LANG", "en_US.UTF-8")])),
+            Lang::Th
+        );
+        assert_eq!(
+            Lang::from_env(env(&[
+                ("LC_ALL", ""),
+                ("LC_MESSAGES", "en_US"),
+                ("LANG", "th_TH")
+            ])),
+            Lang::En
+        );
+        assert_eq!(Lang::from_env(env(&[("LANG", "th_TH.UTF-8")])), Lang::Th);
+        assert_eq!(Lang::from_env(env(&[])), Lang::En);
     }
 
     #[test]

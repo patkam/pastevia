@@ -1,0 +1,92 @@
+name: linux
+
+on:
+  push:
+    paths:
+      - "src-core/**"
+      - "src-app/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/linux.yml"
+      - ".github/scripts/linux-session.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt, llvm-tools-preview
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-core
+      - name: system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev xvfb sway weston gnome-keyring dbus-x11 xclip wl-clipboard
+      - name: environment
+        run: lsb_release -ds && uname -m && rustc --version && node --version
+      - name: pnpm install
+        run: pnpm install --frozen-lockfile
+      - name: pnpm lint
+        run: pnpm lint
+      - name: pnpm test
+        run: pnpm test
+      - name: pnpm build
+        run: pnpm build
+      - name: cargo fmt
+        working-directory: src-core
+        run: cargo fmt --check
+      - name: cargo clippy
+        working-directory: src-core
+        run: cargo clippy --all-targets -- -D warnings
+      - name: cargo test
+        working-directory: src-core
+        run: cargo test
+      - name: cargo test ignored x11
+        working-directory: src-core
+        timeout-minutes: 10
+        run: bash ../.github/scripts/linux-session.sh x11 cargo test -- --ignored --test-threads=1 --skip start_says_not_supported
+      - name: cargo test ignored wayland data-control (sway)
+        working-directory: src-core
+        timeout-minutes: 10
+        run: bash ../.github/scripts/linux-session.sh sway cargo test -- --ignored --test-threads=1 --skip start_says_not_supported
+      - name: cargo test ignored wayland without data-control (weston)
+        working-directory: src-core
+        timeout-minutes: 10
+        run: bash ../.github/scripts/linux-session.sh weston cargo test -- --ignored --exact watcher::linux::tests::start_says_not_supported
+      - name: free disk for coverage build
+        run: rm -rf src-core/target/debug && df -h .
+      - name: cargo cov
+        working-directory: src-core
+        run: cargo cov
+      - name: free disk for release build
+        run: rm -rf src-core/target/llvm-cov-target && df -h .
+      - name: tauri build deb appimage
+        timeout-minutes: 20
+        run: pnpm tauri build --bundles deb,appimage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pastevia-linux
+          path: |
+            src-core/target/release/bundle/deb/*.deb
+            src-core/target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error
