@@ -13,7 +13,8 @@ const LISTEN_EVERY: Duration = Duration::from_millis(100);
 
 pub struct LinuxWatcher {
     stop: Arc<AtomicBool>,
-    threads: Vec<JoinHandle<()>>,
+    listener: Option<JoinHandle<()>>,
+    _debouncer: JoinHandle<()>,
 }
 
 fn set(name: &str) -> bool {
@@ -51,7 +52,8 @@ impl LinuxWatcher {
         let debouncer = thread::spawn(move || debounce(signal_rx, QUIET, read, on_change));
         Ok(Self {
             stop,
-            threads: vec![listener, debouncer],
+            listener: Some(listener),
+            _debouncer: debouncer,
         })
     }
 
@@ -63,11 +65,8 @@ impl LinuxWatcher {
 impl Drop for LinuxWatcher {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        let me = thread::current().id();
-        for t in self.threads.drain(..) {
-            if t.thread().id() != me {
-                let _ = t.join();
-            }
+        if let Some(listener) = self.listener.take() {
+            let _ = listener.join();
         }
     }
 }
@@ -495,6 +494,107 @@ mod tests {
             );
             w.stop();
         });
+    }
+
+    fn offer_x11_targets(names: &'static [&'static str]) -> JoinHandle<()> {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::Event;
+        use x11rb::protocol::xproto::{
+            AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode,
+            SELECTION_NOTIFY_EVENT, SelectionNotifyEvent, WindowClass,
+        };
+        use x11rb::wrapper::ConnectionExt as _;
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let owner = thread::spawn(move || {
+            let (conn, screen) = x11rb::connect(None).unwrap();
+            let root = conn.setup().roots[screen].root;
+            let win = conn.generate_id().unwrap();
+            conn.create_window(
+                x11rb::COPY_DEPTH_FROM_PARENT,
+                win,
+                root,
+                0,
+                0,
+                1,
+                1,
+                0,
+                WindowClass::INPUT_ONLY,
+                x11rb::COPY_FROM_PARENT,
+                &CreateWindowAux::new(),
+            )
+            .unwrap();
+            let atom = |n: &str| {
+                conn.intern_atom(false, n.as_bytes())
+                    .unwrap()
+                    .reply()
+                    .unwrap()
+                    .atom
+            };
+            let clipboard = atom("CLIPBOARD");
+            let targets = atom("TARGETS");
+            let offered: Vec<u32> = names.iter().map(|n| atom(n)).collect();
+            conn.set_selection_owner(win, clipboard, x11rb::CURRENT_TIME)
+                .unwrap();
+            conn.flush().unwrap();
+            ready_tx.send(()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                match conn.poll_for_event().unwrap() {
+                    Some(Event::SelectionRequest(e)) if e.target == targets => {
+                        conn.change_property32(
+                            PropMode::REPLACE,
+                            e.requestor,
+                            e.property,
+                            AtomEnum::ATOM,
+                            &offered,
+                        )
+                        .unwrap();
+                        let reply = SelectionNotifyEvent {
+                            response_type: SELECTION_NOTIFY_EVENT,
+                            sequence: 0,
+                            time: e.time,
+                            requestor: e.requestor,
+                            selection: e.selection,
+                            target: e.target,
+                            property: e.property,
+                        };
+                        conn.send_event(false, e.requestor, EventMask::NO_EVENT, reply)
+                            .unwrap();
+                        conn.flush().unwrap();
+                        return;
+                    }
+                    Some(_) => {}
+                    None => thread::sleep(Duration::from_millis(5)),
+                }
+            }
+        });
+        ready_rx.recv().unwrap();
+        owner
+    }
+
+    #[test]
+    #[ignore = "uses the real X11 clipboard"]
+    fn x11_types_lists_offered_targets() {
+        if on_wayland() || !set("DISPLAY") {
+            return;
+        }
+        let owner = offer_x11_targets(&["UTF8_STRING", crate::watcher::SECRET_HINT]);
+        let types = x11::types().unwrap();
+        owner.join().unwrap();
+        assert!(types.iter().any(|t| t == "UTF8_STRING"));
+        assert!(has_secret_hint(types.iter().map(String::as_str)));
+    }
+
+    #[test]
+    fn stop_does_not_wait_for_a_stuck_read() {
+        let w = LinuxWatcher {
+            stop: Arc::new(AtomicBool::new(false)),
+            listener: Some(thread::spawn(|| {})),
+            _debouncer: thread::spawn(|| thread::sleep(Duration::from_secs(3))),
+        };
+        let started = Instant::now();
+        w.stop();
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 
     #[test]
