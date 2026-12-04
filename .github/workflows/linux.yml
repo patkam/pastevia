@@ -73,11 +73,13 @@ jobs:
         working-directory: src-core
         timeout-minutes: 10
         run: bash ../.github/scripts/linux-session.sh weston cargo test -- --ignored --exact watcher::linux::tests::start_says_not_supported
+      - name: free disk for coverage build
+        run: rm -rf src-core/target/debug && df -h .
       - name: cargo cov
         working-directory: src-core
         run: cargo cov
       - name: free disk for release build
-        run: rm -rf src-core/target/debug src-core/target/llvm-cov-target && df -h .
+        run: rm -rf src-core/target/llvm-cov-target && df -h .
       - name: tauri build deb appimage
         timeout-minutes: 20
         run: pnpm tauri build --bundles deb,appimage
