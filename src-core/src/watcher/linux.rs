@@ -535,7 +535,12 @@ mod tests {
             let offered: Vec<u32> = names.iter().map(|n| atom(n)).collect();
             conn.set_selection_owner(win, clipboard, x11rb::CURRENT_TIME)
                 .unwrap();
-            conn.flush().unwrap();
+            let owner = conn
+                .get_selection_owner(clipboard)
+                .unwrap()
+                .reply()
+                .unwrap();
+            assert_eq!(owner.owner, win);
             ready_tx.send(()).unwrap();
             let deadline = Instant::now() + Duration::from_secs(3);
             while Instant::now() < deadline {
