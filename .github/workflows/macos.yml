@@ -2,6 +2,8 @@ name: macos
 
 on:
   push:
+    branches-ignore:
+      - pv-17-linux
     paths:
       - "src-core/**"
       - "src-app/**"

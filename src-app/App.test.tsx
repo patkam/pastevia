@@ -666,6 +666,17 @@ describe("auto sync", () => {
     expect(box()).not.toBeChecked();
   });
 
+  it("shows not-supported message when auto sync is not supported", async () => {
+    handlers.set_auto_sync = reject("auto sync not supported");
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(box());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "เดสก์ท็อปนี้ไม่รองรับ Auto Sync — ส่ง/รับเองได้ตามปกติ",
+    );
+    expect(box()).not.toBeChecked();
+  });
+
   it("pauses and resumes a paired device", async () => {
     handlers.list_paired = () => [{ id: ID, name: "PC-2" }];
     handlers.set_paused = () => undefined;

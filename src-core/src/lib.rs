@@ -47,10 +47,15 @@ struct Receiver(Result<(), String>);
 const RECEIVER_UNAVAILABLE: &str = "receiver unavailable";
 const AUTO_SYNC_UNAVAILABLE: &str = "auto sync unavailable";
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 struct Watcher(Mutex<Option<watcher::PlatformWatcher>>);
 
 struct Outgoing(Arc<watch::Sender<Option<String>>>);
+
+#[cfg(target_os = "linux")]
+struct ClipboardOwner {
+    _clipboard: Mutex<Option<SystemClipboard>>,
+}
 
 fn trusted(state: &TrustState) -> Result<&Trust, String> {
     state.0.as_ref().map_err(Clone::clone)
@@ -67,7 +72,12 @@ fn current_name(name: &DeviceName) -> String {
         .clone()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+fn computer_name() -> String {
+    commands::display_name(std::fs::read_to_string("/proc/sys/kernel/hostname").ok())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn computer_name() -> String {
     commands::display_name(std::env::var("COMPUTERNAME").ok())
 }
@@ -188,7 +198,7 @@ fn list_incoming(
     receiver.0.clone().map(|()| inbox.list())
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn switch_auto_sync(app: &AppHandle, on: bool) -> Result<(), String> {
     let autosync = app.state::<Arc<AutoSync>>();
     let store = app.state::<SettingsStore>();
@@ -212,15 +222,17 @@ fn switch_auto_sync(app: &AppHandle, on: bool) -> Result<(), String> {
             Arc::clone(&autosync),
             Arc::clone(&app.state::<Outgoing>().0),
         );
-        let Ok(w) = watcher::PlatformWatcher::start(move |text| {
+        match watcher::PlatformWatcher::start(move |text| {
             if a.outgoing(&text) {
                 tx.send_replace(Some(text));
             }
-        }) else {
-            autosync.set_start_failed(true);
-            return Err(AUTO_SYNC_UNAVAILABLE.to_owned());
-        };
-        *running = Some(w);
+        }) {
+            Ok(w) => *running = Some(w),
+            Err(e) => {
+                autosync.set_start_failed(true);
+                return Err(watcher::start_error(&e).to_owned());
+            }
+        }
     }
     if let Err(e) = store.update(|s| s.auto_sync = true) {
         if started && let Some(w) = running.take() {
@@ -233,7 +245,7 @@ fn switch_auto_sync(app: &AppHandle, on: bool) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn switch_auto_sync(app: &AppHandle, on: bool) -> Result<(), String> {
     app.state::<Arc<AutoSync>>().set_on(false);
     if on {
@@ -404,7 +416,7 @@ fn show_main(app: &AppHandle) {
 }
 
 fn shutdown(app: &AppHandle) {
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     if let Some(w) = app
         .state::<Watcher>()
         .0
@@ -502,7 +514,15 @@ fn load_trust(data_dir: Option<&Path>) -> Result<Trust, String> {
             dir.join("peers.json"),
         )
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        use keystore::secret_service::{IDENTITY_ACCOUNT, IDENTITY_SERVICE, SecretServiceStore};
+        commands::load_trust(
+            &SecretServiceStore::new(IDENTITY_SERVICE, IDENTITY_ACCOUNT),
+            dir.join("peers.json"),
+        )
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     Err("key store unavailable".to_owned())
 }
 
@@ -551,8 +571,12 @@ pub fn run() {
             }));
             app.manage(Outgoing(Arc::new(tx)));
             app.manage(autosync);
-            #[cfg(any(windows, target_os = "macos"))]
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             app.manage(Watcher(Mutex::new(None)));
+            #[cfg(target_os = "linux")]
+            app.manage(ClipboardOwner {
+                _clipboard: Mutex::new(SystemClipboard::new().ok()),
+            });
             app.manage(inbox);
             app.manage(TrustState(trust));
             app.manage(PairingSession::new(PAIR_PORT));

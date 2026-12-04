@@ -88,6 +88,7 @@ const th = {
     "invalid device id": "รหัสอุปกรณ์ไม่ถูกต้อง",
     "send failed": "ส่งไม่สำเร็จ",
     "auto sync unavailable": "เปิด Auto Sync ไม่ได้",
+    "auto sync not supported": "เดสก์ท็อปนี้ไม่รองรับ Auto Sync — ส่ง/รับเองได้ตามปกติ",
     "invalid device name": "ชื่ออุปกรณ์ต้องยาว 1–64 ตัวอักษร",
     "settings not saved": "บันทึกการตั้งค่าไม่ได้",
     "invalid language": "ภาษาไม่ถูกต้อง",
@@ -208,6 +209,8 @@ const en: Messages = {
     "invalid device id": "Invalid device ID",
     "send failed": "Send failed",
     "auto sync unavailable": "Can't turn on Auto Sync",
+    "auto sync not supported":
+      "This desktop doesn't support Auto Sync — manual send and receive still work",
     "invalid device name": "Device name must be 1–64 characters",
     "settings not saved": "Settings not saved",
     "invalid language": "Unsupported language",
