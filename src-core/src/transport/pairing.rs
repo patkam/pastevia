@@ -659,15 +659,31 @@ mod tests {
             commit: [0; 32],
         };
         let script = async {
-            let (mut c1, mut c2) = tokio::join!(raw_client(addr), raw_client(addr));
-            write_msg(&mut c1.stream, &hello).await.unwrap();
-            write_msg(&mut c2.stream, &hello).await.unwrap();
-            let (r1, r2) = tokio::join!(read_msg(&mut c1.stream), read_msg(&mut c2.stream));
-            usize::from(r1.is_ok()) + usize::from(r2.is_ok())
+            let (s1, s2) = tokio::join!(served(addr, &hello), served(addr, &hello));
+            usize::from(s1) + usize::from(s2)
         };
         let pb = store();
-        let (_, served) = tokio::join!(wait_short(l, &mut mb, &pb), script);
-        assert_eq!(served, 1);
+        let (_, count) = tokio::join!(wait_short(l, &mut mb, &pb), script);
+        assert_eq!(count, 1);
+    }
+
+    async fn served(addr: SocketAddr, hello: &Msg) -> bool {
+        let id = Identity::generate();
+        let Ok(mut c) = dial_pairing(addr, &id, &Config::default()).await else {
+            return false;
+        };
+        write_msg(&mut c.stream, hello).await.is_ok() && read_msg(&mut c.stream).await.is_ok()
+    }
+
+    #[tokio::test]
+    async fn dial_to_a_closed_listener_is_not_served() {
+        let (_, l, addr) = armed().await;
+        drop(l);
+        let hello = Msg::Hello {
+            name: "a".into(),
+            commit: [0; 32],
+        };
+        assert!(!served(addr, &hello).await);
     }
 
     #[test]
