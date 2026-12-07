@@ -41,6 +41,17 @@ pub fn clipboard_error(label: &str) -> ClipboardError {
     }
 }
 
+pub fn text_reply(reply: serde_json::Value) -> Result<String, ClipboardError> {
+    #[derive(serde::Deserialize)]
+    struct TextReply {
+        text: Option<String>,
+    }
+    serde_json::from_value::<TextReply>(reply)
+        .map_err(|_| ClipboardError::Unavailable("unknown"))?
+        .text
+        .ok_or(ClipboardError::Empty)
+}
+
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "android")]
@@ -124,6 +135,24 @@ mod tests {
         assert_eq!(
             map_error(arboard::Error::ConversionFailure),
             ClipboardError::Unavailable("conversion failure")
+        );
+    }
+
+    #[test]
+    fn parses_plugin_text_reply() {
+        use serde_json::json;
+        assert_eq!(text_reply(json!({})), Err(ClipboardError::Empty));
+        assert_eq!(
+            text_reply(json!({ "text": null })),
+            Err(ClipboardError::Empty)
+        );
+        assert_eq!(
+            text_reply(json!({ "text": "ก\r\n😀" })),
+            Ok("ก\r\n😀".to_owned())
+        );
+        assert_eq!(
+            text_reply(json!({ "text": 5 })),
+            Err(ClipboardError::Unavailable("unknown"))
         );
     }
 

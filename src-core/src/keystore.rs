@@ -35,6 +35,16 @@ pub fn store_error(label: &str) -> StoreError {
     }
 }
 
+pub fn secret_reply(reply: serde_json::Value) -> Result<Option<Vec<u8>>, StoreError> {
+    #[derive(serde::Deserialize)]
+    struct SecretReply {
+        secret: Option<Vec<u8>>,
+    }
+    serde_json::from_value::<SecretReply>(reply)
+        .map(|r| r.secret)
+        .map_err(|_| StoreError::Io)
+}
+
 pub trait SecretStore {
     fn load(&self) -> Result<Option<Vec<u8>>, StoreError>;
     fn save(&self, secret: &[u8]) -> Result<(), StoreError>;
@@ -134,6 +144,26 @@ mod tests {
         };
         assert_eq!(load_or_create(&store).err(), Some(StoreError::Io));
         assert_eq!(store.load().unwrap(), None);
+    }
+
+    #[test]
+    fn parses_plugin_secret_reply() {
+        use serde_json::json;
+        assert_eq!(secret_reply(json!({})), Ok(None));
+        assert_eq!(secret_reply(json!({ "secret": null })), Ok(None));
+        assert_eq!(
+            secret_reply(json!({ "secret": [0, 255] })),
+            Ok(Some(vec![0, 255]))
+        );
+        assert_eq!(
+            secret_reply(json!({ "secret": [256] })),
+            Err(StoreError::Io)
+        );
+        assert_eq!(secret_reply(json!({ "secret": [-1] })), Err(StoreError::Io));
+        assert_eq!(
+            secret_reply(json!({ "secret": "AA==" })),
+            Err(StoreError::Io)
+        );
     }
 
     #[test]

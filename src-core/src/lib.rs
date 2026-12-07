@@ -12,7 +12,6 @@ pub mod sync;
 pub mod transport;
 pub mod watcher;
 
-use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -22,7 +21,7 @@ use std::time::Duration;
 use autosync::AutoSync;
 #[cfg(desktop)]
 use clipboard::SystemClipboard;
-use commands::{AutoSyncState, PairedDevice, Trust};
+use commands::{AutoSyncState, LastGood, PairedDevice, Trust};
 use discovery::{DEFAULT_PORT, Device, Discovery};
 use i18n::Lang;
 use pairing_session::{PAIR_PORT, PairingSession, Status};
@@ -61,9 +60,6 @@ struct Watcher(Mutex<Option<watcher::PlatformWatcher>>);
 
 #[cfg(desktop)]
 struct Outgoing(Arc<watch::Sender<Option<String>>>);
-
-#[derive(Default)]
-struct LastGood(Mutex<HashMap<String, SocketAddr>>);
 
 #[cfg(target_os = "linux")]
 struct ClipboardOwner {
@@ -195,8 +191,14 @@ fn list_paired(trust: State<TrustState>) -> Result<Vec<PairedDevice>, String> {
 }
 
 #[tauri::command]
-fn revoke_device(trust: State<TrustState>, id: String) -> Result<(), String> {
-    commands::revoke_from(&trusted(&trust)?.peers, &id)
+fn revoke_device(
+    trust: State<TrustState>,
+    last_good: State<LastGood>,
+    id: String,
+) -> Result<(), String> {
+    commands::revoke_from(&trusted(&trust)?.peers, &id)?;
+    last_good.forget(&id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -209,13 +211,7 @@ async fn send_text(
 ) -> Result<(), String> {
     let t = trusted(&trust)?;
     let devices = commands::list_from(&discovery.list);
-    let last = last_good
-        .0
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(&id)
-        .copied();
-    let (fp, addrs) = commands::send_candidates(&t.peers, &devices, &id, last)?;
+    let (fp, addrs) = commands::send_candidates(&t.peers, &devices, &id, last_good.get(&id))?;
     let tls = Tls::pinned(&t.identity, t.peers.clone());
     let own_id = t.identity.device_id();
     let cfg = Config::default();
@@ -223,11 +219,7 @@ async fn send_text(
         sync::send_to(a, fp, &own_id, &tls, text.clone(), &cfg)
     })
     .await?;
-    last_good
-        .0
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(id, addr);
+    last_good.set(&id, addr);
     Ok(())
 }
 
@@ -738,16 +730,55 @@ fn run_code() -> String {
 
 #[cfg(test)]
 mod capability_tests {
+    use std::path::Path;
+
+    fn plugin_grants(dir: &Path) -> (usize, Vec<String>) {
+        let mut seen = 0;
+        let mut grants = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let file: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            for p in file["permissions"].as_array().unwrap() {
+                seen += 1;
+                let name = p
+                    .as_str()
+                    .or_else(|| p["identifier"].as_str())
+                    .unwrap_or_default();
+                if name.starts_with("pastevia:") {
+                    grants.push(name.to_owned());
+                }
+            }
+        }
+        (seen, grants)
+    }
+
     #[test]
     fn capability_grants_no_native_plugin_command() {
-        let file: serde_json::Value =
-            serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
-        let permissions = file["permissions"].as_array().unwrap();
-        assert!(!permissions.is_empty());
-        for p in permissions {
-            let name = p.as_str().unwrap();
-            assert!(!name.starts_with("pastevia:"), "{name}");
-        }
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let (seen, grants) = plugin_grants(&dir);
+        assert!(seen > 0);
+        assert_eq!(grants, Vec::<String>::new());
+    }
+
+    #[test]
+    fn plugin_grants_reads_every_file_and_object_entries() {
+        let dir = std::env::temp_dir().join(format!("pastevia-cap-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("default.json"),
+            r#"{"permissions":["core:default"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("mobile.json"),
+            r#"{"permissions":["pastevia:default",{"identifier":"pastevia:allow-read-text"}]}"#,
+        )
+        .unwrap();
+        let (seen, mut grants) = plugin_grants(&dir);
+        grants.sort();
+        assert_eq!(seen, 3);
+        assert_eq!(grants, ["pastevia:allow-read-text", "pastevia:default"]);
     }
 }
 
@@ -786,11 +817,28 @@ mod single_instance_tests {
             .split("tauri::Builder::default()")
             .nth(1)
             .expect("run() does not build with tauri::Builder::default()");
-        let first = chain.find(".plugin(").expect("run() registers no plugin");
         assert!(
-            chain[first..].starts_with(".plugin(tauri_plugin_single_instance::init("),
+            first_builder_call_is_single_instance(chain),
             "first builder call is not the single-instance plugin"
         );
+    }
+
+    fn first_builder_call_is_single_instance(chain: &str) -> bool {
+        let compact: String = chain.chars().filter(|c| !c.is_whitespace()).collect();
+        compact.starts_with(
+            ";#[cfg(desktop)]letbuilder=builder.plugin(tauri_plugin_single_instance::init(",
+        )
+    }
+
+    #[test]
+    fn a_call_before_single_instance_is_caught() {
+        let ok = ";\n    #[cfg(desktop)]\n    let builder = builder.plugin(tauri_plugin_single_instance::init(|a, _, _| {";
+        assert!(first_builder_call_is_single_instance(ok));
+        let setup_first = ";\n    let builder = builder.setup(|_| Ok(()));\n    #[cfg(desktop)]\n    let builder = builder.plugin(tauri_plugin_single_instance::init(";
+        assert!(!first_builder_call_is_single_instance(setup_first));
+        let chained =
+            "\n        .setup(|_| Ok(()))\n        .plugin(tauri_plugin_single_instance::init(";
+        assert!(!first_builder_call_is_single_instance(chained));
     }
 }
 

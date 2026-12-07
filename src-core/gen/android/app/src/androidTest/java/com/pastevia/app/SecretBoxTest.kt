@@ -3,6 +3,7 @@ package com.pastevia.app
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.io.IOException
 import java.security.KeyStore
 import kotlin.random.Random
 import org.junit.After
@@ -22,7 +23,8 @@ class SecretBoxTest {
 
     @After
     fun cleanUp() {
-        File(context.filesDir, fileName).delete()
+        File(context.filesDir, fileName).deleteRecursively()
+        File(context.filesDir, "$fileName.tmp").delete()
         KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(alias)
     }
 
@@ -56,5 +58,12 @@ class SecretBoxTest {
         file.writeBytes(bytes)
         assertThrows(CorruptSecret::class.java) { box.load() }
         assertArrayEquals(bytes, file.readBytes())
+    }
+
+    @Test
+    fun failed_save_removes_its_temp_file() {
+        File(context.filesDir, fileName).mkdir()
+        assertThrows(IOException::class.java) { box.save(Random.nextBytes(64)) }
+        assertFalse(File(context.filesDir, "$fileName.tmp").exists())
     }
 }

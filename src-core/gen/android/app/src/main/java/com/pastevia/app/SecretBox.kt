@@ -4,6 +4,8 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -37,9 +39,18 @@ class SecretBox(
     fun save(secret: ByteArray) {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, existingKey() ?: newKey())
+        val sealed = cipher.iv + cipher.doFinal(secret)
         val tmp = File(file.parentFile, file.name + ".tmp")
-        tmp.writeBytes(cipher.iv + cipher.doFinal(secret))
-        if (!tmp.renameTo(file)) throw java.io.IOException()
+        try {
+            FileOutputStream(tmp).use { out ->
+                out.write(sealed)
+                out.fd.sync()
+            }
+            if (!tmp.renameTo(file)) throw IOException()
+        } catch (e: IOException) {
+            tmp.delete()
+            throw e
+        }
     }
 
     private fun existingKey(): SecretKey? {

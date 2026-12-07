@@ -103,6 +103,27 @@ pub fn revoke_from(peers: &Peers, id: &str) -> Result<(), String> {
 
 pub const SEND_LIMIT: Duration = Duration::from_secs(10);
 
+#[derive(Default)]
+pub struct LastGood(Mutex<std::collections::HashMap<String, SocketAddr>>);
+
+impl LastGood {
+    fn map(&self) -> MutexGuard<'_, std::collections::HashMap<String, SocketAddr>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn get(&self, id: &str) -> Option<SocketAddr> {
+        self.map().get(id).copied()
+    }
+
+    pub fn set(&self, id: &str, addr: SocketAddr) {
+        self.map().insert(id.to_owned(), addr);
+    }
+
+    pub fn forget(&self, id: &str) {
+        self.map().remove(id);
+    }
+}
+
 pub fn send_candidates(
     peers: &Peers,
     devices: &[Device],
@@ -541,6 +562,18 @@ mod tests {
         .await;
         assert_eq!(result, Err("device offline".to_owned()));
         assert_eq!(started.elapsed(), Duration::from_secs(10));
+    }
+
+    #[test]
+    fn last_good_remembers_and_forgets_per_device() {
+        let good = LastGood::default();
+        assert_eq!(good.get("a"), None);
+        good.set("a", sa("10.0.0.1:1"));
+        good.set("b", sa("10.0.0.2:2"));
+        assert_eq!(good.get("a"), Some(sa("10.0.0.1:1")));
+        good.forget("a");
+        assert_eq!(good.get("a"), None);
+        assert_eq!(good.get("b"), Some(sa("10.0.0.2:2")));
     }
 
     #[tokio::test]
