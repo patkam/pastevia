@@ -174,7 +174,7 @@ function App() {
     <Button
       variant="ghost"
       aria-current={view === v ? "page" : undefined}
-      className="relative rounded-none border-b-2 border-transparent px-3 aria-[current=page]:border-primary aria-[current=page]:text-foreground"
+      className="relative rounded-none border-b-2 border-transparent px-3 pointer-coarse:h-12 aria-[current=page]:border-b-primary aria-[current=page]:text-foreground"
       onClick={() => setView(v)}
     >
       {label}
@@ -216,7 +216,7 @@ function App() {
               size="icon"
               aria-label={m.settings}
               aria-current={view === "settings" ? "page" : undefined}
-              className="mb-1 ml-auto text-muted-foreground aria-[current=page]:bg-muted aria-[current=page]:text-foreground"
+              className="mb-1 ml-auto text-muted-foreground pointer-coarse:mb-0 pointer-coarse:size-12 aria-[current=page]:bg-muted aria-[current=page]:text-foreground"
               onClick={() => setView("settings")}
             >
               <Settings aria-hidden />
@@ -225,7 +225,7 @@ function App() {
         </header>
 
         {view === "send" && (
-          <div className="grid flex-1 md:grid-cols-[3fr_2fr]">
+          <div className="grid flex-1 content-start md:grid-cols-[3fr_2fr] md:content-stretch">
             <div className="flex flex-col gap-6 bg-card p-6 md:border-r">
               <div className="flex flex-col gap-2">
                 <label htmlFor="clip-text" className="text-sm font-semibold">
@@ -273,7 +273,7 @@ function App() {
                   </Button>
                 }
                 action={
-                  <label className="flex items-center gap-2 text-sm">
+                  <label className="flex items-center gap-2 text-sm pointer-coarse:min-h-12">
                     <input
                       type="checkbox"
                       checked={autoOn}
@@ -292,7 +292,7 @@ function App() {
         )}
 
         {view === "devices" && (
-          <div className="grid flex-1 md:grid-cols-2">
+          <div className="grid flex-1 content-start md:grid-cols-2 md:content-stretch">
             <div className="flex flex-col gap-8 bg-card p-6 md:border-r">
               <PairingPanel pairing={pairing} />
               <PairedManager
