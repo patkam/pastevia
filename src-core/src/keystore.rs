@@ -2,6 +2,8 @@ use std::fmt;
 
 use crate::transport::Identity;
 
+#[cfg(target_os = "android")]
+pub mod android;
 #[cfg(windows)]
 pub mod credential;
 #[cfg(target_os = "macos")]
@@ -25,6 +27,13 @@ impl fmt::Display for StoreError {
 }
 
 impl std::error::Error for StoreError {}
+
+pub fn store_error(label: &str) -> StoreError {
+    match label {
+        "corrupt" => StoreError::Corrupt,
+        _ => StoreError::Io,
+    }
+}
 
 pub trait SecretStore {
     fn load(&self) -> Result<Option<Vec<u8>>, StoreError>;
@@ -125,6 +134,13 @@ mod tests {
         };
         assert_eq!(load_or_create(&store).err(), Some(StoreError::Io));
         assert_eq!(store.load().unwrap(), None);
+    }
+
+    #[test]
+    fn maps_plugin_labels_to_store_errors() {
+        assert_eq!(store_error("corrupt"), StoreError::Corrupt);
+        assert_eq!(store_error("io"), StoreError::Io);
+        assert_eq!(store_error("x"), StoreError::Io);
     }
 
     #[test]

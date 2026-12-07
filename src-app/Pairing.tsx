@@ -188,6 +188,7 @@ export function PairingPanel({ pairing }: { pairing: Pairing }) {
 function PairedRows({
   pairing,
   online,
+  viaManual,
   paused,
   action,
   empty,
@@ -195,6 +196,7 @@ function PairedRows({
 }: {
   pairing: Pairing;
   online: Set<string>;
+  viaManual: boolean;
   paused: Set<string>;
   action?: ReactNode;
   empty?: ReactNode;
@@ -230,9 +232,15 @@ function PairedRows({
                 />
                 <span className="flex-1 truncate font-medium">{d.name}</span>
                 <span className="text-xs text-muted-foreground">
-                  {isPaused ? m.isPaused : isOnline ? m.online : m.offline}
+                  {isPaused
+                    ? m.isPaused
+                    : isOnline
+                      ? m.online
+                      : viaManual
+                        ? m.viaManual
+                        : m.offline}
                 </span>
-                {buttons(d, isOnline, isPaused)}
+                {buttons(d, isOnline || viaManual, isPaused)}
               </li>
             );
           })}
@@ -245,6 +253,7 @@ function PairedRows({
 export function PairedList({
   pairing,
   online,
+  viaManual,
   paused,
   canSend,
   onSend,
@@ -253,6 +262,7 @@ export function PairedList({
 }: {
   pairing: Pairing;
   online: Set<string>;
+  viaManual: boolean;
   paused: Set<string>;
   canSend: boolean;
   onSend: (id: string) => void;
@@ -264,14 +274,15 @@ export function PairedList({
     <PairedRows
       pairing={pairing}
       online={online}
+      viaManual={viaManual}
       paused={paused}
       action={action}
       empty={empty}
-      buttons={(d, isOnline) => (
+      buttons={(d, reachable) => (
         <Button
           size="sm"
           aria-label={m.sendTo(d.name)}
-          disabled={!canSend || !isOnline}
+          disabled={!canSend || !reachable}
           onClick={() => onSend(d.id)}
         >
           {m.send}
@@ -284,11 +295,13 @@ export function PairedList({
 export function PairedManager({
   pairing,
   online,
+  viaManual,
   paused,
   onPause,
 }: {
   pairing: Pairing;
   online: Set<string>;
+  viaManual: boolean;
   paused: Set<string>;
   onPause: (id: string, paused: boolean) => void;
 }) {
@@ -297,8 +310,9 @@ export function PairedManager({
     <PairedRows
       pairing={pairing}
       online={online}
+      viaManual={viaManual}
       paused={paused}
-      buttons={(d, _isOnline, isPaused) => (
+      buttons={(d, _reachable, isPaused) => (
         <>
           <Button
             variant="ghost"

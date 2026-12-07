@@ -490,15 +490,21 @@ describe("manual send", () => {
     return user;
   }
 
-  it("enables send only for a paired device found by mDNS with text", async () => {
+  it("enables send through a manual entry and labels it", async () => {
     handlers.list_paired = () => PAIRED;
     handlers.list_devices = () => [
-      {
-        id: "manual-192.168.1.5:47321",
-        addr: "192.168.1.5:47321",
-        manual: true,
-      },
+      { id: "manual-10.0.2.2:47321", addr: "10.0.2.2:47321", manual: true },
     ];
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("ผ่าน IP ที่กรอก");
+    await user.type(screen.getByLabelText("ข้อความ"), "x");
+    expect(sendButton()).toBeEnabled();
+  });
+
+  it("disables send with neither an mDNS nor a manual entry", async () => {
+    handlers.list_paired = () => PAIRED;
+    handlers.list_devices = () => [];
     const user = userEvent.setup();
     render(<App />);
     await screen.findByText("ออฟไลน์");

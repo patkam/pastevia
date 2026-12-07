@@ -22,6 +22,7 @@ impl fmt::Display for ClipboardError {
 
 impl std::error::Error for ClipboardError {}
 
+#[cfg(desktop)]
 fn map_error(err: arboard::Error) -> ClipboardError {
     match err {
         arboard::Error::ContentNotAvailable => ClipboardError::Empty,
@@ -32,7 +33,21 @@ fn map_error(err: arboard::Error) -> ClipboardError {
     }
 }
 
+pub fn clipboard_error(label: &str) -> ClipboardError {
+    match label {
+        "empty" => ClipboardError::Empty,
+        "unavailable" => ClipboardError::Unavailable("unavailable"),
+        _ => ClipboardError::Unavailable("unknown"),
+    }
+}
+
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "android")]
+pub use android::AndroidClipboard;
+#[cfg(desktop)]
 mod system;
+#[cfg(desktop)]
 pub use system::SystemClipboard;
 
 #[cfg(test)]
@@ -110,6 +125,18 @@ mod tests {
             map_error(arboard::Error::ConversionFailure),
             ClipboardError::Unavailable("conversion failure")
         );
+    }
+
+    #[test]
+    fn maps_plugin_labels_to_fixed_errors() {
+        assert_eq!(clipboard_error("empty"), ClipboardError::Empty);
+        assert_eq!(
+            clipboard_error("unavailable"),
+            ClipboardError::Unavailable("unavailable")
+        );
+        let e = clipboard_error("anything secret-123");
+        assert_eq!(e, ClipboardError::Unavailable("unknown"));
+        assert!(!e.to_string().contains("secret-123"));
     }
 
     #[test]

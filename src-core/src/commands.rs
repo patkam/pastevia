@@ -6,6 +6,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 
@@ -100,15 +101,55 @@ pub fn revoke_from(peers: &Peers, id: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-pub fn send_target(
+pub const SEND_LIMIT: Duration = Duration::from_secs(10);
+
+pub fn send_candidates(
     peers: &Peers,
     devices: &[Device],
     id: &str,
-) -> Result<(Fingerprint, SocketAddr), String> {
+    last: Option<SocketAddr>,
+) -> Result<(Fingerprint, Vec<SocketAddr>), String> {
     let peer = find_paired(peers, id)?;
-    mdns_addr(devices, id)
-        .map(|addr| (peer.fingerprint, addr))
-        .ok_or_else(|| "device offline".to_owned())
+    let mut addrs: Vec<SocketAddr> = devices
+        .iter()
+        .filter(|d| d.manual)
+        .filter_map(|d| d.addr.parse().ok())
+        .collect();
+    if let Some(i) = last.and_then(|l| addrs.iter().position(|a| *a == l)) {
+        let good = addrs.remove(i);
+        addrs.insert(0, good);
+    }
+    if let Some(addr) = mdns_addr(devices, id) {
+        addrs.insert(0, addr);
+    }
+    if addrs.is_empty() {
+        return Err("device offline".to_owned());
+    }
+    Ok((peer.fingerprint, addrs))
+}
+
+pub async fn send_first<F, Fut>(
+    addrs: &[SocketAddr],
+    limit: Duration,
+    mut send: F,
+) -> Result<SocketAddr, String>
+where
+    F: FnMut(SocketAddr) -> Fut,
+    Fut: Future<Output = Result<(), &'static str>>,
+{
+    let attempts = async {
+        for addr in addrs {
+            match send(*addr).await {
+                Ok(()) => return Ok(*addr),
+                Err("device offline" | "device not trusted") => {}
+                Err(e) => return Err(e.to_owned()),
+            }
+        }
+        Err("device offline".to_owned())
+    };
+    tokio::time::timeout(limit, attempts)
+        .await
+        .unwrap_or_else(|_| Err("device offline".to_owned()))
 }
 
 pub fn mdns_addr(devices: &[Device], id: &str) -> Option<SocketAddr> {
@@ -328,29 +369,186 @@ mod tests {
         );
     }
 
-    #[test]
-    fn send_target_rules() {
-        let peers = Peers::load(temp_peers()).unwrap();
-        let p = paired(&peers);
-        let id = p.fingerprint.device_id();
-        let dev = |id: &str, addr: &str, manual| Device {
+    fn dev(id: &str, addr: &str, manual: bool) -> Device {
+        Device {
             id: id.to_owned(),
             addr: addr.to_owned(),
             manual,
-        };
+        }
+    }
+
+    fn sa(s: &str) -> SocketAddr {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn send_candidates_unpaired_is_refused() {
+        let peers = Peers::load(temp_peers()).unwrap();
+        paired(&peers);
         let err = |r: Result<_, String>| r.err().unwrap();
-        assert_eq!(err(send_target(&peers, &[], "xyz")), "invalid device id");
         assert_eq!(
-            err(send_target(&peers, &[], &"a".repeat(32))),
+            err(send_candidates(&peers, &[], "xyz", None)),
+            "invalid device id"
+        );
+        assert_eq!(
+            err(send_candidates(&peers, &[], &"a".repeat(32), None)),
             "device not paired"
         );
-        assert_eq!(err(send_target(&peers, &[], &id)), "device offline");
-        let manual = [dev(&id, "10.0.0.2:47321", true)];
-        assert_eq!(err(send_target(&peers, &manual, &id)), "device offline");
-        let found = [dev(&id, "10.0.0.2:47321", false)];
+    }
+
+    #[test]
+    fn send_candidates_without_any_address_is_offline() {
+        let peers = Peers::load(temp_peers()).unwrap();
+        let id = paired(&peers).fingerprint.device_id();
         assert_eq!(
-            send_target(&peers, &found, &id),
-            Ok((p.fingerprint, "10.0.0.2:47321".parse().unwrap()))
+            send_candidates(&peers, &[], &id, None),
+            Err("device offline".to_owned())
+        );
+    }
+
+    #[test]
+    fn send_candidates_tries_mdns_then_manual() {
+        let peers = Peers::load(temp_peers()).unwrap();
+        let p = paired(&peers);
+        let id = p.fingerprint.device_id();
+        let devices = [
+            dev("manual-10.0.0.9:47321", "10.0.0.9:47321", true),
+            dev(&id, "10.0.0.2:47321", false),
+        ];
+        assert_eq!(
+            send_candidates(&peers, &devices, &id, Some(sa("10.0.0.9:47321"))),
+            Ok((
+                p.fingerprint,
+                vec![sa("10.0.0.2:47321"), sa("10.0.0.9:47321")]
+            ))
+        );
+    }
+
+    #[test]
+    fn send_candidates_falls_back_to_manual_in_order() {
+        let peers = Peers::load(temp_peers()).unwrap();
+        let p = paired(&peers);
+        let id = p.fingerprint.device_id();
+        let devices = [
+            dev("manual-10.0.2.2:47321", "10.0.2.2:47321", true),
+            dev(&"b".repeat(32), "10.0.0.5:47321", false),
+            dev("manual-127.0.0.1:47331", "127.0.0.1:47331", true),
+        ];
+        assert_eq!(
+            send_candidates(&peers, &devices, &id, None),
+            Ok((
+                p.fingerprint,
+                vec![sa("10.0.2.2:47321"), sa("127.0.0.1:47331")]
+            ))
+        );
+    }
+
+    #[test]
+    fn send_candidates_puts_last_good_first() {
+        let peers = Peers::load(temp_peers()).unwrap();
+        let id = paired(&peers).fingerprint.device_id();
+        let devices = [
+            dev("manual-10.0.2.2:47321", "10.0.2.2:47321", true),
+            dev("manual-127.0.0.1:47331", "127.0.0.1:47331", true),
+        ];
+        let (_, addrs) =
+            send_candidates(&peers, &devices, &id, Some(sa("127.0.0.1:47331"))).unwrap();
+        assert_eq!(addrs, vec![sa("127.0.0.1:47331"), sa("10.0.2.2:47321")]);
+    }
+
+    #[test]
+    fn send_candidates_ignores_last_good_not_in_list() {
+        let peers = Peers::load(temp_peers()).unwrap();
+        let id = paired(&peers).fingerprint.device_id();
+        let devices = [dev("manual-10.0.2.2:47321", "10.0.2.2:47321", true)];
+        let (_, addrs) =
+            send_candidates(&peers, &devices, &id, Some(sa("10.9.9.9:47321"))).unwrap();
+        assert_eq!(addrs, vec![sa("10.0.2.2:47321")]);
+    }
+
+    type Tried = Arc<Mutex<Vec<SocketAddr>>>;
+
+    fn scripted(
+        results: Vec<Result<(), &'static str>>,
+    ) -> (
+        Tried,
+        impl FnMut(SocketAddr) -> std::future::Ready<Result<(), &'static str>>,
+    ) {
+        let tried: Tried = Arc::default();
+        let log = Arc::clone(&tried);
+        let mut results = results.into_iter();
+        (tried, move |a| {
+            log.lock().unwrap().push(a);
+            std::future::ready(results.next().unwrap())
+        })
+    }
+
+    #[tokio::test]
+    async fn send_first_returns_first_success() {
+        let addrs = [sa("10.0.0.1:1"), sa("10.0.0.2:2")];
+        let (tried, send) = scripted(vec![Ok(()), Ok(())]);
+        assert_eq!(send_first(&addrs, SEND_LIMIT, send).await, Ok(addrs[0]));
+        assert_eq!(*tried.lock().unwrap(), vec![addrs[0]]);
+    }
+
+    #[tokio::test]
+    async fn send_first_skips_a_wrong_peer() {
+        let addrs = [sa("10.0.0.1:1"), sa("10.0.0.2:2")];
+        let (tried, send) = scripted(vec![Err("device not trusted"), Ok(())]);
+        assert_eq!(send_first(&addrs, SEND_LIMIT, send).await, Ok(addrs[1]));
+        assert_eq!(*tried.lock().unwrap(), addrs.to_vec());
+    }
+
+    #[tokio::test]
+    async fn send_first_is_offline_when_no_address_reaches_the_device() {
+        let addrs = [sa("10.0.0.1:1"), sa("10.0.0.2:2")];
+        let (_, send) = scripted(vec![Err("device offline"), Err("device not trusted")]);
+        assert_eq!(
+            send_first(&addrs, SEND_LIMIT, send).await,
+            Err("device offline".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn send_first_stops_after_the_text_went_out() {
+        let addrs = [sa("10.0.0.1:1"), sa("10.0.0.2:2")];
+        let (tried, send) = scripted(vec![Err("no reply from device"), Ok(())]);
+        assert_eq!(
+            send_first(&addrs, SEND_LIMIT, send).await,
+            Err("no reply from device".to_owned())
+        );
+        assert_eq!(*tried.lock().unwrap(), vec![addrs[0]]);
+    }
+
+    #[tokio::test]
+    async fn send_first_stops_on_text_too_large() {
+        let addrs = [sa("10.0.0.1:1"), sa("10.0.0.2:2")];
+        let (tried, send) = scripted(vec![Err("text exceeds 64 KiB"), Ok(())]);
+        assert_eq!(
+            send_first(&addrs, SEND_LIMIT, send).await,
+            Err("text exceeds 64 KiB".to_owned())
+        );
+        assert_eq!(*tried.lock().unwrap(), vec![addrs[0]]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn send_first_gives_up_after_the_limit() {
+        let addrs = [sa("10.0.0.1:1")];
+        let started = tokio::time::Instant::now();
+        let result = send_first(&addrs, SEND_LIMIT, |_| {
+            std::future::pending::<Result<(), &'static str>>()
+        })
+        .await;
+        assert_eq!(result, Err("device offline".to_owned()));
+        assert_eq!(started.elapsed(), Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn send_first_empty_is_offline() {
+        let (_, send) = scripted(vec![]);
+        assert_eq!(
+            send_first(&[], SEND_LIMIT, send).await,
+            Err("device offline".to_owned())
         );
     }
 

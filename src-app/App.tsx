@@ -106,6 +106,7 @@ function App() {
   }
 
   const online = new Set(devices.filter((d) => !d.manual).map((d) => d.id));
+  const viaManual = devices.some((d) => d.manual);
   async function send(id: string) {
     setSending(true);
     setError(null);
@@ -257,6 +258,7 @@ function App() {
               <PairedList
                 pairing={pairing}
                 online={online}
+                viaManual={viaManual}
                 paused={paused}
                 canSend={text.trim() !== "" && !sending}
                 onSend={send}
@@ -296,6 +298,7 @@ function App() {
               <PairedManager
                 pairing={pairing}
                 online={online}
+                viaManual={viaManual}
                 paused={paused}
                 onPause={pause}
               />
