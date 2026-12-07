@@ -21,6 +21,7 @@ fn main() {
             "set_device_name",
             "language",
             "set_language",
+            "take_shared",
         ]),
     ))
     .expect("failed to run tauri-build");

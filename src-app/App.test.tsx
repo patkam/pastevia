@@ -26,6 +26,7 @@ beforeEach(() => {
     device_name: () => "PC-1",
     language: () => "th",
     set_language: () => undefined,
+    take_shared: () => "",
   };
   invokeMock.mockReset();
   invokeMock.mockImplementation(async (cmd, args) =>
@@ -545,6 +546,102 @@ describe("manual send", () => {
     const user = await ready("x");
     await user.click(sendButton());
     expect(await screen.findByRole("alert")).toHaveTextContent(thai);
+  });
+});
+
+describe("share target", () => {
+  const PAIRED = [{ id: ID, name: "PC-2" }];
+  const FOUND = [{ id: ID, addr: "192.168.1.5:47321", manual: false }];
+  const URL = "https://example.com/ทดสอบ";
+  const share = (text: string) => {
+    let pending = text;
+    handlers.take_shared = () => {
+      const t = pending;
+      pending = "";
+      return t;
+    };
+  };
+  const sendCalls = () =>
+    invokeMock.mock.calls.filter(([c]) => c === "send_text");
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("fills the send view with a shared text", async () => {
+    vi.useFakeTimers();
+    render(<App />);
+    await go("อุปกรณ์");
+    share(URL);
+    await act(async () => vi.advanceTimersByTime(2000));
+    expect(screen.getByLabelText("ข้อความ")).toHaveValue(URL);
+    expect(screen.getByRole("button", { name: "ส่งข้อความ" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "ได้รับข้อความที่แชร์ เลือกอุปกรณ์",
+    );
+  });
+
+  it("cancel clears the share and sends nothing", async () => {
+    share(URL);
+    handlers.list_paired = () => PAIRED;
+    handlers.list_devices = () => FOUND;
+    render(<App />);
+    await waitFor(() =>
+      expect(screen.getByLabelText("ข้อความ")).toHaveValue(URL),
+    );
+    await go("ยกเลิก");
+    expect(screen.getByLabelText("ข้อความ")).toHaveValue("");
+    expect(screen.getByRole("status")).toHaveTextContent("ยกเลิกการแชร์แล้ว");
+    expect(screen.queryByRole("button", { name: "ยกเลิก" })).toBeNull();
+    expect(sendCalls()).toHaveLength(0);
+  });
+
+  it("sends a shared text once when the user picks a device", async () => {
+    share(URL);
+    handlers.send_text = () => undefined;
+    handlers.list_paired = () => PAIRED;
+    handlers.list_devices = () => FOUND;
+    render(<App />);
+    await screen.findByText("ออนไลน์");
+    await waitFor(() =>
+      expect(screen.getByLabelText("ข้อความ")).toHaveValue(URL),
+    );
+    expect(sendCalls()).toHaveLength(0);
+    await go("ส่งไปยัง PC-2");
+    expect(sendCalls()).toEqual([["send_text", { id: ID, text: URL }]]);
+    expect(screen.queryByRole("button", { name: "ยกเลิก" })).toBeNull();
+  });
+
+  it("replaces typed text with a shared text", async () => {
+    vi.useFakeTimers();
+    render(<App />);
+    await act(async () => {});
+    fireEvent.change(screen.getByLabelText("ข้อความ"), {
+      target: { value: "old" },
+    });
+    share("new");
+    await act(async () => vi.advanceTimersByTime(2000));
+    expect(screen.getByLabelText("ข้อความ")).toHaveValue("new");
+  });
+
+  it("stays silent when the share cannot be read", async () => {
+    handlers.take_shared = reject("share unavailable");
+    handlers.list_devices = () => FOUND;
+    render(<App />);
+    await go("อุปกรณ์");
+    expect(await screen.findByText("192.168.1.5:47321")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows the too-long error for a share over 64 KiB", async () => {
+    handlers.take_shared = reject("text exceeds 64 KiB");
+    render(<App />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "ข้อความยาวเกิน 64 KiB",
+    );
   });
 });
 

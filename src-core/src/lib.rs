@@ -135,6 +135,23 @@ async fn write_clipboard(app: AppHandle, text: String) -> Result<(), String> {
     )
 }
 
+#[cfg(desktop)]
+#[tauri::command]
+fn take_shared() -> Result<String, String> {
+    Ok(String::new())
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn take_shared(app: AppHandle) -> Result<String, String> {
+    commands::shared_from(
+        app.state::<Bridge>()
+            .0
+            .run_mobile_plugin::<serde_json::Value>("takeShared", ())
+            .map_err(|_| "share unavailable".to_owned())?,
+    )
+}
+
 #[tauri::command]
 fn list_devices(state: State<Discovery>) -> Vec<Device> {
     commands::list_from(&state.list)
@@ -688,7 +705,8 @@ pub fn run() {
             device_name,
             set_device_name,
             language,
-            set_language
+            set_language,
+            take_shared
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
