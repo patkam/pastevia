@@ -621,6 +621,74 @@ mod net_tests {
         newest(&inbox_a, "from-b").await;
         assert_eq!((inbox_a.list().len(), inbox_b.list().len()), (1, 1));
     }
+
+    const PV18_WAIT: Duration = Duration::from_secs(120);
+
+    async fn pv18_other_identity(dir: &std::path::Path, other: &str) -> Identity {
+        let path = dir.join(format!("{other}.id"));
+        let start = std::time::Instant::now();
+        while start.elapsed() < PV18_WAIT {
+            if let Ok(bytes) = std::fs::read(&path)
+                && let Ok(id) = Identity::from_bytes(&bytes)
+            {
+                return id;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("no {other}.id in {}", dir.display());
+    }
+
+    async fn pv18_wait_for(inbox: &Inbox, text: &str) {
+        let start = std::time::Instant::now();
+        while start.elapsed() < PV18_WAIT {
+            if inbox.list().iter().any(|i| i.text == text) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("{text:?} never reached the inbox");
+    }
+
+    #[tokio::test]
+    #[ignore = "one side of a cross-OS run; needs PV18_ROLE, PV18_DIR, PV18_ADDR"]
+    async fn pv18_peer() {
+        let env = |k| std::env::var(k).ok();
+        let (Some(role), Some(dir), Some(addr)) =
+            (env("PV18_ROLE"), env("PV18_DIR"), env("PV18_ADDR"))
+        else {
+            panic!("set PV18_ROLE (serve|send), PV18_DIR and PV18_ADDR");
+        };
+        let other = match role.as_str() {
+            "serve" => "send",
+            "send" => "serve",
+            _ => panic!("PV18_ROLE must be serve or send, got {role:?}"),
+        };
+        let dir = std::path::PathBuf::from(dir);
+        let addr: SocketAddr = addr.parse().expect("PV18_ADDR is not ip:port");
+        let me = Identity::generate();
+        std::fs::write(dir.join(format!("{role}.id")), me.to_bytes()).unwrap();
+        let peer = pv18_other_identity(&dir, other).await;
+        if role == "serve" {
+            let inbox = Arc::new(Inbox::new(INBOX_CAP));
+            let (bound, _h) = serving_at(addr, &me, &peer, Arc::clone(&inbox)).await;
+            for text in SAMPLES {
+                pv18_wait_for(&inbox, text).await;
+            }
+            assert_eq!(inbox.list().len(), SAMPLES.len());
+            eprintln!("pv18 serve {bound} ok n={}", SAMPLES.len());
+        } else {
+            for text in SAMPLES {
+                let start = std::time::Instant::now();
+                let mut result = send(&me, &peer, addr, text).await;
+                while result == Err("device offline") && start.elapsed() < PV18_WAIT {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    result = send(&me, &peer, addr, text).await;
+                }
+                assert_eq!(result, Ok(()), "{text:?}");
+            }
+            eprintln!("pv18 send {addr} ok n={}", SAMPLES.len());
+        }
+    }
 }
 
 #[cfg(test)]
