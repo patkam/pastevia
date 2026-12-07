@@ -23,6 +23,7 @@
     "allow-device-name",
     "allow-set-device-name",
     "allow-language",
-    "allow-set-language"
+    "allow-set-language",
+    "allow-take-shared"
   ]
 }

@@ -1,6 +1,8 @@
 package com.pastevia.app
 
 import android.app.Activity
+import android.content.Intent
+import android.webkit.WebView
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
@@ -23,6 +25,25 @@ class SaveSecretArgs {
 class PasteviaPlugin(private val activity: Activity) : Plugin(activity) {
     private val clipboard by lazy { ClipboardText(activity) }
     private val secrets by lazy { SecretBox(activity) }
+
+    @Volatile
+    private var pending: String? = null
+
+    override fun load(webView: WebView) {
+        pending = SharedText.from(activity.intent)
+        activity.intent = Intent()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        SharedText.from(intent)?.let { pending = it }
+    }
+
+    @Command
+    fun takeShared(invoke: Invoke) {
+        val text = pending
+        pending = null
+        invoke.resolve(JSObject().put("text", text))
+    }
 
     @Command
     fun readText(invoke: Invoke) {

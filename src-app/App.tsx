@@ -43,6 +43,7 @@ function App() {
   const [paused, setPaused] = useState<Set<string>>(new Set());
   const [name, setName] = useState("");
   const [view, setView] = useState<View>("send");
+  const [shared, setShared] = useState(false);
   const [theme, setTheme] = useTheme();
   const pairing = usePairing();
 
@@ -81,6 +82,22 @@ function App() {
 
   const refresh = useCallback(() => {
     loadAuto();
+    invoke<string>("take_shared").then(
+      (t) => {
+        if (!t) return;
+        setText(t);
+        setView("send");
+        setShared(true);
+        setError(null);
+        setStatus("shared");
+      },
+      (e) => {
+        if (String(e) !== "text exceeds 64 KiB") return;
+        setView("send");
+        setStatus("");
+        setError({ code: String(e), fallback: "sendFailed" });
+      },
+    );
     return invoke<Device[]>("list_devices").then(setDevices, () => {});
   }, [loadAuto]);
 
@@ -111,7 +128,14 @@ function App() {
     setSending(true);
     setError(null);
     setStatus("sending");
-    await run(() => invoke("send_text", { id, text }), "sent", "sendFailed");
+    await run(
+      async () => {
+        await invoke("send_text", { id, text });
+        setShared(false);
+      },
+      "sent",
+      "sendFailed",
+    );
     setSending(false);
   }
 
@@ -162,6 +186,12 @@ function App() {
 
   const paste = () =>
     run(async () => setText(await invoke<string>("read_clipboard")), "pasted");
+  const cancelShare = () => {
+    setText("");
+    setShared(false);
+    setError(null);
+    setStatus("shareCancelled");
+  };
   const copy = () => run(() => invoke("write_clipboard", { text }), "copied");
   const add = () =>
     run(async () => {
@@ -246,6 +276,11 @@ function App() {
                   >
                     {m.copy}
                   </Button>
+                  {shared && (
+                    <Button variant="outline" onClick={cancelShare}>
+                      {m.cancelShare}
+                    </Button>
+                  )}
                   <div className="ml-auto text-sm">
                     {feedback}
                     {!text.trim() && !status && !error && (

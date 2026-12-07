@@ -1,4 +1,4 @@
-use crate::clipboard::Clipboard;
+use crate::clipboard::{Clipboard, ClipboardError};
 use crate::discovery::{Device, DeviceList, is_device_id, parse_manual};
 use crate::keystore::{SecretStore, load_or_create};
 use crate::transport::{Fingerprint, Identity, Peer, Peers};
@@ -19,6 +19,15 @@ pub fn write_to(cb: &mut impl Clipboard, text: &str) -> Result<(), String> {
         return Err("text exceeds 64 KiB".to_owned());
     }
     cb.write_text(text).map_err(|e| e.to_string())
+}
+
+pub fn shared_from(reply: serde_json::Value) -> Result<String, String> {
+    match crate::clipboard::text_reply(reply) {
+        Ok(text) if text.len() > MAX_TEXT_BYTES => Err("text exceeds 64 KiB".to_owned()),
+        Ok(text) => Ok(text),
+        Err(ClipboardError::Empty) => Ok(String::new()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 fn lock(list: &Mutex<DeviceList>) -> MutexGuard<'_, DeviceList> {
@@ -192,7 +201,7 @@ pub fn display_name(raw: Option<String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::clipboard::{ClipboardError, MemoryClipboard, SAMPLES};
+    use crate::clipboard::{MemoryClipboard, SAMPLES};
     use crate::discovery::DeviceList;
     use crate::keystore::MemoryStore;
     use crate::transport::{Identity, Peer};
@@ -249,6 +258,24 @@ mod tests {
             write_to(&mut cb, s).unwrap();
             assert_eq!(cb.read_text().unwrap(), *s);
         }
+    }
+
+    #[test]
+    fn shared_reply_is_parsed_and_bounded() {
+        use serde_json::json;
+        assert_eq!(shared_from(json!({})), Ok(String::new()));
+        assert_eq!(shared_from(json!({ "text": null })), Ok(String::new()));
+        assert_eq!(
+            shared_from(json!({ "text": "ก\r\n😀" })),
+            Ok("ก\r\n😀".to_owned())
+        );
+        assert!(shared_from(json!({ "text": 5 })).is_err());
+        let max = "a".repeat(MAX_TEXT_BYTES);
+        assert_eq!(shared_from(json!({ "text": max })), Ok(max));
+        assert_eq!(
+            shared_from(json!({ "text": "a".repeat(MAX_TEXT_BYTES + 1) })),
+            Err("text exceeds 64 KiB".to_owned())
+        );
     }
 
     #[test]
