@@ -15,20 +15,27 @@ pub mod watcher;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
+#[cfg(desktop)]
 use std::time::Duration;
 
 use autosync::AutoSync;
+#[cfg(desktop)]
 use clipboard::SystemClipboard;
-use commands::{AutoSyncState, PairedDevice, Trust};
+use commands::{AutoSyncState, LastGood, PairedDevice, Trust};
 use discovery::{DEFAULT_PORT, Device, Discovery};
 use i18n::Lang;
 use pairing_session::{PAIR_PORT, PairingSession, Status};
 use settings::SettingsStore;
+#[cfg(desktop)]
 use status::StatusInput;
 use sync::{INBOX_CAP, Inbox, Incoming, Sink};
+#[cfg(desktop)]
+use tauri::WindowEvent;
+#[cfg(desktop)]
 use tauri::menu::{CheckMenuItem, Menu, MenuItem};
+#[cfg(desktop)]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
+use tauri::{AppHandle, Manager, RunEvent, State};
 use tokio::sync::watch;
 use transport::{Config, Listener, Tls};
 
@@ -40,6 +47,7 @@ struct Language(Mutex<Lang>);
 
 struct Server(Mutex<Option<tauri::async_runtime::JoinHandle<()>>>);
 
+#[cfg(desktop)]
 const STATUS_EVERY: Duration = Duration::from_secs(2);
 
 struct Receiver(Result<(), String>);
@@ -50,6 +58,7 @@ const AUTO_SYNC_UNAVAILABLE: &str = "auto sync unavailable";
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 struct Watcher(Mutex<Option<watcher::PlatformWatcher>>);
 
+#[cfg(desktop)]
 struct Outgoing(Arc<watch::Sender<Option<String>>>);
 
 #[cfg(target_os = "linux")]
@@ -94,15 +103,34 @@ fn computer_name() -> String {
     )
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 fn read_clipboard() -> Result<String, String> {
     commands::read_from(&mut SystemClipboard::new().map_err(|e| e.to_string())?)
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 fn write_clipboard(text: String) -> Result<(), String> {
     commands::write_to(
         &mut SystemClipboard::new().map_err(|e| e.to_string())?,
+        &text,
+    )
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn read_clipboard(app: AppHandle) -> Result<String, String> {
+    commands::read_from(&mut clipboard::AndroidClipboard(
+        app.state::<Bridge>().0.clone(),
+    ))
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn write_clipboard(app: AppHandle, text: String) -> Result<(), String> {
+    commands::write_to(
+        &mut clipboard::AndroidClipboard(app.state::<Bridge>().0.clone()),
         &text,
     )
 }
@@ -163,31 +191,36 @@ fn list_paired(trust: State<TrustState>) -> Result<Vec<PairedDevice>, String> {
 }
 
 #[tauri::command]
-fn revoke_device(trust: State<TrustState>, id: String) -> Result<(), String> {
-    commands::revoke_from(&trusted(&trust)?.peers, &id)
+fn revoke_device(
+    trust: State<TrustState>,
+    last_good: State<LastGood>,
+    id: String,
+) -> Result<(), String> {
+    commands::revoke_from(&trusted(&trust)?.peers, &id)?;
+    last_good.forget(&id);
+    Ok(())
 }
 
 #[tauri::command]
 async fn send_text(
     trust: State<'_, TrustState>,
     discovery: State<'_, Discovery>,
+    last_good: State<'_, LastGood>,
     id: String,
     text: String,
 ) -> Result<(), String> {
     let t = trusted(&trust)?;
     let devices = commands::list_from(&discovery.list);
-    let (fp, addr) = commands::send_target(&t.peers, &devices, &id)?;
+    let (fp, addrs) = commands::send_candidates(&t.peers, &devices, &id, last_good.get(&id))?;
     let tls = Tls::pinned(&t.identity, t.peers.clone());
-    sync::send_to(
-        addr,
-        fp,
-        &t.identity.device_id(),
-        &tls,
-        text,
-        &Config::default(),
-    )
-    .await
-    .map_err(str::to_owned)
+    let own_id = t.identity.device_id();
+    let cfg = Config::default();
+    let addr = commands::send_first(&addrs, commands::SEND_LIMIT, |a| {
+        sync::send_to(a, fp, &own_id, &tls, text.clone(), &cfg)
+    })
+    .await?;
+    last_good.set(&id, addr);
+    Ok(())
 }
 
 #[tauri::command]
@@ -351,11 +384,15 @@ async fn send_auto(app: AppHandle, text: String) {
     .await;
 }
 
+#[cfg(desktop)]
 fn write_synced(text: &str) {
     if let Ok(mut cb) = SystemClipboard::new() {
         let _ = cb.write_text_no_cloud(text);
     }
 }
+
+#[cfg(mobile)]
+fn write_synced(_text: &str) {}
 
 fn start_receiver(
     trust: &Result<Trust, String>,
@@ -375,6 +412,7 @@ fn start_receiver(
     )))
 }
 
+#[cfg(desktop)]
 fn tray_status(app: &AppHandle) -> String {
     let autosync = app.state::<Arc<AutoSync>>();
     let peers = app
@@ -407,6 +445,7 @@ fn tray_status(app: &AppHandle) -> String {
     )
 }
 
+#[cfg(desktop)]
 fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
@@ -441,6 +480,7 @@ fn shutdown(app: &AppHandle) {
     app.state::<Discovery>().stop();
 }
 
+#[cfg(desktop)]
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, "status", "", false, None::<&str>)?;
     let auto = CheckMenuItem::with_id(app, "auto", "Auto Sync", true, false, None::<&str>)?;
@@ -495,7 +535,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-fn load_trust(data_dir: Option<&Path>) -> Result<Trust, String> {
+fn load_trust(_app: &AppHandle, data_dir: Option<&Path>) -> Result<Trust, String> {
     let dir = data_dir.ok_or("paired-device list unavailable")?;
     std::fs::create_dir_all(dir).map_err(|_| "paired-device list unavailable")?;
     #[cfg(windows)]
@@ -522,19 +562,50 @@ fn load_trust(data_dir: Option<&Path>) -> Result<Trust, String> {
             dir.join("peers.json"),
         )
     }
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "android")]
+    {
+        use keystore::android::AndroidStore;
+        commands::load_trust(
+            &AndroidStore(_app.state::<Bridge>().0.clone()),
+            dir.join("peers.json"),
+        )
+    }
+    #[cfg(not(any(
+        windows,
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android"
+    )))]
     Err("key store unavailable".to_owned())
+}
+
+#[cfg(target_os = "android")]
+struct Bridge(tauri::plugin::PluginHandle<tauri::Wry>);
+
+#[cfg(target_os = "android")]
+fn android_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("pastevia")
+        .setup(|app, api| {
+            let handle = api.register_android_plugin("com.pastevia.app", "PasteviaPlugin")?;
+            app.manage(Bridge(handle));
+            Ok(())
+        })
+        .build()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            show_main(app)
-        }))
+    let builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        show_main(app)
+    }));
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(android_plugin());
+    builder
         .setup(|app| {
             let data = app.path().app_data_dir().ok();
-            let trust = load_trust(data.as_deref());
+            let trust = load_trust(app.handle(), data.as_deref());
             let own_id = match &trust {
                 Ok(t) => t.identity.device_id(),
                 Err(_) => {
@@ -569,7 +640,10 @@ pub fn run() {
             tauri::async_runtime::spawn(autosync::run_sender(rx, move |text| {
                 send_auto(handle.clone(), text)
             }));
+            #[cfg(desktop)]
             app.manage(Outgoing(Arc::new(tx)));
+            #[cfg(mobile)]
+            drop(tx);
             app.manage(autosync);
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             app.manage(Watcher(Mutex::new(None)));
@@ -578,6 +652,7 @@ pub fn run() {
                 _clipboard: Mutex::new(SystemClipboard::new().ok()),
             });
             app.manage(inbox);
+            app.manage(LastGood::default());
             app.manage(TrustState(trust));
             app.manage(PairingSession::new(PAIR_PORT));
             let name = saved.name.clone().unwrap_or_else(computer_name);
@@ -589,6 +664,7 @@ pub fn run() {
             if restore {
                 let _ = switch_auto_sync(app.handle(), true);
             }
+            #[cfg(desktop)]
             build_tray(app)?;
             Ok(())
         })
@@ -617,6 +693,7 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
+            #[cfg(desktop)]
             if let RunEvent::WindowEvent {
                 label,
                 event: WindowEvent::CloseRequested { api, .. },
@@ -649,6 +726,60 @@ fn run_code() -> String {
         .map(|l| l.split("//").next().unwrap_or_default())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[cfg(test)]
+mod capability_tests {
+    use std::path::Path;
+
+    fn plugin_grants(dir: &Path) -> (usize, Vec<String>) {
+        let mut seen = 0;
+        let mut grants = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let file: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            for p in file["permissions"].as_array().unwrap() {
+                seen += 1;
+                let name = p
+                    .as_str()
+                    .or_else(|| p["identifier"].as_str())
+                    .unwrap_or_default();
+                if name.starts_with("pastevia:") {
+                    grants.push(name.to_owned());
+                }
+            }
+        }
+        (seen, grants)
+    }
+
+    #[test]
+    fn capability_grants_no_native_plugin_command() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let (seen, grants) = plugin_grants(&dir);
+        assert!(seen > 0);
+        assert_eq!(grants, Vec::<String>::new());
+    }
+
+    #[test]
+    fn plugin_grants_reads_every_file_and_object_entries() {
+        let dir = std::env::temp_dir().join(format!("pastevia-cap-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("default.json"),
+            r#"{"permissions":["core:default"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("mobile.json"),
+            r#"{"permissions":["pastevia:default",{"identifier":"pastevia:allow-read-text"}]}"#,
+        )
+        .unwrap();
+        let (seen, mut grants) = plugin_grants(&dir);
+        grants.sort();
+        assert_eq!(seen, 3);
+        assert_eq!(grants, ["pastevia:allow-read-text", "pastevia:default"]);
+    }
 }
 
 #[cfg(test)]
@@ -687,11 +818,27 @@ mod single_instance_tests {
             .nth(1)
             .expect("run() does not build with tauri::Builder::default()");
         assert!(
-            chain
-                .trim_start()
-                .starts_with(".plugin(tauri_plugin_single_instance::init("),
+            first_builder_call_is_single_instance(chain),
             "first builder call is not the single-instance plugin"
         );
+    }
+
+    fn first_builder_call_is_single_instance(chain: &str) -> bool {
+        let compact: String = chain.chars().filter(|c| !c.is_whitespace()).collect();
+        compact.starts_with(
+            ";#[cfg(desktop)]letbuilder=builder.plugin(tauri_plugin_single_instance::init(",
+        )
+    }
+
+    #[test]
+    fn a_call_before_single_instance_is_caught() {
+        let ok = ";\n    #[cfg(desktop)]\n    let builder = builder.plugin(tauri_plugin_single_instance::init(|a, _, _| {";
+        assert!(first_builder_call_is_single_instance(ok));
+        let setup_first = ";\n    let builder = builder.setup(|_| Ok(()));\n    #[cfg(desktop)]\n    let builder = builder.plugin(tauri_plugin_single_instance::init(";
+        assert!(!first_builder_call_is_single_instance(setup_first));
+        let chained =
+            "\n        .setup(|_| Ok(()))\n        .plugin(tauri_plugin_single_instance::init(";
+        assert!(!first_builder_call_is_single_instance(chained));
     }
 }
 

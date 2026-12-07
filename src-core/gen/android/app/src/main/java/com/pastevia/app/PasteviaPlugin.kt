@@ -1,0 +1,70 @@
+package com.pastevia.app
+
+import android.app.Activity
+import app.tauri.annotation.Command
+import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.TauriPlugin
+import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSArray
+import app.tauri.plugin.JSObject
+import app.tauri.plugin.Plugin
+
+@InvokeArg
+class WriteTextArgs {
+    lateinit var text: String
+}
+
+@InvokeArg
+class SaveSecretArgs {
+    lateinit var secret: IntArray
+}
+
+@TauriPlugin
+class PasteviaPlugin(private val activity: Activity) : Plugin(activity) {
+    private val clipboard by lazy { ClipboardText(activity) }
+    private val secrets by lazy { SecretBox(activity) }
+
+    @Command
+    fun readText(invoke: Invoke) {
+        try {
+            invoke.resolve(JSObject().put("text", clipboard.read()))
+        } catch (e: Exception) {
+            invoke.reject("unavailable")
+        }
+    }
+
+    @Command
+    fun writeText(invoke: Invoke) {
+        try {
+            clipboard.write(invoke.parseArgs(WriteTextArgs::class.java).text)
+            invoke.resolve()
+        } catch (e: Exception) {
+            invoke.reject("unavailable")
+        }
+    }
+
+    @Command
+    fun loadSecret(invoke: Invoke) {
+        try {
+            val secret = secrets.load()
+            val reply = JSObject()
+            reply.put("secret", secret?.let { bytes -> JSArray().apply { bytes.forEach { put(it.toInt() and 0xff) } } })
+            invoke.resolve(reply)
+        } catch (e: CorruptSecret) {
+            invoke.reject("corrupt")
+        } catch (e: Exception) {
+            invoke.reject("io")
+        }
+    }
+
+    @Command
+    fun saveSecret(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(SaveSecretArgs::class.java)
+            secrets.save(ByteArray(args.secret.size) { args.secret[it].toByte() })
+            invoke.resolve()
+        } catch (e: Exception) {
+            invoke.reject("io")
+        }
+    }
+}

@@ -2,6 +2,8 @@ use std::fmt;
 
 use crate::transport::Identity;
 
+#[cfg(target_os = "android")]
+pub mod android;
 #[cfg(windows)]
 pub mod credential;
 #[cfg(target_os = "macos")]
@@ -25,6 +27,23 @@ impl fmt::Display for StoreError {
 }
 
 impl std::error::Error for StoreError {}
+
+pub fn store_error(label: &str) -> StoreError {
+    match label {
+        "corrupt" => StoreError::Corrupt,
+        _ => StoreError::Io,
+    }
+}
+
+pub fn secret_reply(reply: serde_json::Value) -> Result<Option<Vec<u8>>, StoreError> {
+    #[derive(serde::Deserialize)]
+    struct SecretReply {
+        secret: Option<Vec<u8>>,
+    }
+    serde_json::from_value::<SecretReply>(reply)
+        .map(|r| r.secret)
+        .map_err(|_| StoreError::Io)
+}
 
 pub trait SecretStore {
     fn load(&self) -> Result<Option<Vec<u8>>, StoreError>;
@@ -125,6 +144,33 @@ mod tests {
         };
         assert_eq!(load_or_create(&store).err(), Some(StoreError::Io));
         assert_eq!(store.load().unwrap(), None);
+    }
+
+    #[test]
+    fn parses_plugin_secret_reply() {
+        use serde_json::json;
+        assert_eq!(secret_reply(json!({})), Ok(None));
+        assert_eq!(secret_reply(json!({ "secret": null })), Ok(None));
+        assert_eq!(
+            secret_reply(json!({ "secret": [0, 255] })),
+            Ok(Some(vec![0, 255]))
+        );
+        assert_eq!(
+            secret_reply(json!({ "secret": [256] })),
+            Err(StoreError::Io)
+        );
+        assert_eq!(secret_reply(json!({ "secret": [-1] })), Err(StoreError::Io));
+        assert_eq!(
+            secret_reply(json!({ "secret": "AA==" })),
+            Err(StoreError::Io)
+        );
+    }
+
+    #[test]
+    fn maps_plugin_labels_to_store_errors() {
+        assert_eq!(store_error("corrupt"), StoreError::Corrupt);
+        assert_eq!(store_error("io"), StoreError::Io);
+        assert_eq!(store_error("x"), StoreError::Io);
     }
 
     #[test]

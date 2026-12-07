@@ -22,6 +22,7 @@ impl fmt::Display for ClipboardError {
 
 impl std::error::Error for ClipboardError {}
 
+#[cfg(desktop)]
 fn map_error(err: arboard::Error) -> ClipboardError {
     match err {
         arboard::Error::ContentNotAvailable => ClipboardError::Empty,
@@ -32,7 +33,32 @@ fn map_error(err: arboard::Error) -> ClipboardError {
     }
 }
 
+pub fn clipboard_error(label: &str) -> ClipboardError {
+    match label {
+        "empty" => ClipboardError::Empty,
+        "unavailable" => ClipboardError::Unavailable("unavailable"),
+        _ => ClipboardError::Unavailable("unknown"),
+    }
+}
+
+pub fn text_reply(reply: serde_json::Value) -> Result<String, ClipboardError> {
+    #[derive(serde::Deserialize)]
+    struct TextReply {
+        text: Option<String>,
+    }
+    serde_json::from_value::<TextReply>(reply)
+        .map_err(|_| ClipboardError::Unavailable("unknown"))?
+        .text
+        .ok_or(ClipboardError::Empty)
+}
+
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "android")]
+pub use android::AndroidClipboard;
+#[cfg(desktop)]
 mod system;
+#[cfg(desktop)]
 pub use system::SystemClipboard;
 
 #[cfg(test)]
@@ -110,6 +136,36 @@ mod tests {
             map_error(arboard::Error::ConversionFailure),
             ClipboardError::Unavailable("conversion failure")
         );
+    }
+
+    #[test]
+    fn parses_plugin_text_reply() {
+        use serde_json::json;
+        assert_eq!(text_reply(json!({})), Err(ClipboardError::Empty));
+        assert_eq!(
+            text_reply(json!({ "text": null })),
+            Err(ClipboardError::Empty)
+        );
+        assert_eq!(
+            text_reply(json!({ "text": "ก\r\n😀" })),
+            Ok("ก\r\n😀".to_owned())
+        );
+        assert_eq!(
+            text_reply(json!({ "text": 5 })),
+            Err(ClipboardError::Unavailable("unknown"))
+        );
+    }
+
+    #[test]
+    fn maps_plugin_labels_to_fixed_errors() {
+        assert_eq!(clipboard_error("empty"), ClipboardError::Empty);
+        assert_eq!(
+            clipboard_error("unavailable"),
+            ClipboardError::Unavailable("unavailable")
+        );
+        let e = clipboard_error("anything secret-123");
+        assert_eq!(e, ClipboardError::Unavailable("unknown"));
+        assert!(!e.to_string().contains("secret-123"));
     }
 
     #[test]
