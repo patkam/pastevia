@@ -5,6 +5,7 @@ pub mod discovery;
 pub mod history;
 pub mod i18n;
 pub mod keystore;
+pub mod pair_link;
 pub mod pairing_session;
 pub mod protocol;
 pub mod settings;
@@ -173,8 +174,40 @@ async fn pairing_wait(
     let t = trusted(&trust)?;
     let (identity, peers) = (t.identity.clone(), t.peers.clone());
     session
-        .start_wait(identity, peers, current_name(&name))
+        .start_wait(identity, peers, current_name(&name), lan_hosts())
         .await
+}
+
+fn lan_hosts() -> Vec<Ipv4Addr> {
+    let addrs = if_addrs::get_if_addrs().unwrap_or_default();
+    pair_link::lan_hosts(addrs.into_iter().filter_map(|i| match i.ip() {
+        std::net::IpAddr::V4(v4) => Some(v4),
+        std::net::IpAddr::V6(_) => None,
+    }))
+}
+
+#[tauri::command]
+fn pairing_qr(session: State<PairingSession>) -> Option<commands::QrImage> {
+    session
+        .qr_link()
+        .and_then(|link| commands::qr_image(&link.to_uri()))
+}
+
+#[tauri::command]
+fn pairing_link(
+    trust: State<'_, TrustState>,
+    session: State<'_, PairingSession>,
+    name: State<'_, DeviceName>,
+    link: String,
+) -> Result<(), String> {
+    let t = trusted(&trust)?;
+    let link = pair_link::PairLink::parse(&link)?;
+    session.start_link(
+        link,
+        t.identity.clone(),
+        t.peers.clone(),
+        current_name(&name),
+    )
 }
 
 #[tauri::command]
@@ -822,6 +855,8 @@ pub fn run() {
             pairing_status,
             pairing_answer,
             pairing_cancel,
+            pairing_qr,
+            pairing_link,
             list_paired,
             revoke_device,
             send_text,

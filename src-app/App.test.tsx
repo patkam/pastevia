@@ -28,6 +28,7 @@ beforeEach(() => {
     set_language: () => undefined,
     take_shared: () => "",
     history_enabled: () => true,
+    pairing_qr: () => null,
   };
   invokeMock.mockReset();
   invokeMock.mockImplementation(async (cmd, args) =>
@@ -338,6 +339,75 @@ describe("pairing", () => {
     expect(
       screen.queryByRole("button", { name: "เปิด Auto Sync" }),
     ).not.toBeInTheDocument();
+  });
+
+  const QR = {
+    size: 21,
+    cells: Array.from({ length: 441 }, (_, i) => i % 3 === 0),
+  };
+
+  it("shows a QR code while waiting", async () => {
+    handlers.pairing_qr = () => QR;
+    await setup();
+    await click(screen.getByRole("button", { name: "รออุปกรณ์" }));
+    await tick();
+    const img = screen.getByRole("img", { name: "QR สำหรับจับคู่" });
+    expect(img.querySelectorAll("rect").length).toBe(
+      1 + QR.cells.filter(Boolean).length,
+    );
+    expect(
+      screen.getByText("สแกนด้วยกล้องของ iPhone เพื่อจับคู่"),
+    ).toBeInTheDocument();
+    setStatus({ state: "approve", peer: "iPhone" });
+    await tick();
+    expect(
+      screen.queryByRole("img", { name: "QR สำหรับจับคู่" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows no QR code when the app has none", async () => {
+    handlers.pairing_qr = () => null;
+    await setup();
+    await click(screen.getByRole("button", { name: "รออุปกรณ์" }));
+    await tick();
+    expect(screen.getByText("กำลังรออุปกรณ์อีกเครื่อง")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("img", { name: "QR สำหรับจับคู่" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("asks to allow a device that scanned the QR code", async () => {
+    handlers.pairing_qr = () => QR;
+    await setup();
+    await click(screen.getByRole("button", { name: "รออุปกรณ์" }));
+    await tick();
+    setStatus({ state: "approve", peer: "iPhone" });
+    await tick();
+    expect(
+      screen.getByText("อนุญาตให้ iPhone จับคู่กับเครื่องนี้ไหม"),
+    ).toBeInTheDocument();
+    await click(screen.getByRole("button", { name: "อนุญาต" }));
+    expect(invokeMock).toHaveBeenCalledWith("pairing_answer", { accept: true });
+  });
+
+  it("can deny a device that scanned the QR code", async () => {
+    await setup();
+    await click(screen.getByRole("button", { name: "รออุปกรณ์" }));
+    await tick();
+    setStatus({ state: "approve", peer: "iPhone" });
+    await tick();
+    await click(screen.getByRole("button", { name: "ไม่อนุญาต" }));
+    expect(invokeMock).toHaveBeenCalledWith("pairing_answer", {
+      accept: false,
+    });
+  });
+
+  it("warns to reject a code the phone does not show", async () => {
+    await setup();
+    await armToCode();
+    expect(
+      screen.getByText("ถ้าอีกเครื่องไม่แสดงรหัสนี้ ให้กดไม่ตรง"),
+    ).toBeInTheDocument();
   });
 
   it("rejects a code", async () => {

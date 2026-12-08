@@ -7,6 +7,7 @@ import { explain, type Problem, useMessages } from "./i18n";
 export type PairingStatus =
   | { state: "idle" | "waiting" | "connecting" | "confirming" }
   | { state: "code"; code: string; peer: string }
+  | { state: "approve"; peer: string }
   | { state: "paired"; peer: string }
   | { state: "failed"; reason: string };
 
@@ -14,7 +15,15 @@ type PairedDevice = { id: string; name: string };
 
 const POLL_MS = 300;
 
-const RUNNING = new Set(["waiting", "connecting", "code", "confirming"]);
+const RUNNING = new Set([
+  "waiting",
+  "connecting",
+  "code",
+  "approve",
+  "confirming",
+]);
+
+export type QrImage = { size: number; cells: boolean[] };
 
 export function usePairing() {
   const [status, setStatus] = useState<PairingStatus>({ state: "idle" });
@@ -22,6 +31,16 @@ export function usePairing() {
   const [error, setError] = useState<Problem | null>(null);
   const [paired, setPaired] = useState<PairedDevice[]>([]);
   const [unavailable, setUnavailable] = useState<Problem | null>(null);
+  const [qr, setQr] = useState<QrImage | null>(null);
+  const waiting = status.state === "waiting";
+
+  useEffect(() => {
+    if (!waiting) {
+      setQr(null);
+      return;
+    }
+    invoke<QrImage | null>("pairing_qr").then(setQr, () => setQr(null));
+  }, [waiting]);
 
   const refreshPaired = useCallback(
     () => invoke<PairedDevice[]>("list_paired").then(setPaired, () => {}),
@@ -76,6 +95,7 @@ export function usePairing() {
     unavailable,
     error,
     paired,
+    qr,
     wait: () => start("pairing_wait", { state: "waiting" }),
     connect: (addr: string) =>
       start("pairing_connect", { state: "connecting" }, { addr }),
@@ -92,6 +112,36 @@ export type Pairing = ReturnType<typeof usePairing>;
 
 export function canPair(addr: string) {
   return !addr.startsWith("[");
+}
+
+function QrCode({ image }: { image: QrImage }) {
+  const m = useMessages();
+  const quiet = 4;
+  const full = image.size + quiet * 2;
+  return (
+    <svg
+      role="img"
+      aria-label={m.qrLabel}
+      viewBox={`0 0 ${full} ${full}`}
+      className="size-48 self-start rounded-lg"
+      shapeRendering="crispEdges"
+    >
+      <rect width={full} height={full} fill="#fff" />
+      {image.cells.map((dark, i) =>
+        dark ? (
+          <rect
+            // biome-ignore lint/suspicious/noArrayIndexKey: cells are a fixed grid
+            key={i}
+            x={(i % image.size) + quiet}
+            y={Math.floor(i / image.size) + quiet}
+            width={1}
+            height={1}
+            fill="#000"
+          />
+        ) : null,
+      )}
+    </svg>
+  );
 }
 
 function CodeSlot({ code }: { code: string }) {
@@ -150,11 +200,29 @@ export function PairingPanel({
           <div className="text-sm">
             <p className="font-medium">{status.peer}</p>
             <p className="text-muted-foreground">{m.checkCode}</p>
+            <p className="text-muted-foreground">{m.codeOnlyIfShown}</p>
           </div>
           <div className="flex gap-2">
             <Button onClick={() => pairing.answer(true)}>{m.match}</Button>
             <Button variant="outline" onClick={() => pairing.answer(false)}>
               {m.noMatch}
+            </Button>
+          </div>
+        </div>
+      )}
+      {status.state === "waiting" && pairing.qr && (
+        <div className="flex flex-col gap-2">
+          <QrCode image={pairing.qr} />
+          <p className="text-sm text-muted-foreground">{m.qrHint}</p>
+        </div>
+      )}
+      {status.state === "approve" && (
+        <div className="flex flex-col gap-3">
+          <p className="text-sm font-medium">{m.approveAsk(status.peer)}</p>
+          <div className="flex gap-2">
+            <Button onClick={() => pairing.answer(true)}>{m.allow}</Button>
+            <Button variant="outline" onClick={() => pairing.answer(false)}>
+              {m.deny}
             </Button>
           </div>
         </div>

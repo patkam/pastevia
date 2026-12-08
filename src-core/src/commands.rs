@@ -183,6 +183,30 @@ where
         .unwrap_or_else(|_| Err("device offline".to_owned()))
 }
 
+#[derive(PartialEq, Eq, serde::Serialize)]
+pub struct QrImage {
+    pub size: usize,
+    pub cells: Vec<bool>,
+}
+
+impl std::fmt::Debug for QrImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "QrImage({}x{})", self.size, self.size)
+    }
+}
+
+pub fn qr_image(text: &str) -> Option<QrImage> {
+    let code = qrcode::QrCode::with_error_correction_level(text, qrcode::EcLevel::M).ok()?;
+    Some(QrImage {
+        size: code.width(),
+        cells: code
+            .to_colors()
+            .into_iter()
+            .map(|c| c == qrcode::Color::Dark)
+            .collect(),
+    })
+}
+
 pub fn queue_outgoing(
     autosync: &AutoSync,
     read: impl FnOnce() -> Result<String, String>,
@@ -401,6 +425,29 @@ mod tests {
             serde_json::to_string(&s).unwrap(),
             r#"{"on":true,"paused":["b"]}"#
         );
+    }
+
+    #[test]
+    fn qr_image_is_a_square_with_finder_corners() {
+        let link = format!(
+            "pastevia://pair?v=1&h=192.168.1.5&p=47322&f={}&s={}",
+            "ab".repeat(32),
+            "0f".repeat(32)
+        );
+        let img = qr_image(&link).unwrap();
+        assert!(img.size >= 21);
+        assert_eq!(img.cells.len(), img.size * img.size);
+        let at = |x: usize, y: usize| img.cells[y * img.size + x];
+        let n = img.size;
+        for (x, y) in [(0, 0), (6, 0), (0, 6), (n - 1, 0), (0, n - 1)] {
+            assert!(at(x, y), "({x},{y})");
+        }
+        assert!(!at(7, 7));
+        assert_eq!(
+            format!("{img:?}"),
+            format!("QrImage({}x{})", img.size, img.size)
+        );
+        assert_eq!(qr_image(&link), Some(img));
     }
 
     #[test]
@@ -691,6 +738,8 @@ b"
             "pairing-status",
             "pairing-answer",
             "pairing-cancel",
+            "pairing-qr",
+            "pairing-link",
             "list-paired",
             "revoke-device",
             "send-text",

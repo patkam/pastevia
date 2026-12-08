@@ -3,6 +3,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use ring::digest::{SHA256, digest};
+use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -34,9 +35,32 @@ impl fmt::Debug for Code {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct QrSecret([u8; 32]);
+
+impl QrSecret {
+    pub fn generate() -> Result<Self, PairError> {
+        nonce().map(Self)
+    }
+
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub fn bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for QrSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("QrSecret(..)")
+    }
+}
+
 #[allow(async_fn_in_trait)]
 pub trait Confirm {
-    async fn confirm(&mut self, code: Code, peer_name: &str) -> bool;
+    async fn confirm(&mut self, code: Option<Code>, peer_name: &str) -> bool;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +71,7 @@ pub enum PairError {
     Expired,
     Timeout,
     Store,
+    Mismatch,
 }
 
 impl fmt::Display for PairError {
@@ -58,6 +83,7 @@ impl fmt::Display for PairError {
             Self::Expired => "pairing wait expired",
             Self::Timeout => "pairing timed out",
             Self::Store => "could not save the paired device",
+            Self::Mismatch => "pairing device mismatch",
         })
     }
 }
@@ -71,6 +97,8 @@ enum Msg {
     Nonce { name: String, nonce: [u8; 32] },
     Reveal { nonce: [u8; 32] },
     Confirm { accepted: bool },
+    Proof { name: String, mac: [u8; 32] },
+    Ready { name: String },
 }
 
 fn sha256(label: &[u8], parts: &[&[u8; 32]]) -> [u8; 32] {
@@ -82,6 +110,27 @@ fn sha256(label: &[u8], parts: &[&[u8; 32]]) -> [u8; 32] {
         .as_ref()
         .try_into()
         .expect("SHA-256 is 32 bytes")
+}
+
+const PROOF_LABEL: &[u8] = b"pastevia-pair-qr-v1";
+
+fn proof_input(binding: &[u8; 32]) -> Vec<u8> {
+    let mut input = PROOF_LABEL.to_vec();
+    input.extend_from_slice(binding);
+    input
+}
+
+fn proof(secret: &QrSecret, binding: &[u8; 32]) -> [u8; 32] {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, secret.bytes());
+    hmac::sign(&key, &proof_input(binding))
+        .as_ref()
+        .try_into()
+        .expect("HMAC-SHA256 is 32 bytes")
+}
+
+fn proof_ok(secret: &QrSecret, binding: &[u8; 32], mac: &[u8; 32]) -> bool {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, secret.bytes());
+    hmac::verify(&key, &proof_input(binding), mac).is_ok()
 }
 
 fn commit(binding: &[u8; 32], nonce: &[u8; 32]) -> [u8; 32] {
@@ -150,6 +199,7 @@ pub async fn wait(
     wait_within(
         listener,
         name,
+        None,
         confirm,
         peers,
         cfg,
@@ -175,9 +225,74 @@ pub async fn connect(
     guarded(fp, peers, PAIR_TIMEOUT, exchange).await
 }
 
+pub async fn wait_qr(
+    listener: PairingListener,
+    name: &str,
+    secret: &QrSecret,
+    confirm: &mut impl Confirm,
+    peers: &Peers,
+    cfg: &Config,
+) -> Result<Peer, PairError> {
+    wait_within(
+        listener,
+        name,
+        Some(secret),
+        confirm,
+        peers,
+        cfg,
+        PAIR_ARM_LIFETIME,
+        PAIR_TIMEOUT,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn connect_qr(
+    addr: SocketAddr,
+    identity: &Identity,
+    name: &str,
+    expect: Fingerprint,
+    secret: &QrSecret,
+    confirm: &mut impl Confirm,
+    peers: &Peers,
+    cfg: &Config,
+) -> Result<Peer, PairError> {
+    let mut link = dial_pairing(addr, identity, cfg)
+        .await
+        .map_err(PairError::Transport)?;
+    let fp = link.peer_fingerprint();
+    if fp != expect {
+        return Err(PairError::Mismatch);
+    }
+    let exchange = initiate_qr(&mut link, name, secret, confirm, peers);
+    guarded(fp, peers, PAIR_TIMEOUT, exchange).await
+}
+
+async fn initiate_qr(
+    link: &mut PairingLink,
+    name: &str,
+    secret: &QrSecret,
+    confirm: &mut impl Confirm,
+    peers: &Peers,
+) -> Result<Peer, PairError> {
+    let mac = proof(secret, &link.channel_binding());
+    let hello = Msg::Proof {
+        name: name.to_owned(),
+        mac,
+    };
+    write_msg(&mut link.stream, &hello).await?;
+    let Msg::Ready { name: peer } = read_msg(&mut link.stream).await? else {
+        return Err(PairError::Protocol);
+    };
+    let peer = checked(peer)?;
+    finish(link, None, peer, confirm, peers).await
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn wait_within(
     listener: PairingListener,
     name: &str,
+    qr: Option<&QrSecret>,
     confirm: &mut impl Confirm,
     peers: &Peers,
     cfg: &Config,
@@ -186,7 +301,7 @@ pub(crate) async fn wait_within(
 ) -> Result<Peer, PairError> {
     let mut link = accept_one(listener, cfg, arm).await?;
     let fp = link.peer_fingerprint();
-    let exchange = respond(&mut link, name, confirm, peers);
+    let exchange = respond(&mut link, name, qr, confirm, peers);
     guarded(fp, peers, limit, exchange).await
 }
 
@@ -246,22 +361,32 @@ async fn initiate(
     };
     let peer = checked(peer)?;
     write_msg(&mut link.stream, &Msg::Reveal { nonce: ni }).await?;
-    finish(link, code(&binding, &ni, &nr), peer, confirm, peers).await
+    finish(link, Some(code(&binding, &ni, &nr)), peer, confirm, peers).await
 }
 
 async fn respond(
     link: &mut PairingLink,
     name: &str,
+    qr: Option<&QrSecret>,
     confirm: &mut impl Confirm,
     peers: &Peers,
 ) -> Result<Peer, PairError> {
     let binding = link.channel_binding();
-    let Msg::Hello {
-        name: peer,
-        commit: c,
-    } = read_msg(&mut link.stream).await?
-    else {
-        return Err(PairError::Protocol);
+    let (peer, c) = match read_msg(&mut link.stream).await? {
+        Msg::Hello { name, commit } => (name, commit),
+        Msg::Proof { name: peer, mac } => {
+            let secret = qr.ok_or(PairError::Protocol)?;
+            if !proof_ok(secret, &binding, &mac) {
+                return Err(PairError::Protocol);
+            }
+            let peer = checked(peer)?;
+            let ready = Msg::Ready {
+                name: name.to_owned(),
+            };
+            write_msg(&mut link.stream, &ready).await?;
+            return finish(link, None, peer, confirm, peers).await;
+        }
+        _ => return Err(PairError::Protocol),
     };
     let peer = checked(peer)?;
     let nr = nonce()?;
@@ -276,12 +401,12 @@ async fn respond(
     if commit(&binding, &ni) != c {
         return Err(PairError::Protocol);
     }
-    finish(link, code(&binding, &ni, &nr), peer, confirm, peers).await
+    finish(link, Some(code(&binding, &ni, &nr)), peer, confirm, peers).await
 }
 
 async fn finish(
     link: &mut PairingLink,
-    code: Code,
+    code: Option<Code>,
     peer_name: String,
     confirm: &mut impl Confirm,
     peers: &Peers,
@@ -319,7 +444,7 @@ mod tests {
 
     struct Mock {
         answer: bool,
-        codes: Vec<Code>,
+        codes: Vec<Option<Code>>,
     }
 
     impl Mock {
@@ -332,7 +457,7 @@ mod tests {
     }
 
     impl Confirm for Mock {
-        async fn confirm(&mut self, code: Code, peer_name: &str) -> bool {
+        async fn confirm(&mut self, code: Option<Code>, peer_name: &str) -> bool {
             assert!(valid_name(peer_name));
             self.codes.push(code);
             self.answer
@@ -367,7 +492,7 @@ mod tests {
     }
 
     async fn wait_short(l: PairingListener, m: &mut Mock, p: &Peers) -> Result<Peer, PairError> {
-        wait_within(l, "responder", m, p, &Config::default(), SHORT, SHORT).await
+        wait_within(l, "responder", None, m, p, &Config::default(), SHORT, SHORT).await
     }
 
     #[test]
@@ -394,8 +519,135 @@ mod tests {
         assert_eq!(rb.unwrap().name, "laptop");
         assert_eq!(ma.codes, mb.codes);
         assert_eq!(ma.codes.len(), 1);
+        assert!(ma.codes[0].is_some());
         assert!(pa.contains(&b.fingerprint()));
         assert!(pb.contains(&a.fingerprint()));
+    }
+
+    fn secret(b: u8) -> QrSecret {
+        QrSecret::from_bytes([b; 32])
+    }
+
+    async fn qr_pair(
+        expect: Option<Fingerprint>,
+        dialer_secret: &QrSecret,
+        armed_secret: Option<&QrSecret>,
+        answer: bool,
+    ) -> (
+        Result<Peer, PairError>,
+        Result<Peer, PairError>,
+        Mock,
+        Mock,
+        Peers,
+        Peers,
+    ) {
+        let (b, l, addr) = armed().await;
+        let a = Identity::generate();
+        let (pa, pb) = (store(), store());
+        let (mut ma, mut mb) = (Mock::new(true), Mock::new(answer));
+        let cfg = Config::default();
+        let expect = expect.unwrap_or_else(|| b.fingerprint());
+        let (ra, rb) = tokio::join!(
+            connect_qr(
+                addr,
+                &a,
+                "iphone",
+                expect,
+                dialer_secret,
+                &mut ma,
+                &pa,
+                &cfg
+            ),
+            wait_within(l, "desktop", armed_secret, &mut mb, &pb, &cfg, SHORT, SHORT)
+        );
+        (ra, rb, ma, mb, pa, pb)
+    }
+
+    #[tokio::test]
+    async fn qr_pair_pins_both_without_a_code() {
+        let s = secret(9);
+        let (ra, rb, ma, mb, pa, pb) = qr_pair(None, &s, Some(&s), true).await;
+        let (ra, rb) = (ra.unwrap(), rb.unwrap());
+        assert_eq!(ra.name, "desktop");
+        assert_eq!(rb.name, "iphone");
+        assert_eq!(ma.codes, [None]);
+        assert_eq!(mb.codes, [None]);
+        assert!(pa.contains(&ra.fingerprint));
+        assert!(pb.contains(&rb.fingerprint));
+    }
+
+    #[tokio::test]
+    async fn qr_wrong_fingerprint_stops_before_any_message() {
+        let s = secret(9);
+        let (ra, rb, ma, mb, pa, pb) =
+            qr_pair(Some(Fingerprint([0; 32])), &s, Some(&s), true).await;
+        assert_eq!(ra.err(), Some(PairError::Mismatch));
+        assert!(rb.is_err());
+        assert!(ma.codes.is_empty() && mb.codes.is_empty());
+        assert!(pa.list().is_empty() && pb.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn qr_wrong_secret_is_refused() {
+        let (ra, rb, ma, mb, pa, pb) = qr_pair(None, &secret(1), Some(&secret(2)), true).await;
+        assert!(ra.is_err());
+        assert_eq!(rb.err(), Some(PairError::Protocol));
+        assert!(ma.codes.is_empty() && mb.codes.is_empty());
+        assert!(pa.list().is_empty() && pb.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn qr_proof_without_an_armed_secret_is_refused() {
+        let (ra, rb, _, mb, pa, pb) = qr_pair(None, &secret(1), None, true).await;
+        assert!(ra.is_err());
+        assert_eq!(rb.err(), Some(PairError::Protocol));
+        assert!(mb.codes.is_empty());
+        assert!(pa.list().is_empty() && pb.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn qr_reject_pins_neither() {
+        let s = secret(9);
+        let (ra, rb, _, mb, pa, pb) = qr_pair(None, &s, Some(&s), false).await;
+        assert_eq!(ra.err(), Some(PairError::Rejected));
+        assert_eq!(rb.err(), Some(PairError::Rejected));
+        assert_eq!(mb.codes, [None]);
+        assert!(pa.list().is_empty() && pb.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn code_hello_still_works_on_a_qr_arming() {
+        let (b, l, addr) = armed().await;
+        let a = Identity::generate();
+        let (pa, pb) = (store(), store());
+        let (mut ma, mut mb) = (Mock::new(true), Mock::new(true));
+        let cfg = Config::default();
+        let s = secret(9);
+        let (ra, rb) = tokio::join!(
+            connect(addr, &a, "laptop", &mut ma, &pa, &cfg),
+            wait_within(l, "desktop", Some(&s), &mut mb, &pb, &cfg, SHORT, SHORT)
+        );
+        assert!(ra.is_ok() && rb.is_ok());
+        assert!(mb.codes[0].is_some());
+        assert!(pa.contains(&b.fingerprint()));
+    }
+
+    #[test]
+    fn qr_secret_is_random_and_hidden() {
+        let (x, y) = (QrSecret::generate().unwrap(), QrSecret::generate().unwrap());
+        assert_ne!(x, y);
+        assert_eq!(format!("{x:?}"), "QrSecret(..)");
+        assert_eq!(QrSecret::from_bytes([3; 32]).bytes(), &[3; 32]);
+    }
+
+    #[test]
+    fn proof_is_bound_to_secret_and_channel() {
+        let p = proof(&secret(1), &[2; 32]);
+        assert_eq!(p, proof(&secret(1), &[2; 32]));
+        assert_ne!(p, proof(&secret(1), &[3; 32]));
+        assert_ne!(p, proof(&secret(4), &[2; 32]));
+        assert!(proof_ok(&secret(1), &[2; 32], &p));
+        assert!(!proof_ok(&secret(1), &[3; 32], &p));
     }
 
     #[tokio::test]
@@ -607,7 +859,16 @@ mod tests {
         let (pb, cfg) = (store(), Config::default());
         let started = tokio::time::Instant::now();
         let (r, ()) = tokio::join!(
-            wait_within(l, "b", &mut mb, &pb, &cfg, SHORT, Duration::from_secs(5)),
+            wait_within(
+                l,
+                "b",
+                None,
+                &mut mb,
+                &pb,
+                &cfg,
+                SHORT,
+                Duration::from_secs(5)
+            ),
             script
         );
         assert!(matches!(r, Err(PairError::Transport(_))));
@@ -690,5 +951,6 @@ mod tests {
     fn errors_have_fixed_labels() {
         assert_eq!(PairError::Rejected.to_string(), "pairing rejected");
         assert_eq!(PairError::Expired.to_string(), "pairing wait expired");
+        assert_eq!(PairError::Mismatch.to_string(), "pairing device mismatch");
     }
 }

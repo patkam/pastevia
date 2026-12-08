@@ -13,6 +13,8 @@
     "allow-pairing-status",
     "allow-pairing-answer",
     "allow-pairing-cancel",
+    "allow-pairing-qr",
+    "allow-pairing-link",
     "allow-list-paired",
     "allow-revoke-device",
     "allow-send-text",

@@ -1,62 +1,85 @@
-# ADR 0002 — QR code to reach the waiting device
+# ADR 0002 — QR code pairing
 
-- Status: proposed (PV-22), 2026-12-08. Not built.
+- Status: accepted, 2026-12-08 (owner decision after the PV-22 device run).
+  Proposed in PV-22 as an address-only QR code; changed to carry the
+  certificate fingerprint and a one-time secret.
 - Requirement: FR-03 (pairing confirmed on both devices), FR-08 (mobile)
+- Amends ADR 0001 (PV-09 pairing protocol): adds a second way to finish a
+  pairing session. The code comparison of PV-09 is unchanged.
 
 ## Context
 
-On iOS Pastevia has no mDNS: the multicast entitlement is not available to a
-free Apple ID (PV-21). To pair, the iPhone user reads the computer's LAN
-address and types it, with the port. Typing an IPv4 address and a port on a
-phone is slow and easy to get wrong, and the address is lost when the app
-closes (PV-34).
-
-## Proposal
-
-When a device presses "Wait for device", it also shows a QR code. The code
-carries only how to reach it:
-
-```text
-pastevia://pair?host=<LAN IPv4 address>&port=47322
-```
-
-The iPhone scans it in the Add device view. That fills the address and port
-and starts the existing PV-09 pairing to that address. Nothing else changes.
-
-## What the QR code does not do
-
-- It adds no trust. The PV-09 exchange stays as it is: TLS in pairing mode,
-  commit-then-reveal, the six-digit code shown on both screens and accepted
-  by both users. A swapped or photographed QR code leads at most to a
-  pairing attempt that the users see and can reject.
-- It carries no key, fingerprint, nonce or secret. Putting the certificate
-  fingerprint in the code would let a scanner skip the comparison, which is
-  a change to the trust model and needs its own review (open question 2).
-- It is shown only while the device is armed and is hidden when arming ends.
-
-## Cost on iOS
-
-- Camera access: `NSCameraUsageDescription` in `Info.plist`, and a camera
-  prompt on the first scan. If the user denies it, typing the address stays
-  available.
-- A scanner: AVFoundation (`AVCaptureMetadataOutput` with `.qr`) in the
-  Swift plugin, or a Tauri barcode scanner plugin. Either is new native code
-  that only a device run can test.
-- The desktop needs a QR encoder for the web view, either a small JavaScript
-  dependency or a Rust crate that returns an SVG.
-- No new entitlement, so the free Apple ID install is not affected.
-
-## Open questions for the owner
-
-1. Which way first: the computer shows and the iPhone scans (the case that
-   hurts today), or both directions?
-2. Should the code ever carry the certificate fingerprint to shorten
-   pairing? This proposal says no.
-3. Should a scanned address be kept across restarts? That is PV-34's
-   question and would be answered there.
-4. JavaScript or Rust for the desktop encoder, given the dependency policy.
+On iOS Pastevia has no mDNS (no multicast entitlement on a free Apple ID).
+To pair, the iPhone user types the computer's LAN address and port, compares
+a six-digit code on both screens and accepts on both. The owner reported
+pairing as "too many steps".
 
 ## Decision
 
-None yet. If the owner accepts, a ticket is created with these answers and
-this ADR moves to accepted.
+When a device presses "Wait for device", it also shows a QR code:
+
+```text
+pastevia://pair?v=1&h=<IPv4>[,<IPv4>…]&p=<port>&f=<64 hex>&s=<64 hex>
+```
+
+- `h`: up to four private LAN IPv4 addresses of the waiting device.
+- `p`: the pairing port.
+- `f`: SHA-256 fingerprint of the waiting device's certificate.
+- `s`: a 32-byte secret from the system random generator, new for every
+  arming, kept only in memory and dropped when the arming ends. It is not
+  zeroized, and while the code is shown it also lives in the web view (the
+  QR modules), inside the same trust boundary as the app's IPC.
+
+A link is refused unless every `h` is a private IPv4 address.
+
+The scanning device (initiator `I`) dials the address in pairing mode and
+then:
+
+1. Aborts unless the responder's certificate fingerprint equals `f`, before
+   any pairing message (its own certificate went out in the TLS handshake).
+   TLS 1.3 has already checked that the responder holds the matching
+   private key. On a mismatch it tries the next address in `h`.
+2. Sends `proof { name, mac }`,
+   `mac = HMAC-SHA256(key = s, "pastevia-pair-qr-v1" || B)`, where `B` is the
+   PV-08 channel binding (TLS exporter) of this connection.
+3. The responder `R` checks `mac` in constant time (`ring::hmac::verify`).
+   A wrong `mac`, or a `proof` when the arming has no secret, aborts with a
+   protocol error.
+4. `R` replies `ready { name }`.
+5. Both users are asked "Allow `<name>` to pair with this device?" with no
+   code. `I` asks too, because a `pastevia://pair` link can come from any
+   web page or message, not only from a scan.
+6. The PV-09 `confirm` exchange runs unchanged: each side pins the peer
+   before it sends `confirm`, and removes the pin unless both accepted.
+
+A responder still accepts a PV-09 `hello` as the first message, so two
+computers keep pairing with the code.
+
+## Why this holds
+
+| Threat                                                                                          | Control                                                                                                                                                                                                                                                     |
+| ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MITM between `I` and `R`                                                                        | `I` checks `f` before any pairing message. A MITM cannot present `R`'s certificate without `R`'s key, so the TLS session is end to end.                                                                                                                     |
+| Device on the LAN that has not seen the QR code                                                 | It cannot compute `mac` without `s`; `R` aborts. The single-shot arming (PV-09 C3) means the user sees one failed pairing, as with any failed attempt today.                                                                                                |
+| Replay of a `proof`                                                                             | `mac` is bound to `B`, which differs on every TLS connection.                                                                                                                                                                                               |
+| A crafted link (web page, message) that points `I` at an attacker's device                      | `I`'s user must allow the named device; hosts must be private IPv4. Without the prompt, opening a link would pin the attacker silently (found in review).                                                                                                   |
+| Someone who sees the QR code (over the shoulder, screen share, screenshot) within its 2 minutes | They can connect first and pick any name, including the name of the expected phone. `R`'s user cannot tell them apart. Residual risk: show the code only to people in the room.                                                                             |
+| A LAN attacker that dials first with a PV-09 `hello` while the QR code is shown                 | `R` shows a six-digit code instead of "Allow". The user who scanned sees no code on the phone and should reject. Residual risk; the UI says to reject a code the other device does not show. A separate QR-only arming that refuses `hello` would close it. |
+| Cancel on `I` while the exchange runs                                                           | `I` pins only after its user allows, and a stale or cancelled session never allows (regression test `qr_link_scanner_cancel_pins_nothing`).                                                                                                                 |
+| Secret leak                                                                                     | `s` is never logged or saved; `QrSecret` and `QrImage` `Debug` hide it; errors carry fixed labels only.                                                                                                                                                     |
+
+The PV-09 bound (about 10^-6 per attempt for the code path) is unchanged.
+On the QR path a MITM has no guess to make; an attacker without `s` has a
+2^-256 chance per attempt.
+
+## Scanning on iOS
+
+The iPhone Camera app opens the `pastevia://pair` link, and the app hands it
+to the core command `pairing_link`. Registering the URL scheme and receiving
+the link on iOS is later work: iOS CI is blocked by GitHub billing, so no
+iOS change can be built now. The core command and its tests ship first.
+
+## Not decided here
+
+- Keeping a scanned address across restarts (PV-34).
+- QR codes shown by the phone for a computer to scan.

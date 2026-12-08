@@ -10,6 +10,8 @@ fn main() {
             "pairing_status",
             "pairing_answer",
             "pairing_cancel",
+            "pairing_qr",
+            "pairing_link",
             "list_paired",
             "revoke_device",
             "send_text",

@@ -5,8 +5,9 @@ use serde::Serialize;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+use crate::pair_link::PairLink;
 use crate::transport::pairing::{self, Code, Confirm, PairError};
-use crate::transport::{Config, Identity, PairingListener, Peer, Peers};
+use crate::transport::{Config, Identity, PairingListener, Peer, Peers, TransportError};
 
 pub const PAIR_PORT: u16 = 47322;
 
@@ -25,6 +26,9 @@ pub enum Status {
         code: String,
         peer: String,
     },
+    Approve {
+        peer: String,
+    },
     Confirming,
     Paired {
         peer: String,
@@ -40,6 +44,7 @@ struct Inner {
     answer: Option<oneshot::Sender<bool>>,
     task: Option<JoinHandle<()>>,
     generation: u64,
+    qr: Option<PairLink>,
 }
 
 #[derive(Clone)]
@@ -73,6 +78,7 @@ impl PairingSession {
             Status::Idle | Status::Paired { .. } | Status::Failed { .. } => {
                 inner.status = next;
                 inner.answer = None;
+                inner.qr = None;
                 inner.generation += 1;
                 Ok(inner.generation)
             }
@@ -93,25 +99,22 @@ impl PairingSession {
             },
         };
         inner.answer = None;
+        inner.qr = None;
         drop(inner);
         if let (true, Some(run)) = (paired, &self.on_paired) {
             run();
         }
     }
 
-    fn show_code(
-        &self,
-        generation: u64,
-        code: String,
-        peer: String,
-    ) -> Option<oneshot::Receiver<bool>> {
+    fn ask(&self, generation: u64, status: Status) -> Option<oneshot::Receiver<bool>> {
         let mut inner = self.lock();
         if inner.generation != generation {
             return None;
         }
         let (tx, rx) = oneshot::channel();
-        inner.status = Status::Code { code, peer };
+        inner.status = status;
         inner.answer = Some(tx);
+        inner.qr = None;
         Some(rx)
     }
 
@@ -120,7 +123,9 @@ impl PairingSession {
         identity: Arc<Identity>,
         peers: Peers,
         name: String,
+        hosts: Vec<Ipv4Addr>,
     ) -> Result<(), String> {
+        let secret = pairing::QrSecret::generate().map_err(|e| e.to_string())?;
         let generation = self.begin(Status::Waiting)?;
         let old = self.lock().task.take();
         if let Some(task) = old {
@@ -137,10 +142,22 @@ impl PairingSession {
             }
             return Err(PORT_IN_USE.to_owned());
         };
+        {
+            let mut inner = self.lock();
+            if inner.generation == generation && !hosts.is_empty() {
+                inner.qr = Some(PairLink {
+                    hosts,
+                    port: self.port,
+                    fingerprint: identity.fingerprint(),
+                    secret: secret.clone(),
+                });
+            }
+        }
         let me = self.clone();
         let task = tokio::spawn(async move {
             let mut confirm = UiConfirm(me.clone(), generation);
-            let r = pairing::wait(listener, &name, &mut confirm, &peers, &Config::default()).await;
+            let cfg = Config::default();
+            let r = pairing::wait_qr(listener, &name, &secret, &mut confirm, &peers, &cfg).await;
             me.finish(generation, r);
         });
         self.keep(generation, task);
@@ -175,13 +192,57 @@ impl PairingSession {
         inner.task = Some(task);
     }
 
+    pub fn qr_link(&self) -> Option<PairLink> {
+        let inner = self.lock();
+        match inner.status {
+            Status::Waiting => inner.qr.clone(),
+            _ => None,
+        }
+    }
+
+    pub fn start_link(
+        &self,
+        link: PairLink,
+        identity: Arc<Identity>,
+        peers: Peers,
+        name: String,
+    ) -> Result<(), String> {
+        let generation = self.begin(Status::Connecting)?;
+        let me = self.clone();
+        let task = tokio::spawn(async move {
+            let mut confirm = UiConfirm(me.clone(), generation);
+            let cfg = Config::default();
+            let mut r = Err(PairError::Transport(TransportError::Io));
+            for host in &link.hosts {
+                let addr = SocketAddr::V4(SocketAddrV4::new(*host, link.port));
+                r = pairing::connect_qr(
+                    addr,
+                    &identity,
+                    &name,
+                    link.fingerprint,
+                    &link.secret,
+                    &mut confirm,
+                    &peers,
+                    &cfg,
+                )
+                .await;
+                if !matches!(r, Err(PairError::Transport(_) | PairError::Mismatch)) {
+                    break;
+                }
+            }
+            me.finish(generation, r);
+        });
+        self.keep(generation, task);
+        Ok(())
+    }
+
     pub fn status(&self) -> Status {
         self.lock().status.clone()
     }
 
     pub fn answer(&self, accept: bool) -> Result<(), String> {
         let mut inner = self.lock();
-        if !matches!(inner.status, Status::Code { .. }) {
+        if !matches!(inner.status, Status::Code { .. } | Status::Approve { .. }) {
             return Err("no code to answer".to_owned());
         }
         let tx = inner.answer.take().ok_or("no code to answer")?;
@@ -203,7 +264,7 @@ impl PairingSession {
                 };
                 Ok(())
             }
-            Status::Code { .. } => {
+            Status::Code { .. } | Status::Approve { .. } => {
                 drop(inner);
                 self.answer(false)
             }
@@ -215,11 +276,16 @@ impl PairingSession {
 struct UiConfirm(PairingSession, u64);
 
 impl Confirm for UiConfirm {
-    async fn confirm(&mut self, code: Code, peer_name: &str) -> bool {
-        match self
-            .0
-            .show_code(self.1, code.to_string(), peer_name.to_owned())
-        {
+    async fn confirm(&mut self, code: Option<Code>, peer_name: &str) -> bool {
+        let peer = peer_name.to_owned();
+        let status = match code {
+            Some(code) => Status::Code {
+                code: code.to_string(),
+                peer,
+            },
+            None => Status::Approve { peer },
+        };
+        match self.0.ask(self.1, status) {
             Some(rx) => rx.await.unwrap_or(false),
             None => false,
         }
@@ -283,7 +349,12 @@ mod tests {
         let port = free_port();
         let (a, b) = (side(port), side(port));
         a.session
-            .start_wait(a.identity.clone(), a.peers.clone(), "A".into())
+            .start_wait(
+                a.identity.clone(),
+                a.peers.clone(),
+                "A".into(),
+                vec![Ipv4Addr::LOCALHOST],
+            )
             .await
             .unwrap();
         b.session
@@ -295,6 +366,164 @@ mod tests {
             )
             .unwrap();
         (a, b)
+    }
+
+    async fn qr_armed() -> (Side, Side, PairLink) {
+        let port = free_port();
+        let (a, b) = (side(port), side(port));
+        assert_eq!(a.session.qr_link(), None);
+        a.session
+            .start_wait(
+                a.identity.clone(),
+                a.peers.clone(),
+                "A".into(),
+                vec![Ipv4Addr::LOCALHOST],
+            )
+            .await
+            .unwrap();
+        let link = a.session.qr_link().unwrap();
+        assert_eq!(link.hosts, [Ipv4Addr::LOCALHOST]);
+        assert_eq!(link.port, port);
+        assert_eq!(link.fingerprint, a.identity.fingerprint());
+        b.session
+            .start_link(
+                link.clone(),
+                b.identity.clone(),
+                b.peers.clone(),
+                "B".into(),
+            )
+            .unwrap();
+        (a, b, link)
+    }
+
+    fn is_approve(s: &Status) -> bool {
+        matches!(s, Status::Approve { .. })
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn qr_link_pairs_after_both_approve() {
+        let (a, b, _) = qr_armed().await;
+        assert_eq!(
+            until(&a.session, is_approve).await,
+            Status::Approve { peer: "B".into() }
+        );
+        assert_eq!(
+            until(&b.session, is_approve).await,
+            Status::Approve { peer: "A".into() }
+        );
+        b.session.answer(true).unwrap();
+        a.session.answer(true).unwrap();
+        assert_eq!(
+            until(&a.session, is_final).await,
+            Status::Paired { peer: "B".into() }
+        );
+        assert_eq!(
+            until(&b.session, is_final).await,
+            Status::Paired { peer: "A".into() }
+        );
+        assert!(a.peers.contains(&b.identity.fingerprint()));
+        assert!(b.peers.contains(&a.identity.fingerprint()));
+        assert_eq!(a.session.qr_link(), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn qr_link_denied_pins_neither() {
+        let (a, b, _) = qr_armed().await;
+        until(&a.session, is_approve).await;
+        until(&b.session, is_approve).await;
+        a.session.cancel().unwrap();
+        b.session.answer(true).unwrap();
+        assert!(matches!(
+            until(&a.session, is_final).await,
+            Status::Failed { .. }
+        ));
+        assert!(matches!(
+            until(&b.session, is_final).await,
+            Status::Failed { .. }
+        ));
+        assert!(a.peers.list().is_empty() && b.peers.list().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn qr_link_scanner_cancel_pins_nothing() {
+        let (a, b, _) = qr_armed().await;
+        until(&b.session, is_approve).await;
+        a.session.answer(true).unwrap();
+        b.session.cancel().unwrap();
+        assert!(matches!(
+            until(&a.session, is_final).await,
+            Status::Failed { .. }
+        ));
+        assert!(matches!(
+            until(&b.session, is_final).await,
+            Status::Failed { .. }
+        ));
+        assert!(a.peers.list().is_empty() && b.peers.list().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn qr_link_wrong_device_fails_visibly() {
+        let port = free_port();
+        let (a, b) = (side(port), side(port));
+        a.session
+            .start_wait(
+                a.identity.clone(),
+                a.peers.clone(),
+                "A".into(),
+                vec![Ipv4Addr::LOCALHOST],
+            )
+            .await
+            .unwrap();
+        let mut link = a.session.qr_link().unwrap();
+        link.fingerprint = Identity::generate().fingerprint();
+        b.session
+            .start_link(link, b.identity.clone(), b.peers.clone(), "B".into())
+            .unwrap();
+        assert_eq!(
+            until(&b.session, is_final).await,
+            Status::Failed {
+                reason: "pairing device mismatch".into()
+            }
+        );
+        assert!(b.peers.list().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn qr_link_tries_the_next_host() {
+        let port = free_port();
+        let (a, b) = (side(port), side(port));
+        a.session
+            .start_wait(
+                a.identity.clone(),
+                a.peers.clone(),
+                "A".into(),
+                vec![Ipv4Addr::LOCALHOST],
+            )
+            .await
+            .unwrap();
+        let mut link = a.session.qr_link().unwrap();
+        link.hosts = vec![Ipv4Addr::new(127, 0, 0, 2), Ipv4Addr::LOCALHOST];
+        let closed = TcpListener::bind((Ipv4Addr::new(127, 0, 0, 2), port));
+        drop(closed);
+        b.session
+            .start_link(link, b.identity.clone(), b.peers.clone(), "B".into())
+            .unwrap();
+        until(&a.session, is_approve).await;
+        until(&b.session, is_approve).await;
+        a.session.answer(true).unwrap();
+        b.session.answer(true).unwrap();
+        assert_eq!(
+            until(&b.session, is_final).await,
+            Status::Paired { peer: "A".into() }
+        );
+    }
+
+    #[test]
+    fn approve_status_json() {
+        assert_eq!(
+            serde_json::to_string(&Status::Approve { peer: "B".into() }).unwrap(),
+            r#"{"state":"approve","peer":"B"}"#
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -342,8 +571,12 @@ mod tests {
     async fn second_start_is_refused() {
         let a = side(free_port());
         let start = || {
-            a.session
-                .start_wait(a.identity.clone(), a.peers.clone(), "A".into())
+            a.session.start_wait(
+                a.identity.clone(),
+                a.peers.clone(),
+                "A".into(),
+                vec![Ipv4Addr::LOCALHOST],
+            )
         };
         start().await.unwrap();
         assert_eq!(start().await, Err("pairing already running".into()));
@@ -371,7 +604,12 @@ mod tests {
         let port = free_port();
         let a = side(port);
         a.session
-            .start_wait(a.identity.clone(), a.peers.clone(), "A".into())
+            .start_wait(
+                a.identity.clone(),
+                a.peers.clone(),
+                "A".into(),
+                vec![Ipv4Addr::LOCALHOST],
+            )
             .await
             .unwrap();
         assert_eq!(a.session.cancel(), Ok(()));
@@ -419,7 +657,12 @@ mod tests {
         let a = side(port);
         let r = a
             .session
-            .start_wait(a.identity.clone(), a.peers.clone(), "A".into())
+            .start_wait(
+                a.identity.clone(),
+                a.peers.clone(),
+                "A".into(),
+                vec![Ipv4Addr::LOCALHOST],
+            )
             .await;
         assert_eq!(r, Err("pairing port in use".into()));
         assert_eq!(
@@ -434,8 +677,12 @@ mod tests {
     async fn start_after_final_state_is_allowed() {
         let a = side(free_port());
         let start = || {
-            a.session
-                .start_wait(a.identity.clone(), a.peers.clone(), "A".into())
+            a.session.start_wait(
+                a.identity.clone(),
+                a.peers.clone(),
+                "A".into(),
+                vec![Ipv4Addr::LOCALHOST],
+            )
         };
         start().await.unwrap();
         a.session.cancel().unwrap();
@@ -449,7 +696,11 @@ mod tests {
         let old = s.begin(Status::Waiting).unwrap();
         s.cancel().unwrap();
         s.begin(Status::Connecting).unwrap();
-        assert!(s.show_code(old, "000001".into(), "x".into()).is_none());
+        let code = Status::Code {
+            code: "000001".into(),
+            peer: "x".into(),
+        };
+        assert!(s.ask(old, code).is_none());
         s.finish(old, Err(PairError::Rejected));
         assert_eq!(s.status(), Status::Connecting);
         assert_eq!(s.answer(true), Err("no code to answer".into()));
