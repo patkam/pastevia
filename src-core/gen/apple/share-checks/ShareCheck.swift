@@ -24,9 +24,7 @@ struct ShareCheck {
             check("thaiNothing", shareMessage(languages: ["th"], saved: false), "ไม่มีข้อความให้แชร์"),
             check("englishNothing", shareMessage(languages: [], saved: false), "Nothing to share."),
             check("stringItem", sharedString("a"), "a"),
-            check("dataItem", sharedString(Data("ก
-ข".utf8)), "ก
-ข"),
+            check("dataItem", sharedString(Data("ก\nข".utf8)), "ก\nข"),
             check("attributedItem", sharedString(NSAttributedString(string: "b")), "b"),
             check("urlItem", sharedString(URL(string: "https://example.com/?a=1")!), "https://example.com/?a=1"),
             check("otherItem", sharedString(5), nil),
