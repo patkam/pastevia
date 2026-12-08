@@ -43,9 +43,15 @@ and outcome:
 
 The reviewer was an agent, not an independent human review.
 
+## Owner's run (2026-12-08)
+
+On Windows (`pnpm tauri dev`, `main` at `6392011`), "Wait for device" shows
+the QR code and its hint. The iPhone Camera app reads the code and reports
+"No usable data found", as expected while no app registers the `pastevia`
+scheme. The link text itself was not read back.
+
 ## Not verified
 
 - Scanning on a real iPhone: the iOS URL scheme and link handling are not
   built (iOS CI is blocked by GitHub billing).
-- The QR code read by a phone camera from the Windows screen.
 - Pairing between two real machines.

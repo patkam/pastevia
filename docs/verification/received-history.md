@@ -21,9 +21,21 @@ different key reads nothing and drops the rows, 7-day and 50-item pruning,
 reopen, clear, history off deletes the file content and stops writing,
 settings default on, UI clear button and settings switch.
 
+## Owner's run on Windows (2026-12-08)
+
+The owner ran `pnpm tauri dev` from `main` at `6392011` on their PC and
+reported that every step passed:
+
+- text received from a paired device stays in the list after closing and
+  reopening the app, in the same order;
+- the clear button empties the list, and it stays empty after a restart;
+- with "keep received text for 7 days" off, new text shows but is gone after
+  a restart; the switch turned back on.
+
 ## Not verified
 
 - iOS build (`rusqlite` bundled on `aarch64-apple-ios`): iOS CI is blocked by
   GitHub billing; not run.
-- The installed Windows app keeping received text across a real restart:
-  not run.
+- An installed (bundled) Windows build: only the `pnpm tauri dev` build was
+  run.
+- Received history on the iPhone: needs a new iOS build.
