@@ -63,3 +63,21 @@ jobs:
         if: steps.state.outputs.init == 'false'
         working-directory: src-core
         run: cargo clippy --target aarch64-apple-ios -- -D warnings
+      - name: ios build unsigned
+        if: steps.state.outputs.init == 'false'
+        timeout-minutes: 30
+        run: |
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          (cd src-core/gen/apple && xcodegen generate)
+          pnpm tauri ios build --target aarch64 --ci || echo "tauri ios build exited with $?"
+          app=$(find src-core/gen/apple/build -type d -name "Pastevia.app" -path "*Products/Applications*" | head -n 1)
+          test -n "$app"
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$app" "$RUNNER_TEMP/ipa/Payload/"
+          (cd "$RUNNER_TEMP/ipa" && zip -qry Pastevia.ipa Payload)
+      - uses: actions/upload-artifact@v4
+        if: steps.state.outputs.init == 'false'
+        with:
+          name: pastevia-ios-ipa
+          path: ${{ runner.temp }}/ipa/Pastevia.ipa
+          if-no-files-found: error

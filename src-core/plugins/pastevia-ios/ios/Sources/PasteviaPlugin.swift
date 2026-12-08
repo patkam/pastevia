@@ -1,0 +1,36 @@
+import SwiftRs
+import Tauri
+import UIKit
+
+struct WriteTextArgs: Decodable {
+    let text: String
+}
+
+class PasteviaPlugin: Plugin {
+    @objc public func readText(_ invoke: Invoke) {
+        let board = UIPasteboard.general
+        let hasStrings = board.hasStrings
+        switch pasteReply(hasStrings: hasStrings, string: hasStrings ? board.string : nil) {
+        case .empty:
+            invoke.resolve([:])
+        case .denied:
+            invoke.reject("denied")
+        case .text(let text):
+            invoke.resolve(["text": text])
+        }
+    }
+
+    @objc public func writeText(_ invoke: Invoke) {
+        guard let args = try? invoke.parseArgs(WriteTextArgs.self) else {
+            invoke.reject("unavailable")
+            return
+        }
+        UIPasteboard.general.string = args.text
+        invoke.resolve()
+    }
+}
+
+@_cdecl("init_plugin_pastevia")
+func initPlugin() -> Plugin {
+    return PasteviaPlugin()
+}
