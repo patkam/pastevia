@@ -1,0 +1,12 @@
+[package]
+name = "tauri-plugin-pastevia-ios"
+version = "0.1.0"
+edition = "2024"
+links = "tauri-plugin-pastevia-ios"
+publish = false
+
+[dependencies]
+tauri = "2"
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }

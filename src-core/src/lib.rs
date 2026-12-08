@@ -601,6 +601,9 @@ fn load_trust(_app: &AppHandle, data_dir: Option<&Path>) -> Result<Trust, String
 struct Bridge(tauri::plugin::PluginHandle<tauri::Wry>);
 
 #[cfg(target_os = "ios")]
+use tauri_plugin_pastevia_ios as _;
+
+#[cfg(target_os = "ios")]
 tauri::ios_plugin_binding!(init_plugin_pastevia);
 
 #[cfg(mobile)]
