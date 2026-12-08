@@ -18,6 +18,7 @@ struct PasteReplyCheck {
             check("thai", pasteReply(hasStrings: true, string: "สวัสดี"), .text("สวัสดี")),
             check("emoji", pasteReply(hasStrings: true, string: "👍🏽"), .text("👍🏽")),
             check("multiline", pasteReply(hasStrings: true, string: "a\nb\n"), .text("a\nb\n")),
+            check("emptyString", pasteReply(hasStrings: true, string: ""), .empty),
         ]
         exit(results.allSatisfy { $0 } ? 0 : 1)
     }
