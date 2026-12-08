@@ -81,14 +81,35 @@ jobs:
           app=$(find src-core/gen/apple/build -type d -name "Pastevia.app" -path "*Products/Applications*" | head -n 1)
           test -n "$app"
           ls "$app/PlugIns"
-          codesign -d --entitlements - --xml "$app" | grep -q group.com.pastevia.app
-          codesign -d --entitlements - --xml "$app/PlugIns/pastevia_share.appex" | grep -q group.com.pastevia.app
+          codesign -f -s - --entitlements src-core/gen/apple/pastevia_share/pastevia_share.entitlements "$app/PlugIns/pastevia_share.appex"
+          codesign -f -s - --entitlements src-core/gen/apple/pastevia_iOS/pastevia_iOS.entitlements "$app"
+          ent=$(codesign -d --entitlements - --xml "$app")
+          grep -q group.com.pastevia.app <<< "$ent"
+          ent=$(codesign -d --entitlements - --xml "$app/PlugIns/pastevia_share.appex")
+          grep -q group.com.pastevia.app <<< "$ent"
           mkdir -p "$RUNNER_TEMP/ipa/Payload"
           cp -R "$app" "$RUNNER_TEMP/ipa/Payload/"
           (cd "$RUNNER_TEMP/ipa" && zip -qry Pastevia.ipa Payload)
+          mkdir -p "$RUNNER_TEMP/noshare/Payload"
+          cp -R "$app" "$RUNNER_TEMP/noshare/Payload/"
+          copy="$RUNNER_TEMP/noshare/Payload/Pastevia.app"
+          ent=$(codesign -d --entitlements - --xml "$copy")
+          grep -q group.com.pastevia.app <<< "$ent"
+          rm -rf "$copy/PlugIns"
+          codesign -f -s - "$copy"
+          test ! -e "$copy/PlugIns"
+          ent=$(codesign -d --entitlements - --xml "$copy")
+          if grep -q group.com.pastevia.app <<< "$ent"; then exit 1; fi
+          (cd "$RUNNER_TEMP/noshare" && zip -qry Pastevia-noshare.ipa Payload)
       - uses: actions/upload-artifact@v4
         if: steps.state.outputs.init == 'false'
         with:
           name: pastevia-ios-ipa
           path: ${{ runner.temp }}/ipa/Pastevia.ipa
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: steps.state.outputs.init == 'false'
+        with:
+          name: pastevia-ios-ipa-noshare
+          path: ${{ runner.temp }}/noshare/Pastevia-noshare.ipa
           if-no-files-found: error
