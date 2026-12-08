@@ -438,10 +438,11 @@ fn start_receiver(
 fn restart_receiver(app: &AppHandle, sink: &Arc<Sink>) {
     let state = app.state::<Server>();
     let mut server = state.0.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(h) = server.take() {
-        h.abort();
-        let _ = tauri::async_runtime::block_on(h);
-    }
+    let Some(h) = server.take() else {
+        return;
+    };
+    h.abort();
+    let _ = tauri::async_runtime::block_on(h);
     let started = start_receiver(&app.state::<TrustState>().0, sink);
     *app.state::<Receiver>()
         .0
@@ -714,7 +715,11 @@ pub fn run() {
             #[cfg(target_os = "ios")]
             let pairing = {
                 let handle = app.handle().clone();
+                let rebound = std::sync::atomic::AtomicBool::new(false);
                 pairing.on_paired(move || {
+                    if rebound.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                        return;
+                    }
                     let (handle, sink) = (handle.clone(), Arc::clone(&sink));
                     std::thread::spawn(move || restart_receiver(&handle, &sink));
                 })

@@ -501,7 +501,7 @@ describe("manual send", () => {
     await screen.findByText("ออนไลน์");
     await user.click(screen.getByRole("button", { name: "วางจากคลิปบอร์ด" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "iOS ไม่อนุญาตให้วาง วางข้อความลงในช่องด้วยตัวเอง",
+      "ระบบไม่อนุญาตให้วาง วางข้อความลงในช่องด้วยตัวเอง",
     );
     expect(screen.getByLabelText("ข้อความ")).toHaveFocus();
     await user.keyboard("สวัสดี");

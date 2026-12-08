@@ -478,6 +478,28 @@ mod tests {
     }
 
     #[test]
+    fn on_paired_runs_after_the_session_lock_is_released() {
+        use std::sync::{OnceLock, mpsc};
+        let cell: Arc<OnceLock<PairingSession>> = Arc::default();
+        let (tx, rx) = mpsc::channel();
+        let seen = Arc::clone(&cell);
+        let s = PairingSession::new(free_port()).on_paired(move || {
+            let _ = tx.send(seen.get().map(PairingSession::status));
+        });
+        assert!(cell.set(s.clone()).is_ok());
+        let g = s.begin(Status::Connecting).unwrap();
+        let peer = Peer {
+            fingerprint: Identity::generate().fingerprint(),
+            name: "PC".into(),
+        };
+        std::thread::spawn(move || s.finish(g, Ok(peer)));
+        let status = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("on_paired ran while the session lock was held");
+        assert_eq!(status, Some(Status::Paired { peer: "PC".into() }));
+    }
+
+    #[test]
     fn status_serializes_for_the_ui() {
         let code = Status::Code {
             code: "012345".into(),

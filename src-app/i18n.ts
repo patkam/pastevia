@@ -83,7 +83,7 @@ const th = {
   errors: {
     "clipboard has no text": "คลิปบอร์ดไม่มีข้อความ",
     "clipboard unavailable: denied":
-      "iOS ไม่อนุญาตให้วาง วางข้อความลงในช่องด้วยตัวเอง",
+      "ระบบไม่อนุญาตให้วาง วางข้อความลงในช่องด้วยตัวเอง",
     "text exceeds 64 KiB": "ข้อความยาวเกิน 64 KiB",
     "invalid address": "ที่อยู่ IP ไม่ถูกต้อง",
     "device list full": "รายการอุปกรณ์เต็ม",
@@ -209,7 +209,7 @@ const en: Messages = {
   errors: {
     "clipboard has no text": "The clipboard has no text",
     "clipboard unavailable: denied":
-      "iOS did not allow paste. Paste into the text field by hand.",
+      "Paste was not allowed. Paste into the text field by hand.",
     "text exceeds 64 KiB": "Text is longer than 64 KiB",
     "invalid address": "Invalid IP address",
     "device list full": "The device list is full",
