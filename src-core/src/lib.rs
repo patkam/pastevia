@@ -50,7 +50,7 @@ struct Server(Mutex<Option<tauri::async_runtime::JoinHandle<()>>>);
 #[cfg(desktop)]
 const STATUS_EVERY: Duration = Duration::from_secs(2);
 
-struct Receiver(Result<(), String>);
+struct Receiver(Mutex<Result<(), String>>);
 
 const RECEIVER_UNAVAILABLE: &str = "receiver unavailable";
 const AUTO_SYNC_UNAVAILABLE: &str = "auto sync unavailable";
@@ -245,7 +245,12 @@ fn list_incoming(
     receiver: State<Receiver>,
     inbox: State<Arc<Inbox>>,
 ) -> Result<Vec<Incoming>, String> {
-    receiver.0.clone().map(|()| inbox.list())
+    receiver
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+        .map(|()| inbox.list())
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -437,7 +442,13 @@ fn restart_receiver(app: &AppHandle, sink: &Arc<Sink>) {
         h.abort();
         let _ = tauri::async_runtime::block_on(h);
     }
-    *server = start_receiver(&app.state::<TrustState>().0, sink).ok();
+    let started = start_receiver(&app.state::<TrustState>().0, sink);
+    *app.state::<Receiver>()
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) =
+        started.as_ref().map(|_| ()).map_err(Clone::clone);
+    *server = started.ok();
 }
 
 #[cfg(desktop)]
@@ -453,7 +464,12 @@ fn tray_status(app: &AppHandle) -> String {
     let failed = autosync.failed();
     status::status_text(
         &StatusInput {
-            receiver_ok: app.state::<Receiver>().0.is_ok(),
+            receiver_ok: app
+                .state::<Receiver>()
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_ok(),
             auto_on: autosync.is_on(),
             start_failed: autosync.start_failed(),
             save_failed: app.state::<SettingsStore>().save_failed(),
@@ -671,7 +687,9 @@ pub fn run() {
                 sync::serial_writer(write_synced),
             ));
             let server = start_receiver(&trust, &sink);
-            app.manage(Receiver(server.as_ref().map(|_| ()).map_err(Clone::clone)));
+            app.manage(Receiver(Mutex::new(
+                server.as_ref().map(|_| ()).map_err(Clone::clone),
+            )));
             app.manage(Server(Mutex::new(server.ok())));
             let (tx, rx) = watch::channel(None);
             let handle = app.handle().clone();

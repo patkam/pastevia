@@ -1,5 +1,3 @@
-import Foundation
-
 enum PasteReply: Equatable {
     case empty
     case denied
@@ -9,5 +7,5 @@ enum PasteReply: Equatable {
 func pasteReply(hasStrings: Bool, string: String?) -> PasteReply {
     guard hasStrings else { return .empty }
     guard let string else { return .denied }
-    return .text(string)
+    return string.isEmpty ? .empty : .text(string)
 }
