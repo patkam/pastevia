@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sync-clipboard-now"
+description = "Enables the sync_clipboard_now command without any pre-configured scope."
+commands.allow = ["sync_clipboard_now"]
+
+[[permission]]
+identifier = "deny-sync-clipboard-now"
+description = "Denies the sync_clipboard_now command without any pre-configured scope."
+commands.deny = ["sync_clipboard_now"]

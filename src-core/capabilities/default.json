@@ -18,6 +18,7 @@
     "allow-send-text",
     "allow-list-incoming",
     "allow-set-auto-sync",
+    "allow-sync-clipboard-now",
     "allow-set-paused",
     "allow-auto-sync-state",
     "allow-device-name",

@@ -58,7 +58,6 @@ const AUTO_SYNC_UNAVAILABLE: &str = "auto sync unavailable";
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 struct Watcher(Mutex<Option<watcher::PlatformWatcher>>);
 
-#[cfg(desktop)]
 struct Outgoing(Arc<watch::Sender<Option<String>>>);
 
 #[cfg(target_os = "linux")]
@@ -302,17 +301,41 @@ fn switch_auto_sync(app: &AppHandle, on: bool) -> Result<(), String> {
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn switch_auto_sync(app: &AppHandle, on: bool) -> Result<(), String> {
-    app.state::<Arc<AutoSync>>().set_on(false);
-    if on {
-        Err(AUTO_SYNC_UNAVAILABLE.to_owned())
-    } else {
-        app.state::<SettingsStore>().update(|s| s.auto_sync = false)
+    let autosync = app.state::<Arc<AutoSync>>();
+    if on && app.state::<TrustState>().0.is_err() {
+        autosync.set_on(false);
+        autosync.set_start_failed(true);
+        return Err(AUTO_SYNC_UNAVAILABLE.to_owned());
     }
+    app.state::<SettingsStore>().update(|s| s.auto_sync = on)?;
+    autosync.set_on(on);
+    autosync.set_start_failed(false);
+    Ok(())
 }
 
 #[tauri::command]
 fn set_auto_sync(app: AppHandle, on: bool) -> Result<(), String> {
     switch_auto_sync(&app, on)
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn sync_clipboard_now() -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+async fn sync_clipboard_now(app: AppHandle) -> Result<(), String> {
+    let queued = commands::queue_outgoing(&app.state::<Arc<AutoSync>>(), || {
+        commands::read_from(&mut clipboard::MobileClipboard(
+            app.state::<Bridge>().0.clone(),
+        ))
+    })?;
+    if let Some(text) = queued {
+        app.state::<Outgoing>().0.send_replace(Some(text));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -390,31 +413,52 @@ async fn send_auto(app: AppHandle, text: String) {
             Arc::clone(app.state::<Arc<AutoSync>>().inner()),
         )
     };
+    let last_good = app.state::<LastGood>();
     let tls = Tls::pinned(&identity, peers.clone());
     let own_id = identity.device_id();
     let cfg = Config::default();
-    autosync::send_all(&autosync, &peers, &devices, text, |fp, addr, text| {
-        let (tls, own_id, cfg, a) = (&tls, &own_id, &cfg, &autosync);
-        async move {
-            let id = fp.device_id();
-            let ok = sync::send_to(addr, fp, own_id, tls, text, cfg)
-                .await
-                .is_ok();
-            a.record_send(&id, ok);
-        }
-    })
+    autosync::send_all(
+        &autosync,
+        &peers,
+        &devices,
+        &last_good,
+        text,
+        |fp, addrs, text| {
+            let (tls, own_id, cfg, a, last_good) = (&tls, &own_id, &cfg, &autosync, &last_good);
+            async move {
+                let id = fp.device_id();
+                let sent = commands::send_first(&addrs, commands::SEND_LIMIT, |addr| {
+                    sync::send_to(addr, fp, own_id, tls, text.clone(), cfg)
+                })
+                .await;
+                if let Ok(addr) = sent {
+                    last_good.set(&id, addr);
+                }
+                a.record_send(&id, sent.is_ok());
+            }
+        },
+    )
     .await;
 }
 
 #[cfg(desktop)]
-fn write_synced(text: &str) {
-    if let Ok(mut cb) = SystemClipboard::new() {
-        let _ = cb.write_text_no_cloud(text);
+fn synced_writer(_app: &AppHandle) -> impl Fn(&str) + Send + 'static {
+    |text: &str| {
+        if let Ok(mut cb) = SystemClipboard::new() {
+            let _ = cb.write_text_no_cloud(text);
+        }
     }
 }
 
 #[cfg(mobile)]
-fn write_synced(_text: &str) {}
+fn synced_writer(app: &AppHandle) -> impl Fn(&str) + Send + 'static {
+    let app = app.clone();
+    move |text: &str| {
+        if let Some(bridge) = app.try_state::<Bridge>() {
+            let _ = commands::write_to(&mut clipboard::MobileClipboard(bridge.0.clone()), text);
+        }
+    }
+}
 
 fn start_receiver(
     trust: &Result<Trust, String>,
@@ -685,7 +729,7 @@ pub fn run() {
             let sink = Arc::new(Sink::new(
                 Arc::clone(&inbox),
                 Arc::clone(&autosync),
-                sync::serial_writer(write_synced),
+                sync::serial_writer(synced_writer(app.handle())),
             ));
             let server = start_receiver(&trust, &sink);
             app.manage(Receiver(Mutex::new(
@@ -697,10 +741,7 @@ pub fn run() {
             tauri::async_runtime::spawn(autosync::run_sender(rx, move |text| {
                 send_auto(handle.clone(), text)
             }));
-            #[cfg(desktop)]
             app.manage(Outgoing(Arc::new(tx)));
-            #[cfg(mobile)]
-            drop(tx);
             app.manage(autosync);
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             app.manage(Watcher(Mutex::new(None)));
@@ -753,6 +794,7 @@ pub fn run() {
             send_text,
             list_incoming,
             set_auto_sync,
+            sync_clipboard_now,
             set_paused,
             auto_sync_state,
             device_name,

@@ -15,6 +15,7 @@ fn main() {
             "send_text",
             "list_incoming",
             "set_auto_sync",
+            "sync_clipboard_now",
             "set_paused",
             "auto_sync_state",
             "device_name",

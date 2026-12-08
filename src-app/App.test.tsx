@@ -315,6 +315,30 @@ describe("pairing", () => {
     expect(within(paired).getByText("PC-2")).toBeInTheDocument();
   });
 
+  it("offers Auto Sync once a pairing succeeds", async () => {
+    handlers.set_auto_sync = () => undefined;
+    await setup();
+    await armToCode();
+    setStatus({ state: "paired", peer: "PC-2" });
+    await tick();
+    await click(screen.getByRole("button", { name: "เปิด Auto Sync" }));
+    expect(invokeMock).toHaveBeenCalledWith("set_auto_sync", { on: true });
+    expect(
+      screen.queryByRole("button", { name: "เปิด Auto Sync" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("does not offer Auto Sync when it is already on", async () => {
+    handlers.auto_sync_state = () => ({ on: true, paused: [] });
+    await setup();
+    await armToCode();
+    setStatus({ state: "paired", peer: "PC-2" });
+    await tick();
+    expect(
+      screen.queryByRole("button", { name: "เปิด Auto Sync" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("rejects a code", async () => {
     await setup();
     await armToCode();
@@ -914,6 +938,55 @@ describe("device name", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "บันทึกการตั้งค่าไม่ได้",
     );
+  });
+});
+
+describe("clipboard sync on open", () => {
+  const syncCalls = () =>
+    invokeMock.mock.calls.filter(([c]) => c === "sync_clipboard_now").length;
+  const show = () =>
+    act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+
+  it("syncs the clipboard on start and on return while Auto Sync is on", async () => {
+    handlers.auto_sync_state = () => ({ on: true, paused: [] });
+    handlers.sync_clipboard_now = () => undefined;
+    render(<App />);
+    await waitFor(() => expect(syncCalls()).toBe(1));
+    await show();
+    expect(syncCalls()).toBe(2);
+  });
+
+  it("does not touch the clipboard while Auto Sync is off", async () => {
+    render(<App />);
+    await act(async () => {});
+    await show();
+    expect(syncCalls()).toBe(0);
+  });
+
+  it("skips a return while the page is hidden", async () => {
+    handlers.auto_sync_state = () => ({ on: true, paused: [] });
+    handlers.sync_clipboard_now = () => undefined;
+    render(<App />);
+    await waitFor(() => expect(syncCalls()).toBe(1));
+    const spy = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockReturnValue("hidden");
+    try {
+      await show();
+      expect(syncCalls()).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("stays quiet when the clipboard cannot be read", async () => {
+    handlers.auto_sync_state = () => ({ on: true, paused: [] });
+    handlers.sync_clipboard_now = reject("clipboard unavailable: denied");
+    render(<App />);
+    await waitFor(() => expect(syncCalls()).toBe(1));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });
 

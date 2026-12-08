@@ -5,7 +5,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use futures_util::future::join_all;
 use tokio::sync::watch;
 
-use crate::commands::mdns_addr;
+use crate::commands::{LastGood, send_candidates};
 use crate::discovery::Device;
 use crate::transport::{Fingerprint, Peers};
 
@@ -102,7 +102,12 @@ impl AutoSync {
         write
     }
 
-    pub fn targets(&self, peers: &Peers, devices: &[Device]) -> Vec<(Fingerprint, SocketAddr)> {
+    pub fn targets(
+        &self,
+        peers: &Peers,
+        devices: &[Device],
+        last: &LastGood,
+    ) -> Vec<(Fingerprint, Vec<SocketAddr>)> {
         let paused = self.paused();
         peers
             .list()
@@ -112,7 +117,7 @@ impl AutoSync {
                 if paused.contains(&id) {
                     return None;
                 }
-                mdns_addr(devices, &id).map(|addr| (p.fingerprint, addr))
+                send_candidates(peers, devices, &id, last.get(&id)).ok()
             })
             .collect()
     }
@@ -135,19 +140,20 @@ pub async fn send_all<F, Fut>(
     autosync: &AutoSync,
     peers: &Peers,
     devices: &[Device],
+    last: &LastGood,
     text: String,
     send: F,
 ) where
-    F: Fn(Fingerprint, SocketAddr, String) -> Fut,
+    F: Fn(Fingerprint, Vec<SocketAddr>, String) -> Fut,
     Fut: Future<Output = ()>,
 {
     if !autosync.is_on() {
         return;
     }
     let sends = autosync
-        .targets(peers, devices)
+        .targets(peers, devices, last)
         .into_iter()
-        .map(|(fp, addr)| send(fp, addr, text.clone()));
+        .map(|(fp, addrs)| send(fp, addrs, text.clone()));
     join_all(sends).await;
 }
 
@@ -283,27 +289,62 @@ mod tests {
         assert!(!a.outgoing("t"));
     }
 
+    fn sa(s: &str) -> SocketAddr {
+        s.parse().unwrap()
+    }
+
+    fn manual(addr: &str) -> Device {
+        Device {
+            id: String::new(),
+            addr: addr.to_owned(),
+            manual: true,
+        }
+    }
+
     #[test]
-    fn targets_skip_paused_manual_and_unlisted() {
+    fn targets_skip_paused_and_unreachable() {
         let (b, c, d) = (
             Identity::generate(),
             Identity::generate(),
             Identity::generate(),
         );
         let peers = peers_with(&[&b, &c, &d]);
-        let devices = [
-            Device {
-                id: b.device_id(),
-                addr: "10.0.0.9:47321".into(),
-                manual: true,
-            },
-            mdns(&b, "10.0.0.2:47321"),
-            mdns(&c, "10.0.0.3:47321"),
-        ];
+        let devices = [mdns(&b, "10.0.0.2:47321"), mdns(&c, "10.0.0.3:47321")];
         let a = on();
         a.set_paused(&c.device_id(), true);
-        let t = a.targets(&peers, &devices);
-        assert_eq!(t, [(b.fingerprint(), "10.0.0.2:47321".parse().unwrap())]);
+        let t = a.targets(&peers, &devices, &LastGood::default());
+        assert_eq!(t, [(b.fingerprint(), vec![sa("10.0.0.2:47321")])]);
+    }
+
+    #[test]
+    fn targets_reach_manual_addresses_after_mdns() {
+        let (b, c) = (Identity::generate(), Identity::generate());
+        let peers = peers_with(&[&b, &c]);
+        let devices = [
+            manual("10.0.0.8:47321"),
+            manual("10.0.0.9:47321"),
+            mdns(&b, "10.0.0.2:47321"),
+        ];
+        let last = LastGood::default();
+        last.set(&c.device_id(), sa("10.0.0.9:47321"));
+        let mut t = on().targets(&peers, &devices, &last);
+        t.sort_by_key(|(fp, _)| fp.device_id());
+        let mut want = vec![
+            (
+                b.fingerprint(),
+                vec![
+                    sa("10.0.0.2:47321"),
+                    sa("10.0.0.8:47321"),
+                    sa("10.0.0.9:47321"),
+                ],
+            ),
+            (
+                c.fingerprint(),
+                vec![sa("10.0.0.9:47321"), sa("10.0.0.8:47321")],
+            ),
+        ];
+        want.sort_by_key(|(fp, _)| fp.device_id());
+        assert_eq!(t, want);
     }
 
     #[test]
@@ -311,9 +352,10 @@ mod tests {
         let b = Identity::generate();
         let peers = peers_with(&[&b]);
         let devices = [mdns(&b, "10.0.0.2:47321")];
-        assert_eq!(on().targets(&peers, &devices).len(), 1);
+        let last = LastGood::default();
+        assert_eq!(on().targets(&peers, &devices, &last).len(), 1);
         peers.revoke(&b.fingerprint()).unwrap();
-        assert!(on().targets(&peers, &devices).is_empty());
+        assert!(on().targets(&peers, &devices, &last).is_empty());
     }
 
     #[test]
@@ -438,15 +480,22 @@ mod tests {
 
         async fn sent_to(a: &AutoSync, peers: &Peers, devices: &[Device]) -> Calls {
             let calls: Calls = Arc::default();
-            send_all(a, peers, devices, "t".into(), |fp, _, text| {
-                let calls = Arc::clone(&calls);
-                async move {
-                    calls
-                        .lock()
-                        .unwrap()
-                        .push(format!("{}:{text}", fp.device_id()))
-                }
-            })
+            send_all(
+                a,
+                peers,
+                devices,
+                &LastGood::default(),
+                "t".into(),
+                |fp, _, text| {
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        calls
+                            .lock()
+                            .unwrap()
+                            .push(format!("{}:{text}", fp.device_id()))
+                    }
+                },
+            )
             .await;
             calls
         }

@@ -1,3 +1,4 @@
+use crate::autosync::AutoSync;
 use crate::clipboard::{Clipboard, ClipboardError};
 use crate::discovery::{Device, DeviceList, is_device_id, parse_manual};
 use crate::keystore::{SecretStore, load_or_create};
@@ -180,6 +181,17 @@ where
     tokio::time::timeout(limit, attempts)
         .await
         .unwrap_or_else(|_| Err("device offline".to_owned()))
+}
+
+pub fn queue_outgoing(
+    autosync: &AutoSync,
+    read: impl FnOnce() -> Result<String, String>,
+) -> Result<Option<String>, String> {
+    if !autosync.is_on() {
+        return Ok(None);
+    }
+    let text = read()?;
+    Ok(autosync.outgoing(&text).then_some(text))
 }
 
 pub fn mdns_addr(devices: &[Device], id: &str) -> Option<SocketAddr> {
@@ -388,6 +400,52 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&s).unwrap(),
             r#"{"on":true,"paused":["b"]}"#
+        );
+    }
+
+    #[test]
+    fn queue_outgoing_off_does_not_read() {
+        let read = || -> Result<String, String> { panic!("read while off") };
+        assert_eq!(queue_outgoing(&AutoSync::new(), read), Ok(None));
+    }
+
+    #[test]
+    fn queue_outgoing_on_queues_new_text_once() {
+        let a = AutoSync::new();
+        a.set_on(true);
+        assert_eq!(
+            queue_outgoing(&a, || Ok("ก
+b"
+            .to_owned())),
+            Ok(Some(
+                "ก
+b"
+                .to_owned()
+            ))
+        );
+        assert_eq!(
+            queue_outgoing(&a, || Ok("ก
+b"
+            .to_owned())),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn queue_outgoing_skips_received_text() {
+        let a = AutoSync::new();
+        a.set_on(true);
+        assert!(a.incoming("b", "t"));
+        assert_eq!(queue_outgoing(&a, || Ok("t".to_owned())), Ok(None));
+    }
+
+    #[test]
+    fn queue_outgoing_passes_read_error() {
+        let a = AutoSync::new();
+        a.set_on(true);
+        assert_eq!(
+            queue_outgoing(&a, || Err("clipboard unavailable: denied".to_owned())),
+            Err("clipboard unavailable: denied".to_owned())
         );
     }
 
@@ -638,6 +696,7 @@ mod tests {
             "send-text",
             "list-incoming",
             "set-auto-sync",
+            "sync-clipboard-now",
             "set-paused",
             "auto-sync-state",
             "device-name",

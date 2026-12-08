@@ -108,7 +108,13 @@ function CodeSlot({ code }: { code: string }) {
   );
 }
 
-export function PairingPanel({ pairing }: { pairing: Pairing }) {
+export function PairingPanel({
+  pairing,
+  offerAuto,
+}: {
+  pairing: Pairing;
+  offerAuto?: () => void;
+}) {
   const { status } = pairing;
   const m = useMessages();
   return (
@@ -157,9 +163,16 @@ export function PairingPanel({ pairing }: { pairing: Pairing }) {
         <p className="text-sm">{m.confirming}</p>
       )}
       {status.state === "paired" && (
-        <p role="status" className="text-sm">
-          {m.pairedWith(status.peer)}
-        </p>
+        <div className="flex flex-col items-start gap-2">
+          <p role="status" className="text-sm">
+            {m.pairedWith(status.peer)}
+          </p>
+          {offerAuto && (
+            <Button size="sm" onClick={offerAuto}>
+              {m.turnOnAuto}
+            </Button>
+          )}
+        </div>
       )}
       {status.state === "failed" &&
         (status.reason === "cancelled" ? (

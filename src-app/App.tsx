@@ -108,6 +108,17 @@ function App() {
     return () => clearInterval(timer);
   }, [refresh]);
 
+  useEffect(() => {
+    if (!autoOn) return;
+    const sync = () => {
+      if (document.visibilityState === "hidden") return;
+      invoke("sync_clipboard_now").catch(() => {});
+    };
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => document.removeEventListener("visibilitychange", sync);
+  }, [autoOn]);
+
   async function run(
     action: () => Promise<void>,
     done: Key,
@@ -340,7 +351,10 @@ function App() {
         {view === "devices" && (
           <div className="grid flex-1 content-start md:grid-cols-2 md:content-stretch">
             <div className="flex flex-col gap-8 bg-card p-6 md:border-r">
-              <PairingPanel pairing={pairing} />
+              <PairingPanel
+                pairing={pairing}
+                offerAuto={autoOn ? undefined : () => toggleAuto(true)}
+              />
               <PairedManager
                 pairing={pairing}
                 online={online}
