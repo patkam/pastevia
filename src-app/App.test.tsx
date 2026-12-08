@@ -491,6 +491,27 @@ describe("manual send", () => {
     return user;
   }
 
+  it("paste denied shows the fallback, focuses the text field, and hand-pasted text still sends", async () => {
+    handlers.read_clipboard = reject("clipboard unavailable: denied");
+    handlers.send_text = () => undefined;
+    handlers.list_paired = () => PAIRED;
+    handlers.list_devices = () => FOUND;
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("ออนไลน์");
+    await user.click(screen.getByRole("button", { name: "วางจากคลิปบอร์ด" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "iOS ไม่อนุญาตให้วาง วางข้อความลงในช่องด้วยตัวเอง",
+    );
+    expect(screen.getByLabelText("ข้อความ")).toHaveFocus();
+    await user.keyboard("สวัสดี");
+    await user.click(sendButton());
+    expect(invokeMock).toHaveBeenCalledWith("send_text", {
+      id: ID,
+      text: "สวัสดี",
+    });
+  });
+
   it("enables send through a manual entry and labels it", async () => {
     handlers.list_paired = () => PAIRED;
     handlers.list_devices = () => [

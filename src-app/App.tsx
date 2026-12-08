@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { Settings } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { IncomingList } from "./Incoming";
 import {
@@ -34,6 +34,7 @@ function App() {
   const [lang, setLang] = useState<Lang>(() => systemLang(navigator.language));
   const m = MESSAGES[lang];
   const [text, setText] = useState("");
+  const textBox = useRef<HTMLTextAreaElement>(null);
   const [status, setStatus] = useState<Key | "">("");
   const [error, setError] = useState<Problem | null>(null);
   const [devices, setDevices] = useState<Device[]>([]);
@@ -185,7 +186,16 @@ function App() {
   };
 
   const paste = () =>
-    run(async () => setText(await invoke<string>("read_clipboard")), "pasted");
+    run(async () => {
+      try {
+        setText(await invoke<string>("read_clipboard"));
+      } catch (e) {
+        if (String(e) === "clipboard unavailable: denied") {
+          textBox.current?.focus();
+        }
+        throw e;
+      }
+    }, "pasted");
   const cancelShare = () => {
     setText("");
     setShared(false);
@@ -262,6 +272,7 @@ function App() {
                   {m.text}
                 </label>
                 <textarea
+                  ref={textBox}
                   id="clip-text"
                   className="min-h-44 resize-y leading-relaxed"
                   value={text}
