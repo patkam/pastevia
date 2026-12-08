@@ -429,6 +429,20 @@ fn start_receiver(
     )))
 }
 
+#[cfg(target_os = "ios")]
+fn restart_receiver(app: &AppHandle, sink: &Arc<Sink>) {
+    let mut server = app
+        .state::<Server>()
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(h) = server.take() {
+        h.abort();
+        let _ = tauri::async_runtime::block_on(h);
+    }
+    *server = start_receiver(&app.state::<TrustState>().0, sink).ok();
+}
+
 #[cfg(desktop)]
 fn tray_status(app: &AppHandle) -> String {
     let autosync = app.state::<Arc<AutoSync>>();
@@ -681,7 +695,16 @@ pub fn run() {
             app.manage(inbox);
             app.manage(LastGood::default());
             app.manage(TrustState(trust));
-            app.manage(PairingSession::new(PAIR_PORT));
+            let pairing = PairingSession::new(PAIR_PORT);
+            #[cfg(target_os = "ios")]
+            let pairing = {
+                let handle = app.handle().clone();
+                pairing.on_paired(move || {
+                    let (handle, sink) = (handle.clone(), Arc::clone(&sink));
+                    std::thread::spawn(move || restart_receiver(&handle, &sink));
+                })
+            };
+            app.manage(pairing);
             let name = saved.name.clone().unwrap_or_else(computer_name);
             app.manage(DeviceName(Mutex::new(name)));
             let lang = saved.language.unwrap_or_else(Lang::system);

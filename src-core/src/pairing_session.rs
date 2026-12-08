@@ -46,6 +46,7 @@ struct Inner {
 pub struct PairingSession {
     inner: Arc<Mutex<Inner>>,
     port: u16,
+    on_paired: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl PairingSession {
@@ -53,7 +54,13 @@ impl PairingSession {
         Self {
             inner: Arc::default(),
             port,
+            on_paired: None,
         }
+    }
+
+    pub fn on_paired(mut self, run: impl Fn() + Send + Sync + 'static) -> Self {
+        self.on_paired = Some(Arc::new(run));
+        self
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -78,6 +85,7 @@ impl PairingSession {
         if inner.generation != generation {
             return;
         }
+        let paired = result.is_ok();
         inner.status = match result {
             Ok(peer) => Status::Paired { peer: peer.name },
             Err(e) => Status::Failed {
@@ -85,6 +93,10 @@ impl PairingSession {
             },
         };
         inner.answer = None;
+        drop(inner);
+        if let (true, Some(run)) = (paired, &self.on_paired) {
+            run();
+        }
     }
 
     fn show_code(
@@ -441,6 +453,28 @@ mod tests {
         s.finish(old, Err(PairError::Rejected));
         assert_eq!(s.status(), Status::Connecting);
         assert_eq!(s.answer(true), Err("no code to answer".into()));
+    }
+
+    #[test]
+    fn on_paired_runs_only_after_a_successful_pairing() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&count);
+        let s = PairingSession::new(free_port()).on_paired(move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+        });
+        let peer = || Peer {
+            fingerprint: Identity::generate().fingerprint(),
+            name: "PC".into(),
+        };
+        let g = s.begin(Status::Connecting).unwrap();
+        s.finish(g, Err(PairError::Rejected));
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        let g = s.begin(Status::Connecting).unwrap();
+        s.finish(g - 1, Ok(peer()));
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        s.finish(g, Ok(peer()));
+        assert_eq!(count.load(Ordering::SeqCst), 1);
     }
 
     #[test]
