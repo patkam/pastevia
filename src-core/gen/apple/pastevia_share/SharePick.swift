@@ -25,9 +25,20 @@ func shareMessage(languages: [String], saved: Bool) -> String {
 }
 
 func sharedString(_ item: Any?) -> String? {
-    return nil
+    switch item {
+    case let string as String:
+        return string
+    case let url as URL:
+        return url.absoluteString
+    case let data as Data:
+        return String(data: data, encoding: .utf8)
+    case let attributed as NSAttributedString:
+        return attributed.string
+    default:
+        return nil
+    }
 }
 
 func canSave(text: String?, groupReady: Bool) -> Bool {
-    return text != nil
+    return text != nil && groupReady
 }

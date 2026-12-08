@@ -30,7 +30,9 @@ class PasteviaPlugin: Plugin {
     }
 
     @objc public func takeShared(_ invoke: Invoke) {
-        guard let defaults = UserDefaults(suiteName: sharedSuite) else {
+        guard FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: sharedSuite) != nil,
+              let defaults = UserDefaults(suiteName: sharedSuite)
+        else {
             invoke.reject("unavailable")
             return
         }

@@ -78,7 +78,7 @@ The owner picked A (this session).
 ### App side
 
 - The app target gets the same App Group entitlement.
-- Swift plugin `takeShared`: reads `shared` and `sharedAt` from the App Group suite, removes both keys, and resolves `{ "text": … }` only when the text is fresh; otherwise it resolves `{}`. Fresh means a pure function returns true: a text is present, `sharedAt` is present, and the age `now - sharedAt` is between 0 and 600 seconds inclusive. A negative age (clock moved back) or a missing `sharedAt` counts as stale. A stale text is removed and never returned. A `nil` suite rejects with the fixed label `unavailable`.
+- Swift plugin `takeShared`: reads `shared` and `sharedAt` from the App Group suite, removes both keys, and resolves `{ "text": … }` only when the text is fresh; otherwise it resolves `{}`. Fresh means a pure function returns true: a text is present, `sharedAt` is present, and the age `now - sharedAt` is between 0 and 600 seconds inclusive. A negative age (clock moved back) or a missing `sharedAt` counts as stale. A stale text is removed and never returned. When the app has no container for the group (`FileManager.containerURL(forSecurityApplicationGroupIdentifier:)` is `nil`, so the entitlement is missing), it rejects with the fixed label `unavailable`; the extension makes the same check and then shows the "nothing to share" alert instead of claiming it saved (final review fix).
 - Rust: `take_shared` with the plugin call is compiled for `cfg(mobile)` instead of Android only; the empty stub becomes `cfg(desktop)`. `commands::shared_from` is reused unchanged. A plugin error becomes `share unavailable`, which the UI already ignores.
 
 ### Tests
@@ -116,7 +116,7 @@ The agent cannot drive the iPhone. The owner runs the device steps; `PV-22.md` s
 - One pending share; a new share replaces the old one.
 - A shared text waits in the App Group plist on disk for at most 10 minutes of use: Pastevia drops an older one when it next takes it (owner decision, this session). The file still holds the text until Pastevia runs `takeShared`; that is recorded as a limitation.
 - CI builds a fallback `.ipa` without the extension and App Group (owner decision, this session).
-- The App Group name `group.com.pastevia.app` is fixed in code. iOS has no public API to read an app's own entitlements at run time. If Sideloadly rewrites the group name, the result is recorded and the device criterion is **not verified**.
+- The App Group name `group.com.pastevia.app` is fixed in code. Code cannot learn a renamed group, but it can tell that the fixed one is missing (`containerURL` is `nil`) and then says so. If Sideloadly rewrites the group name, the result is recorded and the device criterion is **not verified**.
 - No 64 KiB check in the extension; Rust refuses longer text when the app takes it.
 - QR pairing is a proposal document only.
 - If the App Group does not work under Sideloadly, PV-22 is merged with the device criterion **not verified**, the Sideloadly result is recorded, and the Notion ticket goes to In Progress.

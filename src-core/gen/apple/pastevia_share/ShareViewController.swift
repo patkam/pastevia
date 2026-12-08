@@ -17,7 +17,7 @@ class ShareViewController: UIViewController {
             group.enter()
             provider.loadItem(forTypeIdentifier: UTType.url.identifier) { item, _ in
                 DispatchQueue.main.async {
-                    self.sharedURL = (item as? URL)?.absoluteString
+                    self.sharedURL = sharedString(item)
                     group.leave()
                 }
             }
@@ -26,7 +26,7 @@ class ShareViewController: UIViewController {
             group.enter()
             provider.loadItem(forTypeIdentifier: UTType.plainText.identifier) { item, _ in
                 DispatchQueue.main.async {
-                    self.sharedText = item as? String
+                    self.sharedText = sharedString(item)
                     group.leave()
                 }
             }
@@ -37,9 +37,10 @@ class ShareViewController: UIViewController {
     }
 
     private func finish(_ text: String?) {
-        let defaults = UserDefaults(suiteName: "group.com.pastevia.app")
-        let saved = text != nil && defaults != nil
-        if let text, let defaults {
+        let suite = "group.com.pastevia.app"
+        let groupReady = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: suite) != nil
+        let saved = canSave(text: text, groupReady: groupReady)
+        if saved, let text, let defaults = UserDefaults(suiteName: suite) {
             defaults.set(text, forKey: "shared")
             defaults.set(Date().timeIntervalSince1970, forKey: "sharedAt")
         }
