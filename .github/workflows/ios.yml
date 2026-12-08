@@ -68,7 +68,7 @@ jobs:
         timeout-minutes: 30
         run: |
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
-          (cd src-core/gen/apple && xcodegen generate)
+          (cd src-core/gen/apple && mkdir -p Externals assets && xcodegen generate)
           pnpm tauri ios build --target aarch64 --ci || echo "tauri ios build exited with $?"
           app=$(find src-core/gen/apple/build -type d -name "Pastevia.app" -path "*Products/Applications*" | head -n 1)
           test -n "$app"
