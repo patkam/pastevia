@@ -158,6 +158,13 @@ impl Inbox {
         }
     }
 
+    pub fn set_history_days(&self, days: u8) -> Result<(), HistoryError> {
+        self.stored()
+            .0
+            .as_mut()
+            .map_or(Err(HistoryError), |h| h.set_days(days, unix_now()))
+    }
+
     pub fn history_on(&self) -> bool {
         let stored = self.stored();
         stored.0.is_some() && stored.1
@@ -987,11 +994,11 @@ mod tests {
     fn inbox_restores_received_text_from_history() {
         let p = history_file();
         let first = Inbox::new(INBOX_CAP);
-        first.attach(History::open(&p, [1; 32]).unwrap(), true);
+        first.attach(History::open(&p, [1; 32], 7).unwrap(), true);
         first.push("PC-2".into(), "a".into());
         first.push("PC-2".into(), "b".into());
         let again = Inbox::new(INBOX_CAP);
-        again.attach(History::open(&p, [1; 32]).unwrap(), true);
+        again.attach(History::open(&p, [1; 32], 7).unwrap(), true);
         assert_eq!(texts(&again), ["b", "a"]);
         assert_eq!(again.list()[0].from, "PC-2");
         again.push("PC-3".into(), "c".into());
@@ -1002,31 +1009,48 @@ mod tests {
     fn history_off_forgets_the_file_and_stops_writing() {
         let p = history_file();
         let inbox = Inbox::new(INBOX_CAP);
-        inbox.attach(History::open(&p, [1; 32]).unwrap(), true);
+        inbox.attach(History::open(&p, [1; 32], 7).unwrap(), true);
         inbox.push("PC-2".into(), "a".into());
         inbox.set_history(false).unwrap();
         assert!(!inbox.history_on());
         inbox.push("PC-2".into(), "b".into());
         assert_eq!(texts(&inbox), ["b", "a"]);
         let again = Inbox::new(INBOX_CAP);
-        again.attach(History::open(&p, [1; 32]).unwrap(), true);
+        again.attach(History::open(&p, [1; 32], 7).unwrap(), true);
         assert!(again.list().is_empty());
+    }
+
+    #[test]
+    fn inbox_history_days_keeps_todays_text() {
+        let p = history_file();
+        let inbox = Inbox::new(INBOX_CAP);
+        inbox.attach(History::open(&p, [1; 32], 7).unwrap(), true);
+        inbox.push("PC-2".into(), "a".into());
+        inbox.set_history_days(1).unwrap();
+        let again = Inbox::new(INBOX_CAP);
+        again.attach(History::open(&p, [1; 32], 7).unwrap(), true);
+        assert_eq!(texts(&again), ["a"]);
+    }
+
+    #[test]
+    fn inbox_history_days_without_a_file_is_an_error() {
+        assert_eq!(Inbox::new(INBOX_CAP).set_history_days(7), Err(HistoryError));
     }
 
     #[test]
     fn history_attached_off_is_not_loaded() {
         let p = history_file();
         let first = Inbox::new(INBOX_CAP);
-        first.attach(History::open(&p, [1; 32]).unwrap(), true);
+        first.attach(History::open(&p, [1; 32], 7).unwrap(), true);
         first.push("PC-2".into(), "a".into());
         let off = Inbox::new(INBOX_CAP);
-        off.attach(History::open(&p, [1; 32]).unwrap(), false);
+        off.attach(History::open(&p, [1; 32], 7).unwrap(), false);
         assert!(off.list().is_empty());
         off.set_history(true).unwrap();
         assert!(off.history_on());
         off.push("PC-2".into(), "b".into());
         let again = Inbox::new(INBOX_CAP);
-        again.attach(History::open(&p, [1; 32]).unwrap(), true);
+        again.attach(History::open(&p, [1; 32], 7).unwrap(), true);
         assert_eq!(texts(&again), ["b"]);
     }
 
@@ -1034,12 +1058,12 @@ mod tests {
     fn clear_empties_memory_and_history() {
         let p = history_file();
         let inbox = Inbox::new(INBOX_CAP);
-        inbox.attach(History::open(&p, [1; 32]).unwrap(), true);
+        inbox.attach(History::open(&p, [1; 32], 7).unwrap(), true);
         inbox.push("PC-2".into(), "a".into());
         inbox.clear().unwrap();
         assert!(inbox.list().is_empty());
         let again = Inbox::new(INBOX_CAP);
-        again.attach(History::open(&p, [1; 32]).unwrap(), true);
+        again.attach(History::open(&p, [1; 32], 7).unwrap(), true);
         assert!(again.list().is_empty());
     }
 

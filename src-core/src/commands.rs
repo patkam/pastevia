@@ -746,6 +746,8 @@ b"
             "list-incoming",
             "history-enabled",
             "set-history",
+            "history-days",
+            "set-history-days",
             "clear-incoming",
             "set-auto-sync",
             "sync-clipboard-now",

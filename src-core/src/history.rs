@@ -6,7 +6,9 @@ use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::{Connection, params};
 
 pub const HISTORY_CAP: usize = 50;
-pub const HISTORY_MAX_AGE: u64 = 7 * 24 * 60 * 60;
+pub const HISTORY_DAYS: [u8; 3] = [1, 7, 30];
+pub const BAD_DAYS: &str = "invalid history days";
+const DAY: u64 = 24 * 60 * 60;
 
 const AAD: &[u8] = b"pastevia-history-v1";
 const KEY_INFO: &[u8] = b"pastevia history key v1";
@@ -38,10 +40,19 @@ pub fn history_key(secret: &[u8]) -> [u8; 32] {
     key
 }
 
+pub fn days_input(days: u8) -> Result<u8, String> {
+    if HISTORY_DAYS.contains(&days) {
+        Ok(days)
+    } else {
+        Err(BAD_DAYS.to_owned())
+    }
+}
+
 pub struct History {
     db: Connection,
     key: LessSafeKey,
     rng: SystemRandom,
+    max_age: u64,
 }
 
 fn encode(from: &str, text: &str) -> Vec<u8> {
@@ -63,7 +74,7 @@ fn decode(bytes: &[u8]) -> Option<(String, String)> {
 }
 
 impl History {
-    pub fn open(path: &Path, key: [u8; 32]) -> Result<Self, HistoryError> {
+    pub fn open(path: &Path, key: [u8; 32], days: u8) -> Result<Self, HistoryError> {
         let db = Connection::open(path)?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS received (
@@ -77,6 +88,7 @@ impl History {
             db,
             key: LessSafeKey::new(key),
             rng: SystemRandom::new(),
+            max_age: u64::from(days) * DAY,
         })
     }
 
@@ -108,7 +120,7 @@ impl History {
     }
 
     fn prune(&self, now: u64) -> Result<(), HistoryError> {
-        let oldest = i64::try_from(now.saturating_sub(HISTORY_MAX_AGE)).unwrap_or(i64::MAX);
+        let oldest = i64::try_from(now.saturating_sub(self.max_age)).unwrap_or(i64::MAX);
         self.db
             .execute("DELETE FROM received WHERE at < ?1", params![oldest])?;
         self.db.execute(
@@ -148,6 +160,11 @@ impl History {
         Ok(out)
     }
 
+    pub fn set_days(&mut self, days: u8, now: u64) -> Result<(), HistoryError> {
+        self.max_age = u64::from(days) * DAY;
+        self.prune(now)
+    }
+
     pub fn clear(&self) -> Result<(), HistoryError> {
         self.db.execute("DELETE FROM received", [])?;
         self.db.execute_batch("VACUUM")?;
@@ -175,7 +192,7 @@ mod tests {
 
     #[test]
     fn round_trip_newest_first() {
-        let h = History::open(&temp(), KEY).unwrap();
+        let h = History::open(&temp(), KEY, 7).unwrap();
         h.push("PC-1", "ก\nสวัสดี 😀", T0).unwrap();
         h.push("iPhone", "https://example.com", T0 + 1).unwrap();
         assert_eq!(
@@ -190,12 +207,12 @@ mod tests {
     #[test]
     fn survives_reopen() {
         let p = temp();
-        History::open(&p, KEY)
+        History::open(&p, KEY, 7)
             .unwrap()
             .push("PC-1", "t", T0)
             .unwrap();
         assert_eq!(
-            History::open(&p, KEY).unwrap().load(T0).unwrap(),
+            History::open(&p, KEY, 7).unwrap().load(T0).unwrap(),
             [pair("PC-1", "t")]
         );
     }
@@ -203,7 +220,7 @@ mod tests {
     #[test]
     fn nothing_is_stored_in_clear() {
         let p = temp();
-        let h = History::open(&p, KEY).unwrap();
+        let h = History::open(&p, KEY, 7).unwrap();
         h.push("SenderName-XYZ", "secret-text-QWERTY", T0).unwrap();
         drop(h);
         let bytes = std::fs::read(&p).unwrap();
@@ -215,36 +232,89 @@ mod tests {
     #[test]
     fn other_key_reads_nothing_and_drops_rows() {
         let p = temp();
-        History::open(&p, KEY)
+        History::open(&p, KEY, 7)
             .unwrap()
             .push("PC-1", "t", T0)
             .unwrap();
         assert!(
-            History::open(&p, [8; 32])
+            History::open(&p, [8; 32], 7)
                 .unwrap()
                 .load(T0)
                 .unwrap()
                 .is_empty()
         );
-        assert!(History::open(&p, KEY).unwrap().load(T0).unwrap().is_empty());
+        assert!(
+            History::open(&p, KEY, 7)
+                .unwrap()
+                .load(T0)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
     fn old_rows_are_pruned() {
-        let h = History::open(&temp(), KEY).unwrap();
+        let h = History::open(&temp(), KEY, 7).unwrap();
         h.push("a", "old", T0).unwrap();
         h.push("a", "new", T0 + 10).unwrap();
-        assert_eq!(h.load(T0 + HISTORY_MAX_AGE).unwrap().len(), 2);
-        assert_eq!(
-            h.load(T0 + HISTORY_MAX_AGE + 1).unwrap(),
-            [pair("a", "new")]
-        );
+        assert_eq!(h.load(T0 + 7 * DAY).unwrap().len(), 2);
+        assert_eq!(h.load(T0 + 7 * DAY + 1).unwrap(), [pair("a", "new")]);
         assert_eq!(h.load(T0).unwrap(), [pair("a", "new")]);
     }
 
     #[test]
+    fn days_input_takes_only_the_listed_values() {
+        for d in [1, 7, 30] {
+            assert_eq!(days_input(d), Ok(d));
+        }
+        for d in [0, 2, 31] {
+            assert_eq!(days_input(d), Err(BAD_DAYS.to_owned()));
+        }
+    }
+
+    #[test]
+    fn set_days_one_drops_rows_older_than_a_day() {
+        let mut h = History::open(&temp(), KEY, 7).unwrap();
+        h.push("a", "old", T0).unwrap();
+        h.push("a", "new", T0 + 2 * DAY).unwrap();
+        h.set_days(1, T0 + 2 * DAY).unwrap();
+        assert_eq!(h.load(T0 + 2 * DAY).unwrap(), [pair("a", "new")]);
+    }
+
+    #[test]
+    fn set_days_thirty_keeps_a_week_old_row() {
+        let mut h = History::open(&temp(), KEY, 7).unwrap();
+        h.push("a", "t", T0).unwrap();
+        h.set_days(30, T0 + 8 * DAY).unwrap();
+        assert_eq!(h.load(T0 + 8 * DAY).unwrap(), [pair("a", "t")]);
+    }
+
+    #[test]
+    fn open_with_seven_days_drops_an_eight_day_old_row() {
+        let h = History::open(&temp(), KEY, 7).unwrap();
+        h.push("a", "t", T0).unwrap();
+        assert!(h.load(T0 + 8 * DAY).unwrap().is_empty());
+    }
+
+    #[test]
+    fn open_with_thirty_days_keeps_an_eight_day_old_row() {
+        let p = temp();
+        History::open(&p, KEY, 30)
+            .unwrap()
+            .push("a", "t", T0)
+            .unwrap();
+        assert_eq!(
+            History::open(&p, KEY, 30)
+                .unwrap()
+                .load(T0 + 8 * DAY)
+                .unwrap(),
+            [pair("a", "t")]
+        );
+    }
+
+    #[test]
     fn keeps_only_the_newest_cap() {
-        let h = History::open(&temp(), KEY).unwrap();
+        let h = History::open(&temp(), KEY, 7).unwrap();
         for n in 0..HISTORY_CAP + 5 {
             h.push("a", &n.to_string(), T0 + n as u64).unwrap();
         }
@@ -256,7 +326,7 @@ mod tests {
 
     #[test]
     fn clear_empties() {
-        let h = History::open(&temp(), KEY).unwrap();
+        let h = History::open(&temp(), KEY, 7).unwrap();
         h.push("a", "t", T0).unwrap();
         h.clear().unwrap();
         assert!(h.load(T0).unwrap().is_empty());
@@ -266,7 +336,7 @@ mod tests {
     fn open_fails_on_a_folder() {
         let p = temp();
         std::fs::create_dir_all(&p).unwrap();
-        assert!(History::open(&p, KEY).is_err());
+        assert!(History::open(&p, KEY, 7).is_err());
     }
 
     #[test]

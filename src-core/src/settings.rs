@@ -5,13 +5,14 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use serde::{Deserialize, Serialize};
 
 use crate::discovery::is_device_id;
+use crate::history::HISTORY_DAYS;
 use crate::i18n::Lang;
 use crate::transport::{Peers, valid_name};
 
 pub const NOT_SAVED: &str = "settings not saved";
 pub const BAD_NAME: &str = "invalid device name";
 
-#[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub name: Option<String>,
@@ -19,8 +20,31 @@ pub struct Settings {
     pub paused: Vec<String>,
     #[serde(default)]
     pub language: Option<Lang>,
-    #[serde(default)]
+    #[serde(default = "history_off_default")]
     pub history_off: bool,
+    #[serde(default = "history_days_default")]
+    pub history_days: u8,
+}
+
+fn history_off_default() -> bool {
+    true
+}
+
+fn history_days_default() -> u8 {
+    7
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            name: None,
+            auto_sync: false,
+            paused: Vec::new(),
+            language: None,
+            history_off: history_off_default(),
+            history_days: history_days_default(),
+        }
+    }
 }
 
 impl Settings {
@@ -34,6 +58,12 @@ pub fn load(path: &Path) -> Settings {
         .ok()
         .and_then(|b| serde_json::from_slice::<Settings>(&b).ok())
         .filter(Settings::is_valid)
+        .map(|mut s| {
+            if !HISTORY_DAYS.contains(&s.history_days) {
+                s.history_days = history_days_default();
+            }
+            s
+        })
         .unwrap_or_default()
 }
 
@@ -154,12 +184,24 @@ mod tests {
     }
 
     #[test]
-    fn history_is_on_unless_turned_off() {
+    fn history_is_off_unless_turned_on() {
+        assert!(load(&dir().join("settings.json")).history_off);
+        assert!(Settings::default().history_off);
         let p = file_with(br#"{"name":null,"auto_sync":false,"paused":[]}"#);
-        assert!(!load(&p).history_off);
-        assert!(!Settings::default().history_off);
-        let p = file_with(br#"{"name":null,"auto_sync":false,"paused":[],"history_off":true}"#);
         assert!(load(&p).history_off);
+        let p = file_with(br#"{"name":null,"auto_sync":false,"paused":[],"history_off":false}"#);
+        assert!(!load(&p).history_off);
+        assert_eq!(load(&p).history_days, 7);
+    }
+
+    #[test]
+    fn history_days_outside_the_list_read_as_seven() {
+        let p = file_with(br#"{"name":null,"auto_sync":false,"paused":[],"history_days":30}"#);
+        assert_eq!(load(&p).history_days, 30);
+        let p = file_with(br#"{"name":"PC-1","auto_sync":false,"paused":[],"history_days":2}"#);
+        assert_eq!(load(&p).history_days, 7);
+        assert_eq!(load(&p).name.as_deref(), Some("PC-1"));
+        assert_eq!(Settings::default().history_days, 7);
     }
 
     #[test]

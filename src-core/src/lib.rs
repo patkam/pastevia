@@ -372,6 +372,24 @@ fn set_history(
 }
 
 #[tauri::command]
+fn history_days(store: State<SettingsStore>) -> u8 {
+    store.get().history_days
+}
+
+#[tauri::command]
+fn set_history_days(
+    store: State<SettingsStore>,
+    inbox: State<Arc<Inbox>>,
+    days: u8,
+) -> Result<(), String> {
+    let days = history::days_input(days)?;
+    store.update(|s| s.history_days = days)?;
+    inbox
+        .set_history_days(days)
+        .map_err(|_| HISTORY_UNAVAILABLE.to_owned())
+}
+
+#[tauri::command]
 fn clear_incoming(inbox: State<Arc<Inbox>>) -> Result<(), String> {
     inbox.clear().map_err(|_| HISTORY_UNAVAILABLE.to_owned())
 }
@@ -784,6 +802,7 @@ pub fn run() {
                 && let Ok(h) = History::open(
                     &d.join("history.db"),
                     history::history_key(&t.identity.to_bytes()),
+                    saved.history_days,
                 )
             {
                 inbox.attach(h, !saved.history_off);
@@ -863,6 +882,8 @@ pub fn run() {
             list_incoming,
             history_enabled,
             set_history,
+            history_days,
+            set_history_days,
             clear_incoming,
             set_auto_sync,
             sync_clipboard_now,

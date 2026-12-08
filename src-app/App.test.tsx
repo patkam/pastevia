@@ -28,6 +28,7 @@ beforeEach(() => {
     set_language: () => undefined,
     take_shared: () => "",
     history_enabled: () => true,
+    history_days: () => 7,
     pairing_qr: () => null,
   };
   invokeMock.mockReset();
@@ -846,8 +847,8 @@ describe("received history", () => {
     expect(screen.getByText("a")).toBeInTheDocument();
   });
 
-  const keep = () =>
-    screen.getByRole("checkbox", { name: "เก็บข้อความเข้าไว้ 7 วัน" });
+  const keep = () => screen.getByRole("checkbox", { name: "เก็บข้อความที่ได้รับ" });
+  const days = () => screen.getByRole("combobox", { name: "เก็บไว้" });
 
   it("turns history off from settings", async () => {
     handlers.set_history = () => undefined;
@@ -866,6 +867,58 @@ describe("received history", () => {
     await go("ตั้งค่า");
     await act(async () => {});
     expect(keep()).not.toBeChecked();
+  });
+
+  it("shows the saved history days and offers 1, 7 and 30", async () => {
+    render(<App />);
+    await go("ตั้งค่า");
+    await waitFor(() => expect(days()).toHaveValue("7"));
+    expect(
+      within(days())
+        .getAllByRole("option")
+        .map((o) => o.textContent),
+    ).toEqual(["1 วัน", "7 วัน", "30 วัน"]);
+  });
+
+  it("saves the chosen history days", async () => {
+    handlers.set_history_days = () => undefined;
+    const user = userEvent.setup();
+    render(<App />);
+    await go("ตั้งค่า");
+    await waitFor(() => expect(days()).toBeEnabled());
+    await user.selectOptions(days(), "30");
+    expect(invokeMock).toHaveBeenCalledWith("set_history_days", { days: 30 });
+    expect(days()).toHaveValue("30");
+  });
+
+  it("falls back to 7 days when the saved days cannot be read", async () => {
+    handlers.history_days = reject("history unavailable");
+    render(<App />);
+    await go("ตั้งค่า");
+    await act(async () => {});
+    expect(days()).toHaveValue("7");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("disables the days while history is off", async () => {
+    handlers.history_enabled = () => false;
+    render(<App />);
+    await go("ตั้งค่า");
+    await act(async () => {});
+    expect(days()).toBeDisabled();
+  });
+
+  it("explains a refused number of days", async () => {
+    handlers.set_history_days = reject("invalid history days");
+    const user = userEvent.setup();
+    render(<App />);
+    await go("ตั้งค่า");
+    await waitFor(() => expect(days()).toBeEnabled());
+    await user.selectOptions(days(), "1");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "จำนวนวันไม่ถูกต้อง",
+    );
+    expect(days()).toHaveValue("7");
   });
 
   it("keeps the switch when saving fails", async () => {

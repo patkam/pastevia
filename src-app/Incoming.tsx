@@ -116,11 +116,23 @@ export function IncomingList() {
 export function HistorySetting() {
   const m = useMessages();
   const [on, setOn] = useState(false);
+  const [days, setDays] = useState(7);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     invoke<boolean>("history_enabled").then(setOn, () => {});
+    invoke<number>("history_days").then(setDays, () => {});
   }, []);
+
+  async function choose(next: number) {
+    try {
+      await invoke("set_history_days", { days: next });
+      setDays(next);
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
 
   async function toggle(next: boolean) {
     try {
@@ -146,6 +158,18 @@ export function HistorySetting() {
       <p id="history-hint" className="text-sm text-muted-foreground">
         {m.keepHistoryHint}
       </p>
+      <label className="flex items-center gap-2 text-sm">
+        {m.historyDays}
+        <select
+          value={days}
+          disabled={!on}
+          onChange={(e) => choose(Number(e.target.value))}
+        >
+          <option value={1}>{m.days1}</option>
+          <option value={7}>{m.days7}</option>
+          <option value={30}>{m.days30}</option>
+        </select>
+      </label>
       {error !== null && (
         <p role="alert" className="text-sm text-destructive">
           {explain(m, { code: error, fallback: "historyFailed" })}

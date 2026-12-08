@@ -21,6 +21,8 @@
     "allow-list-incoming",
     "allow-history-enabled",
     "allow-set-history",
+    "allow-history-days",
+    "allow-set-history-days",
     "allow-clear-incoming",
     "allow-set-auto-sync",
     "allow-sync-clipboard-now",

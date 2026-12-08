@@ -18,6 +18,8 @@ fn main() {
             "list_incoming",
             "history_enabled",
             "set_history",
+            "history_days",
+            "set_history_days",
             "clear_incoming",
             "set_auto_sync",
             "sync_clipboard_now",
