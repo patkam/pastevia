@@ -135,13 +135,13 @@ async fn write_clipboard(app: AppHandle, text: String) -> Result<(), String> {
     )
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(desktop)]
 #[tauri::command]
 fn take_shared() -> Result<String, String> {
     Ok(String::new())
 }
 
-#[cfg(target_os = "android")]
+#[cfg(mobile)]
 #[tauri::command]
 async fn take_shared(app: AppHandle) -> Result<String, String> {
     commands::shared_from(

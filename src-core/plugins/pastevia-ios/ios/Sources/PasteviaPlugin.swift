@@ -28,6 +28,22 @@ class PasteviaPlugin: Plugin {
         UIPasteboard.general.string = args.text
         invoke.resolve()
     }
+
+    @objc public func takeShared(_ invoke: Invoke) {
+        guard let defaults = UserDefaults(suiteName: sharedSuite) else {
+            invoke.reject("unavailable")
+            return
+        }
+        let text = defaults.string(forKey: sharedKey)
+        let at = defaults.object(forKey: sharedAtKey) as? Double
+        defaults.removeObject(forKey: sharedKey)
+        defaults.removeObject(forKey: sharedAtKey)
+        if let fresh = freshShared(text: text, at: at, now: Date().timeIntervalSince1970) {
+            invoke.resolve(["text": fresh])
+        } else {
+            invoke.resolve([:])
+        }
+    }
 }
 
 @_cdecl("init_plugin_pastevia")
