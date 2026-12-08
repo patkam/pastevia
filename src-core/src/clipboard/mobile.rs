@@ -4,7 +4,7 @@ use tauri::plugin::mobile::PluginInvokeError;
 
 use super::{Clipboard, ClipboardError, clipboard_error, text_reply};
 
-pub struct AndroidClipboard(pub PluginHandle<Wry>);
+pub struct MobileClipboard(pub PluginHandle<Wry>);
 
 fn rejected(err: PluginInvokeError) -> ClipboardError {
     match err {
@@ -13,7 +13,7 @@ fn rejected(err: PluginInvokeError) -> ClipboardError {
     }
 }
 
-impl Clipboard for AndroidClipboard {
+impl Clipboard for MobileClipboard {
     fn read_text(&mut self) -> Result<String, ClipboardError> {
         text_reply(
             self.0

@@ -118,24 +118,24 @@ fn write_clipboard(text: String) -> Result<(), String> {
     )
 }
 
-#[cfg(target_os = "android")]
+#[cfg(mobile)]
 #[tauri::command]
 async fn read_clipboard(app: AppHandle) -> Result<String, String> {
-    commands::read_from(&mut clipboard::AndroidClipboard(
+    commands::read_from(&mut clipboard::MobileClipboard(
         app.state::<Bridge>().0.clone(),
     ))
 }
 
-#[cfg(target_os = "android")]
+#[cfg(mobile)]
 #[tauri::command]
 async fn write_clipboard(app: AppHandle, text: String) -> Result<(), String> {
     commands::write_to(
-        &mut clipboard::AndroidClipboard(app.state::<Bridge>().0.clone()),
+        &mut clipboard::MobileClipboard(app.state::<Bridge>().0.clone()),
         &text,
     )
 }
 
-#[cfg(desktop)]
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn take_shared() -> Result<String, String> {
     Ok(String::new())
@@ -563,7 +563,7 @@ fn load_trust(_app: &AppHandle, data_dir: Option<&Path>) -> Result<Trust, String
             dir.join("peers.json"),
         )
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         use keystore::keychain::{IDENTITY_ACCOUNT, IDENTITY_SERVICE, KeychainStore};
         commands::load_trust(
@@ -591,19 +591,26 @@ fn load_trust(_app: &AppHandle, data_dir: Option<&Path>) -> Result<Trust, String
         windows,
         target_os = "macos",
         target_os = "linux",
-        target_os = "android"
+        target_os = "android",
+        target_os = "ios"
     )))]
     Err("key store unavailable".to_owned())
 }
 
-#[cfg(target_os = "android")]
+#[cfg(mobile)]
 struct Bridge(tauri::plugin::PluginHandle<tauri::Wry>);
 
-#[cfg(target_os = "android")]
-fn android_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+#[cfg(target_os = "ios")]
+tauri::ios_plugin_binding!(init_plugin_pastevia);
+
+#[cfg(mobile)]
+fn mobile_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("pastevia")
         .setup(|app, api| {
+            #[cfg(target_os = "android")]
             let handle = api.register_android_plugin("com.pastevia.app", "PasteviaPlugin")?;
+            #[cfg(target_os = "ios")]
+            let handle = api.register_ios_plugin(init_plugin_pastevia)?;
             app.manage(Bridge(handle));
             Ok(())
         })
@@ -617,8 +624,8 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
         show_main(app)
     }));
-    #[cfg(target_os = "android")]
-    let builder = builder.plugin(android_plugin());
+    #[cfg(mobile)]
+    let builder = builder.plugin(mobile_plugin());
     builder
         .setup(|app| {
             let data = app.path().app_data_dir().ok();

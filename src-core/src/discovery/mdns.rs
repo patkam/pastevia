@@ -106,7 +106,10 @@ pub struct Discovery {
 impl Discovery {
     pub fn new(own_id: String) -> Self {
         let list = Arc::new(Mutex::new(DeviceList::new(own_id.clone())));
+        #[cfg(not(target_os = "ios"))]
         let mdns = MdnsDiscovery::start(&own_id, Arc::clone(&list)).ok();
+        #[cfg(target_os = "ios")]
+        let mdns = None;
         Self {
             list,
             mdns: Mutex::new(mdns),

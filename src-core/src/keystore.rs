@@ -6,7 +6,7 @@ use crate::transport::Identity;
 pub mod android;
 #[cfg(windows)]
 pub mod credential;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod keychain;
 #[cfg(target_os = "linux")]
 pub mod secret_service;

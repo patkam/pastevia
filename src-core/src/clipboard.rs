@@ -37,6 +37,7 @@ pub fn clipboard_error(label: &str) -> ClipboardError {
     match label {
         "empty" => ClipboardError::Empty,
         "unavailable" => ClipboardError::Unavailable("unavailable"),
+        "denied" => ClipboardError::Unavailable("denied"),
         _ => ClipboardError::Unavailable("unknown"),
     }
 }
@@ -52,10 +53,10 @@ pub fn text_reply(reply: serde_json::Value) -> Result<String, ClipboardError> {
         .ok_or(ClipboardError::Empty)
 }
 
-#[cfg(target_os = "android")]
-mod android;
-#[cfg(target_os = "android")]
-pub use android::AndroidClipboard;
+#[cfg(mobile)]
+mod mobile;
+#[cfg(mobile)]
+pub use mobile::MobileClipboard;
 #[cfg(desktop)]
 mod system;
 #[cfg(desktop)]
@@ -166,6 +167,18 @@ mod tests {
         let e = clipboard_error("anything secret-123");
         assert_eq!(e, ClipboardError::Unavailable("unknown"));
         assert!(!e.to_string().contains("secret-123"));
+    }
+
+    #[test]
+    fn denied_label_maps_to_denied() {
+        assert_eq!(
+            clipboard_error("denied"),
+            ClipboardError::Unavailable("denied")
+        );
+        assert_eq!(
+            clipboard_error("denied").to_string(),
+            "clipboard unavailable: denied"
+        );
     }
 
     #[test]
