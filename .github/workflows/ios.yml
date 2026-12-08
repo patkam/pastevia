@@ -80,6 +80,9 @@ jobs:
           if [ "$code" -ne 0 ] && ! grep -q "No Team Found in Archive" "$RUNNER_TEMP/ios-build.log"; then exit "$code"; fi
           app=$(find src-core/gen/apple/build -type d -name "Pastevia.app" -path "*Products/Applications*" | head -n 1)
           test -n "$app"
+          ls "$app/PlugIns"
+          codesign -d --entitlements - --xml "$app" | grep -q group.com.pastevia.app
+          codesign -d --entitlements - --xml "$app/PlugIns/pastevia_share.appex" | grep -q group.com.pastevia.app
           mkdir -p "$RUNNER_TEMP/ipa/Payload"
           cp -R "$app" "$RUNNER_TEMP/ipa/Payload/"
           (cd "$RUNNER_TEMP/ipa" && zip -qry Pastevia.ipa Payload)
