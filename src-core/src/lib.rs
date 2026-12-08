@@ -431,11 +431,8 @@ fn start_receiver(
 
 #[cfg(target_os = "ios")]
 fn restart_receiver(app: &AppHandle, sink: &Arc<Sink>) {
-    let mut server = app
-        .state::<Server>()
-        .0
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let state = app.state::<Server>();
+    let mut server = state.0.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(h) = server.take() {
         h.abort();
         let _ = tauri::async_runtime::block_on(h);
