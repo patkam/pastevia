@@ -1,3 +1,5 @@
+import Foundation
+
 func sharedPick(url: String?, text: String?) -> String? {
     if let url, !url.isEmpty {
         return url
@@ -20,4 +22,12 @@ func shareMessage(languages: [String], saved: Bool) -> String {
     case (false, false):
         return "Nothing to share."
     }
+}
+
+func sharedString(_ item: Any?) -> String? {
+    return nil
+}
+
+func canSave(text: String?, groupReady: Bool) -> Bool {
+    return text != nil
 }
