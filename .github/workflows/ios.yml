@@ -58,7 +58,9 @@ jobs:
       - name: swift self-check
         if: steps.state.outputs.init == 'false'
         working-directory: src-core/plugins/pastevia-ios/ios
-        run: swiftc -parse-as-library Sources/PasteReply.swift Tests/PasteReplyCheck.swift -o "$RUNNER_TEMP/paste-check" && "$RUNNER_TEMP/paste-check"
+        run: |
+          swiftc -parse-as-library Sources/PasteReply.swift Tests/PasteReplyCheck.swift -o "$RUNNER_TEMP/paste-check" && "$RUNNER_TEMP/paste-check"
+          swiftc -parse-as-library Sources/SharedAge.swift Tests/SharedAgeCheck.swift -o "$RUNNER_TEMP/age-check" && "$RUNNER_TEMP/age-check"
       - name: cargo clippy ios
         if: steps.state.outputs.init == 'false'
         working-directory: src-core
