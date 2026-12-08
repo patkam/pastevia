@@ -57,6 +57,8 @@ targets:
         NSLocalNetworkUsageDescription: Pastevia connects to your paired computer on this network to send and receive text.
     entitlements:
       path: pastevia_iOS/pastevia_iOS.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.pastevia.app]
     scheme:
       environmentVariables:
         RUST_BACKTRACE: full
@@ -73,6 +75,7 @@ targets:
         EXCLUDED_ARCHS[sdk=iphoneos*]: x86_64
       groups: [app]
     dependencies:
+      - target: pastevia_share
       - framework: libapp.a
         embed: false
       - sdk: CoreGraphics.framework
@@ -90,3 +93,31 @@ targets:
         outputFiles:
           - $(SRCROOT)/Externals/x86_64/${CONFIGURATION}/libapp.a
           - $(SRCROOT)/Externals/arm64/${CONFIGURATION}/libapp.a
+  pastevia_share:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: pastevia_share
+    info:
+      path: pastevia_share/Info.plist
+      properties:
+        CFBundleDisplayName: Pastevia
+        CFBundleShortVersionString: 0.1.0
+        CFBundleVersion: "0.1.0"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+    entitlements:
+      path: pastevia_share/pastevia_share.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.pastevia.app]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.pastevia.app.share
+        CODE_SIGNING_ALLOWED: NO
+        ARCHS: [arm64]
