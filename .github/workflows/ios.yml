@@ -55,11 +55,11 @@ jobs:
           path: src-core/gen/apple
           include-hidden-files: true
           if-no-files-found: error
-      - name: cargo clippy ios
-        if: steps.state.outputs.init == 'false'
-        working-directory: src-core
-        run: cargo clippy --target aarch64-apple-ios -- -D warnings
       - name: swift self-check
         if: steps.state.outputs.init == 'false'
         working-directory: src-core/plugins/pastevia-ios/ios
         run: swiftc -parse-as-library Sources/PasteReply.swift Tests/PasteReplyCheck.swift -o "$RUNNER_TEMP/paste-check" && "$RUNNER_TEMP/paste-check"
+      - name: cargo clippy ios
+        if: steps.state.outputs.init == 'false'
+        working-directory: src-core
+        run: cargo clippy --target aarch64-apple-ios -- -D warnings
