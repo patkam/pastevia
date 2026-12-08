@@ -31,7 +31,7 @@ use pairing_session::{PAIR_PORT, PairingSession, Status};
 use settings::SettingsStore;
 #[cfg(desktop)]
 use status::StatusInput;
-use sync::{INBOX_CAP, Inbox, Incoming, Sink};
+use sync::{HISTORY_FAILED, INBOX_CAP, Inbox, Incoming, Sink};
 #[cfg(desktop)]
 use tauri::WindowEvent;
 #[cfg(desktop)]
@@ -57,7 +57,6 @@ struct Receiver(Mutex<Result<(), String>>);
 
 const RECEIVER_UNAVAILABLE: &str = "receiver unavailable";
 const AUTO_SYNC_UNAVAILABLE: &str = "auto sync unavailable";
-const HISTORY_UNAVAILABLE: &str = "history unavailable";
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 struct Watcher(Mutex<Option<watcher::PlatformWatcher>>);
@@ -366,9 +365,7 @@ fn set_history(
     on: bool,
 ) -> Result<(), String> {
     store.update(|s| s.history_off = !on)?;
-    inbox
-        .set_history(on)
-        .map_err(|_| HISTORY_UNAVAILABLE.to_owned())
+    inbox.set_history(on).map_err(|_| HISTORY_FAILED.to_owned())
 }
 
 #[tauri::command]
@@ -386,12 +383,22 @@ fn set_history_days(
     store.update(|s| s.history_days = days)?;
     inbox
         .set_history_days(days)
-        .map_err(|_| HISTORY_UNAVAILABLE.to_owned())
+        .map_err(|_| HISTORY_FAILED.to_owned())
 }
 
 #[tauri::command]
 fn clear_incoming(inbox: State<Arc<Inbox>>) -> Result<(), String> {
-    inbox.clear().map_err(|_| HISTORY_UNAVAILABLE.to_owned())
+    inbox.clear().map_err(|_| HISTORY_FAILED.to_owned())
+}
+
+#[tauri::command]
+fn remove_incoming(inbox: State<Arc<Inbox>>, id: u64) -> Result<(), String> {
+    inbox.remove(id).map_err(str::to_owned)
+}
+
+#[tauri::command]
+fn favorite_incoming(inbox: State<Arc<Inbox>>, id: u64, on: bool) -> Result<(), String> {
+    inbox.favorite(id, on).map_err(str::to_owned)
 }
 
 #[cfg(desktop)]
@@ -885,6 +892,8 @@ pub fn run() {
             history_days,
             set_history_days,
             clear_incoming,
+            remove_incoming,
+            favorite_incoming,
             set_auto_sync,
             sync_clipboard_now,
             set_paused,

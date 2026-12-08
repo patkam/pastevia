@@ -1386,3 +1386,201 @@ describe("pages", () => {
     localStorage.clear();
   });
 });
+
+describe("history search and favorites", () => {
+  const two = () => [
+    { id: 2, from: "PC-2", text: "สวัสดีครับ", fav: false },
+    { id: 1, from: "PC-3", text: "hello", fav: false },
+  ];
+  const search = () =>
+    screen.findByRole("searchbox", { name: "ค้นหาข้อความเข้า" });
+
+  it("filters by a Thai query", async () => {
+    handlers.list_incoming = two;
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(await search(), "สวัสดี");
+    expect(screen.getByText("สวัสดีครับ")).toBeInTheDocument();
+    expect(screen.queryByText("hello")).not.toBeInTheDocument();
+  });
+
+  it("matches a decomposed sara am", async () => {
+    handlers.list_incoming = () => [
+      { id: 1, from: "PC-2", text: "ท\u0E4D\u0E32งาน", fav: false },
+    ];
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(await search(), "ทำ");
+    expect(screen.getByText("ท\u0E4D\u0E32งาน")).toBeInTheDocument();
+  });
+
+  it("matches the sender name", async () => {
+    handlers.list_incoming = two;
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(await search(), "pc-3");
+    expect(screen.getByText("hello")).toBeInTheDocument();
+    expect(screen.queryByText("สวัสดีครับ")).not.toBeInTheDocument();
+  });
+
+  it("shows everything for a query of spaces", async () => {
+    handlers.list_incoming = two;
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(await search(), "   ");
+    expect(screen.getByText("สวัสดีครับ")).toBeInTheDocument();
+    expect(screen.getByText("hello")).toBeInTheDocument();
+  });
+
+  it("says when nothing matches", async () => {
+    handlers.list_incoming = two;
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(await search(), "zzz");
+    expect(screen.getByText("ไม่พบข้อความที่ค้นหา")).toBeInTheDocument();
+  });
+
+  it("deletes one item", async () => {
+    let items = two();
+    handlers.list_incoming = () => items;
+    handlers.remove_incoming = (args) => {
+      items = items.filter((i) => i.id !== args?.id);
+    };
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(
+      await screen.findByRole("button", { name: "ลบข้อความจาก PC-3: hello" }),
+    );
+    expect(invokeMock).toHaveBeenCalledWith("remove_incoming", { id: 1 });
+    await waitFor(() =>
+      expect(screen.queryByText("hello")).not.toBeInTheDocument(),
+    );
+    expect(screen.getByText("สวัสดีครับ")).toBeInTheDocument();
+  });
+
+  it("stars an item", async () => {
+    let items = two();
+    handlers.list_incoming = () => items;
+    handlers.favorite_incoming = (args) => {
+      items = items.map((i) =>
+        i.id === args?.id ? { ...i, fav: args?.on === true } : i,
+      );
+    };
+    const user = userEvent.setup();
+    render(<App />);
+    const star = await screen.findByRole("button", {
+      name: "รายการโปรดจาก PC-2: สวัสดีครับ",
+    });
+    expect(star).toHaveAttribute("aria-pressed", "false");
+    await user.click(star);
+    expect(invokeMock).toHaveBeenCalledWith("favorite_incoming", {
+      id: 2,
+      on: true,
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "รายการโปรดจาก PC-2: สวัสดีครับ" }),
+      ).toHaveAttribute("aria-pressed", "true"),
+    );
+  });
+
+  it("unstars a favorite", async () => {
+    handlers.list_incoming = () => [
+      { id: 1, from: "PC-2", text: "a", fav: true },
+    ];
+    handlers.favorite_incoming = () => undefined;
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(
+      await screen.findByRole("button", { name: "รายการโปรดจาก PC-2: a" }),
+    );
+    expect(invokeMock).toHaveBeenCalledWith("favorite_incoming", {
+      id: 1,
+      on: false,
+    });
+  });
+
+  it("shows a refused favorite", async () => {
+    handlers.list_incoming = two;
+    handlers.favorite_incoming = reject("favorite limit");
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(
+      await screen.findByRole("button", {
+        name: "รายการโปรดจาก PC-2: สวัสดีครับ",
+      }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "รายการโปรดเต็ม 50 รายการ",
+    );
+  });
+
+  it("shows a failed delete", async () => {
+    handlers.list_incoming = two;
+    handlers.remove_incoming = reject("history unavailable");
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(
+      await screen.findByRole("button", { name: "ลบข้อความจาก PC-2: สวัสดีครับ" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "เปลี่ยนรายการนี้ไม่ได้",
+    );
+    expect(screen.getByText("สวัสดีครับ")).toBeInTheDocument();
+  });
+
+  it("labels item buttons in English", async () => {
+    handlers.language = () => "en";
+    handlers.list_incoming = two;
+    render(<App />);
+    expect(
+      await screen.findByRole("button", {
+        name: "Favorite from PC-2: สวัสดีครับ",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Delete text from PC-2: สวัสดีครับ" }),
+    ).toBeInTheDocument();
+  });
+
+  it("names each item's buttons by its text", async () => {
+    handlers.list_incoming = () => [
+      { id: 2, from: "PC-2", text: "b\nline", fav: false },
+      { id: 1, from: "PC-2", text: "x".repeat(40), fav: false },
+    ];
+    handlers.remove_incoming = () => undefined;
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("button", { name: "ลบข้อความจาก PC-2: b line" });
+    await user.click(
+      screen.getByRole("button", {
+        name: `ลบข้อความจาก PC-2: ${"x".repeat(30)}…`,
+      }),
+    );
+    expect(invokeMock).toHaveBeenCalledWith("remove_incoming", { id: 1 });
+  });
+
+  it("clearing the list hides an item error", async () => {
+    handlers.list_incoming = two;
+    handlers.remove_incoming = reject("item not found");
+    handlers.clear_incoming = () => undefined;
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(
+      await screen.findByRole("button", {
+        name: "ลบข้อความจาก PC-2: สวัสดีครับ",
+      }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "ไม่พบรายการนี้แล้ว",
+    );
+    await user.click(screen.getByRole("button", { name: "ล้าง" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("has no search box when nothing was received", async () => {
+    render(<App />);
+    await screen.findByText("ยังไม่มีข้อความเข้า");
+    expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+  });
+});

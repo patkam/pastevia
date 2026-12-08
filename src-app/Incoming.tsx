@@ -1,11 +1,22 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { explain, useMessages } from "./i18n";
 
-type Incoming = { id: number; from: string; text: string };
+type Incoming = { id: number; from: string; text: string; fav: boolean };
 
 const POLL_MS = 2000;
+
+const fold = (s: string) => s.normalize("NFKC").toLowerCase();
+
+const BRIEF = 30;
+
+function brief(text: string) {
+  const chars = Array.from(text.replace(/\s+/g, " ").trim());
+  return chars.length > BRIEF
+    ? `${chars.slice(0, BRIEF).join("")}…`
+    : chars.join("");
+}
 
 export function IncomingList() {
   const m = useMessages();
@@ -14,20 +25,41 @@ export function IncomingList() {
   const [copied, setCopied] = useState(false);
   const [failed, setFailed] = useState(false);
   const [clearFailed, setClearFailed] = useState(false);
+  const [query, setQuery] = useState("");
+  const [itemError, setItemError] = useState<string | null>(null);
 
-  useEffect(() => {
-    const refresh = () =>
+  const refresh = useCallback(
+    () =>
       invoke<Incoming[]>("list_incoming").then(
         (list) => {
           setItems(list);
           setUnavailable(false);
         },
         () => setUnavailable(true),
-      );
+      ),
+    [],
+  );
+
+  useEffect(() => {
     refresh();
     const timer = setInterval(refresh, POLL_MS);
     return () => clearInterval(timer);
-  }, []);
+  }, [refresh]);
+
+  async function change(cmd: string, args: Record<string, unknown>) {
+    try {
+      await invoke(cmd, args);
+      setItemError(null);
+      await refresh();
+    } catch (e) {
+      setItemError(String(e));
+    }
+  }
+
+  const q = fold(query.trim());
+  const shown = q
+    ? items.filter((i) => fold(i.text).includes(q) || fold(i.from).includes(q))
+    : items;
 
   async function copy(text: string) {
     try {
@@ -46,6 +78,7 @@ export function IncomingList() {
       setItems([]);
       setCopied(false);
       setClearFailed(false);
+      setItemError(null);
     } catch {
       setClearFailed(true);
     }
@@ -63,11 +96,23 @@ export function IncomingList() {
           </Button>
         )}
       </div>
+      {items.length > 0 && (
+        <input
+          type="search"
+          aria-label={m.searchIncoming}
+          placeholder={m.searchIncoming}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          className="rounded-md border px-2 py-1 text-sm"
+        />
+      )}
       {items.length === 0 ? (
         <p className="text-sm text-muted-foreground">{m.noIncoming}</p>
+      ) : shown.length === 0 ? (
+        <p className="text-sm text-muted-foreground">{m.noSearchMatch}</p>
       ) : (
         <ul className="flex flex-col border-t">
-          {items.map((msg) => (
+          {shown.map((msg) => (
             <li key={msg.id} className="flex items-start gap-2 border-b py-3">
               <div className="min-w-0 flex-1">
                 <p className="text-xs font-medium text-muted-foreground">
@@ -78,12 +123,31 @@ export function IncomingList() {
                 </p>
               </div>
               <Button
+                variant="ghost"
+                size="sm"
+                aria-label={m.favoriteFrom(msg.from, brief(msg.text))}
+                aria-pressed={msg.fav}
+                onClick={() =>
+                  change("favorite_incoming", { id: msg.id, on: !msg.fav })
+                }
+              >
+                {msg.fav ? "★" : "☆"}
+              </Button>
+              <Button
                 variant="outline"
                 size="sm"
                 aria-label={m.copyFrom(msg.from)}
                 onClick={() => copy(msg.text)}
               >
                 {m.copy}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-label={m.deleteFrom(msg.from, brief(msg.text))}
+                onClick={() => change("remove_incoming", { id: msg.id })}
+              >
+                ✕
               </Button>
             </li>
           ))}
@@ -102,6 +166,11 @@ export function IncomingList() {
       {clearFailed && (
         <p role="alert" className="text-sm text-destructive">
           {m.clearFailed}
+        </p>
+      )}
+      {itemError !== null && (
+        <p role="alert" className="text-sm text-destructive">
+          {explain(m, { code: itemError, fallback: "itemFailed" })}
         </p>
       )}
       {failed && (

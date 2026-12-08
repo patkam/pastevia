@@ -48,6 +48,24 @@ pub fn days_input(days: u8) -> Result<u8, String> {
     }
 }
 
+#[derive(PartialEq, Eq)]
+pub struct Row {
+    pub id: i64,
+    pub from: String,
+    pub text: String,
+    pub fav: bool,
+}
+
+impl std::fmt::Debug for Row {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Row")
+            .field("id", &self.id)
+            .field("len", &self.text.len())
+            .field("fav", &self.fav)
+            .finish()
+    }
+}
+
 pub struct History {
     db: Connection,
     key: LessSafeKey,
@@ -76,13 +94,18 @@ fn decode(bytes: &[u8]) -> Option<(String, String)> {
 impl History {
     pub fn open(path: &Path, key: [u8; 32], days: u8) -> Result<Self, HistoryError> {
         let db = Connection::open(path)?;
+        db.pragma_update(None, "secure_delete", true)?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS received (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 at INTEGER NOT NULL,
-                sealed BLOB NOT NULL
+                sealed BLOB NOT NULL,
+                fav INTEGER NOT NULL DEFAULT 0
             )",
         )?;
+        if db.prepare("SELECT fav FROM received LIMIT 0").is_err() {
+            db.execute_batch("ALTER TABLE received ADD COLUMN fav INTEGER NOT NULL DEFAULT 0")?;
+        }
         let key = UnboundKey::new(&AES_256_GCM, &key).map_err(|_| HistoryError)?;
         Ok(Self {
             db,
@@ -124,33 +147,40 @@ impl History {
         self.db
             .execute("DELETE FROM received WHERE at < ?1", params![oldest])?;
         self.db.execute(
-            "DELETE FROM received WHERE id NOT IN
-                (SELECT id FROM received ORDER BY id DESC LIMIT ?1)",
+            "DELETE FROM received WHERE fav = 0 AND id NOT IN
+                (SELECT id FROM received WHERE fav = 0 ORDER BY id DESC LIMIT ?1)",
             params![i64::try_from(HISTORY_CAP).unwrap_or(i64::MAX)],
         )?;
         Ok(())
     }
 
-    pub fn push(&self, from: &str, text: &str, at: u64) -> Result<(), HistoryError> {
+    pub fn push(&self, from: &str, text: &str, at: u64) -> Result<i64, HistoryError> {
         let sealed = self.seal(from, text)?;
         self.db.execute(
             "INSERT INTO received (at, sealed) VALUES (?1, ?2)",
             params![i64::try_from(at).unwrap_or(i64::MAX), sealed],
         )?;
-        self.prune(at)
+        let id = self.db.last_insert_rowid();
+        let _ = self.prune(at);
+        Ok(id)
     }
 
-    pub fn load(&self, now: u64) -> Result<Vec<(String, String)>, HistoryError> {
+    pub fn load(&self, now: u64) -> Result<Vec<Row>, HistoryError> {
         self.prune(now)?;
-        let rows: Vec<(i64, Vec<u8>)> = self
+        let rows: Vec<(i64, Vec<u8>, bool)> = self
             .db
-            .prepare("SELECT id, sealed FROM received ORDER BY id DESC")?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .prepare("SELECT id, sealed, fav FROM received ORDER BY id DESC")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<Result<_, _>>()?;
         let mut out = Vec::new();
-        for (id, sealed) in rows {
+        for (id, sealed, fav) in rows {
             match self.open_row(&sealed) {
-                Some(item) => out.push(item),
+                Some((from, text)) => out.push(Row {
+                    id,
+                    from,
+                    text,
+                    fav,
+                }),
                 None => {
                     self.db
                         .execute("DELETE FROM received WHERE id = ?1", params![id])?;
@@ -163,6 +193,20 @@ impl History {
     pub fn set_days(&mut self, days: u8, now: u64) -> Result<(), HistoryError> {
         self.max_age = u64::from(days) * DAY;
         self.prune(now)
+    }
+
+    pub fn delete(&self, id: i64) -> Result<(), HistoryError> {
+        self.db
+            .execute("DELETE FROM received WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn set_fav(&self, id: i64, on: bool) -> Result<(), HistoryError> {
+        self.db.execute(
+            "UPDATE received SET fav = ?2 WHERE id = ?1",
+            params![id, on],
+        )?;
+        Ok(())
     }
 
     pub fn clear(&self) -> Result<(), HistoryError> {
@@ -190,13 +234,17 @@ mod tests {
         (from.to_owned(), text.to_owned())
     }
 
+    fn pairs(rows: Vec<Row>) -> Vec<(String, String)> {
+        rows.into_iter().map(|r| (r.from, r.text)).collect()
+    }
+
     #[test]
     fn round_trip_newest_first() {
         let h = History::open(&temp(), KEY, 7).unwrap();
         h.push("PC-1", "ก\nสวัสดี 😀", T0).unwrap();
         h.push("iPhone", "https://example.com", T0 + 1).unwrap();
         assert_eq!(
-            h.load(T0 + 2).unwrap(),
+            h.load(T0 + 2).map(pairs).unwrap(),
             [
                 pair("iPhone", "https://example.com"),
                 pair("PC-1", "ก\nสวัสดี 😀")
@@ -212,7 +260,11 @@ mod tests {
             .push("PC-1", "t", T0)
             .unwrap();
         assert_eq!(
-            History::open(&p, KEY, 7).unwrap().load(T0).unwrap(),
+            History::open(&p, KEY, 7)
+                .unwrap()
+                .load(T0)
+                .map(pairs)
+                .unwrap(),
             [pair("PC-1", "t")]
         );
     }
@@ -240,6 +292,7 @@ mod tests {
             History::open(&p, [8; 32], 7)
                 .unwrap()
                 .load(T0)
+                .map(pairs)
                 .unwrap()
                 .is_empty()
         );
@@ -247,6 +300,7 @@ mod tests {
             History::open(&p, KEY, 7)
                 .unwrap()
                 .load(T0)
+                .map(pairs)
                 .unwrap()
                 .is_empty()
         );
@@ -257,9 +311,12 @@ mod tests {
         let h = History::open(&temp(), KEY, 7).unwrap();
         h.push("a", "old", T0).unwrap();
         h.push("a", "new", T0 + 10).unwrap();
-        assert_eq!(h.load(T0 + 7 * DAY).unwrap().len(), 2);
-        assert_eq!(h.load(T0 + 7 * DAY + 1).unwrap(), [pair("a", "new")]);
-        assert_eq!(h.load(T0).unwrap(), [pair("a", "new")]);
+        assert_eq!(h.load(T0 + 7 * DAY).map(pairs).unwrap().len(), 2);
+        assert_eq!(
+            h.load(T0 + 7 * DAY + 1).map(pairs).unwrap(),
+            [pair("a", "new")]
+        );
+        assert_eq!(h.load(T0).map(pairs).unwrap(), [pair("a", "new")]);
     }
 
     #[test]
@@ -278,7 +335,7 @@ mod tests {
         h.push("a", "old", T0).unwrap();
         h.push("a", "new", T0 + 2 * DAY).unwrap();
         h.set_days(1, T0 + 2 * DAY).unwrap();
-        assert_eq!(h.load(T0 + 2 * DAY).unwrap(), [pair("a", "new")]);
+        assert_eq!(h.load(T0 + 2 * DAY).map(pairs).unwrap(), [pair("a", "new")]);
     }
 
     #[test]
@@ -286,14 +343,14 @@ mod tests {
         let mut h = History::open(&temp(), KEY, 7).unwrap();
         h.push("a", "t", T0).unwrap();
         h.set_days(30, T0 + 8 * DAY).unwrap();
-        assert_eq!(h.load(T0 + 8 * DAY).unwrap(), [pair("a", "t")]);
+        assert_eq!(h.load(T0 + 8 * DAY).map(pairs).unwrap(), [pair("a", "t")]);
     }
 
     #[test]
     fn open_with_seven_days_drops_an_eight_day_old_row() {
         let h = History::open(&temp(), KEY, 7).unwrap();
         h.push("a", "t", T0).unwrap();
-        assert!(h.load(T0 + 8 * DAY).unwrap().is_empty());
+        assert!(h.load(T0 + 8 * DAY).map(pairs).unwrap().is_empty());
     }
 
     #[test]
@@ -307,6 +364,7 @@ mod tests {
             History::open(&p, KEY, 30)
                 .unwrap()
                 .load(T0 + 8 * DAY)
+                .map(pairs)
                 .unwrap(),
             [pair("a", "t")]
         );
@@ -318,7 +376,7 @@ mod tests {
         for n in 0..HISTORY_CAP + 5 {
             h.push("a", &n.to_string(), T0 + n as u64).unwrap();
         }
-        let got = h.load(T0 + 100).unwrap();
+        let got = h.load(T0 + 100).map(pairs).unwrap();
         assert_eq!(got.len(), HISTORY_CAP);
         assert_eq!(got[0].1, (HISTORY_CAP + 4).to_string());
         assert_eq!(got[HISTORY_CAP - 1].1, "5");
@@ -329,7 +387,7 @@ mod tests {
         let h = History::open(&temp(), KEY, 7).unwrap();
         h.push("a", "t", T0).unwrap();
         h.clear().unwrap();
-        assert!(h.load(T0).unwrap().is_empty());
+        assert!(h.load(T0).map(pairs).unwrap().is_empty());
     }
 
     #[test]
@@ -345,5 +403,130 @@ mod tests {
         assert_eq!(a, history_key(b"secret-a"));
         assert_ne!(a, history_key(b"secret-b"));
         assert_ne!(a, [0; 32]);
+    }
+
+    #[test]
+    fn delete_removes_only_that_row() {
+        let p = temp();
+        let h = History::open(&p, KEY, 7).unwrap();
+        h.push("a", "x", T0).unwrap();
+        let b = h.push("a", "y", T0 + 1).unwrap();
+        h.push("a", "z", T0 + 2).unwrap();
+        h.delete(b).unwrap();
+        assert_eq!(
+            h.load(T0 + 3).map(pairs).unwrap(),
+            [pair("a", "z"), pair("a", "x")]
+        );
+        drop(h);
+        assert_eq!(
+            History::open(&p, KEY, 7)
+                .unwrap()
+                .load(T0 + 3)
+                .map(pairs)
+                .unwrap(),
+            [pair("a", "z"), pair("a", "x")]
+        );
+    }
+
+    #[test]
+    fn favorite_survives_the_cap() {
+        let h = History::open(&temp(), KEY, 7).unwrap();
+        let first = h.push("a", "keep", T0).unwrap();
+        h.set_fav(first, true).unwrap();
+        for n in 0..HISTORY_CAP {
+            h.push("a", &n.to_string(), T0 + 1).unwrap();
+        }
+        let rows = h.load(T0 + 2).unwrap();
+        assert_eq!(rows.len(), HISTORY_CAP + 1);
+        let last = rows.last().unwrap();
+        assert_eq!(
+            (last.id, last.text.as_str(), last.fav),
+            (first, "keep", true)
+        );
+        assert!(rows[..HISTORY_CAP].iter().all(|r| !r.fav));
+    }
+
+    #[test]
+    fn unmarked_favorite_falls_under_the_cap_again() {
+        let h = History::open(&temp(), KEY, 7).unwrap();
+        let first = h.push("a", "keep", T0).unwrap();
+        h.set_fav(first, true).unwrap();
+        for n in 0..HISTORY_CAP {
+            h.push("a", &n.to_string(), T0 + 1).unwrap();
+        }
+        h.set_fav(first, false).unwrap();
+        h.push("a", "more", T0 + 2).unwrap();
+        let rows = h.load(T0 + 3).unwrap();
+        assert_eq!(rows.len(), HISTORY_CAP);
+        assert!(rows.iter().all(|r| r.id != first));
+    }
+
+    #[test]
+    fn favorite_still_expires() {
+        let h = History::open(&temp(), KEY, 7).unwrap();
+        let id = h.push("a", "t", T0).unwrap();
+        h.set_fav(id, true).unwrap();
+        assert!(h.load(T0 + 7 * DAY + 1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn old_file_without_fav_opens() {
+        let p = temp();
+        History::open(&p, KEY, 7)
+            .unwrap()
+            .push("a", "t", T0)
+            .unwrap();
+        Connection::open(&p)
+            .unwrap()
+            .execute_batch("ALTER TABLE received DROP COLUMN fav")
+            .unwrap();
+        let rows = History::open(&p, KEY, 7).unwrap().load(T0).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].fav);
+    }
+
+    #[test]
+    fn row_debug_hides_text() {
+        let h = History::open(&temp(), KEY, 7).unwrap();
+        h.push("a", "secret-text-QWERTY", T0).unwrap();
+        h.push("SenderName-XYZ", "t", T0).unwrap();
+        let shown = format!("{:?}", h.load(T0).unwrap());
+        assert!(!shown.contains("secret-text-QWERTY"));
+        assert!(!shown.contains("SenderName-XYZ"));
+    }
+
+    #[test]
+    fn deleted_row_leaves_no_ciphertext_in_the_file() {
+        let p = temp();
+        let h = History::open(&p, KEY, 7).unwrap();
+        h.push("a", "keep", T0).unwrap();
+        let gone = h.push("a", &"x".repeat(2000), T0).unwrap();
+        let sealed: Vec<u8> =
+            h.db.query_row(
+                "SELECT sealed FROM received WHERE id = ?1",
+                params![gone],
+                |r| r.get(0),
+            )
+            .unwrap();
+        h.delete(gone).unwrap();
+        drop(h);
+        let bytes = std::fs::read(&p).unwrap();
+        let probe = &sealed[sealed.len() - 64..];
+        assert!(!bytes.windows(probe.len()).any(|w| w == probe));
+    }
+
+    #[test]
+    fn push_returns_the_id_when_pruning_fails() {
+        let h = History::open(&temp(), KEY, 7).unwrap();
+        h.push("a", "old", T0).unwrap();
+        h.db.execute_batch(
+            "CREATE TRIGGER keep BEFORE DELETE ON received BEGIN SELECT RAISE(ABORT, 'no'); END",
+        )
+        .unwrap();
+        let id = h.push("a", "new", T0 + 8 * DAY).unwrap();
+        h.db.execute_batch("DROP TRIGGER keep").unwrap();
+        let rows = h.load(T0 + 8 * DAY).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, id);
     }
 }

@@ -68,20 +68,27 @@ pub fn label(e: SendError) -> &'static str {
 }
 
 pub const INBOX_CAP: usize = crate::history::HISTORY_CAP;
+pub const FAV_CAP: usize = 50;
+pub const NO_ITEM: &str = "item not found";
+pub const FAV_FULL: &str = "favorite limit";
+pub const HISTORY_FAILED: &str = "history unavailable";
 
 #[derive(Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Incoming {
     pub id: u64,
     pub from: String,
     pub text: String,
+    pub fav: bool,
+    #[serde(skip)]
+    pub row: Option<i64>,
 }
 
 impl std::fmt::Debug for Incoming {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Incoming")
             .field("id", &self.id)
-            .field("from", &self.from)
             .field("len", &self.text.len())
+            .field("fav", &self.fav)
             .finish()
     }
 }
@@ -98,6 +105,17 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+fn write_row(
+    stored: &(Option<History>, bool),
+    row: Option<i64>,
+    write: impl FnOnce(&History, i64) -> Result<(), HistoryError>,
+) -> Result<(), &'static str> {
+    match (stored, row) {
+        ((Some(h), true), Some(row)) => write(h, row).map_err(|_| HISTORY_FAILED),
+        _ => Ok(()),
+    }
+}
+
 impl Inbox {
     pub fn new(cap: usize) -> Self {
         Self {
@@ -112,35 +130,67 @@ impl Inbox {
     }
 
     pub fn push(&self, from: String, text: String) {
-        if let (Some(h), true) = &*self.stored() {
-            let _ = h.push(&from, &text, unix_now());
-        }
-        self.remember(from, text);
+        let row = match &*self.stored() {
+            (Some(h), true) => h.push(&from, &text, unix_now()).ok(),
+            _ => None,
+        };
+        self.remember(from, text, row, false);
     }
 
-    fn remember(&self, from: String, text: String) {
-        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+    fn remember(&self, from: String, text: String, row: Option<i64>, fav: bool) {
+        let mut guard = self.items();
         let (next, q) = &mut *guard;
         *next += 1;
-        if q.len() >= self.cap {
-            q.pop_back();
+        while q.iter().filter(|i| !i.fav).count() >= self.cap
+            && let Some(oldest) = q.iter().rposition(|i| !i.fav)
+        {
+            q.remove(oldest);
         }
         q.push_front(Incoming {
             id: *next,
             from,
             text,
+            fav,
+            row,
         });
+    }
+
+    fn items(&self) -> MutexGuard<'_, (u64, VecDeque<Incoming>)> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn remove(&self, id: u64) -> Result<(), &'static str> {
+        let stored = self.stored();
+        let mut guard = self.items();
+        let q = &mut guard.1;
+        let at = q.iter().position(|i| i.id == id).ok_or(NO_ITEM)?;
+        write_row(&stored, q[at].row, History::delete)?;
+        q.remove(at);
+        Ok(())
+    }
+
+    pub fn favorite(&self, id: u64, on: bool) -> Result<(), &'static str> {
+        let stored = self.stored();
+        let mut guard = self.items();
+        let q = &mut guard.1;
+        let at = q.iter().position(|i| i.id == id).ok_or(NO_ITEM)?;
+        if on && !q[at].fav && q.iter().filter(|i| i.fav).count() >= FAV_CAP {
+            return Err(FAV_FULL);
+        }
+        write_row(&stored, q[at].row, |h, row| h.set_fav(row, on))?;
+        q[at].fav = on;
+        Ok(())
     }
 
     pub fn attach(&self, history: History, on: bool) {
         if on {
-            for (from, text) in history
+            for row in history
                 .load(unix_now())
                 .unwrap_or_default()
                 .into_iter()
                 .rev()
             {
-                self.remember(from, text);
+                self.remember(row.from, row.text, Some(row.id), row.fav);
             }
         } else {
             let _ = history.clear();
@@ -171,17 +221,12 @@ impl Inbox {
     }
 
     pub fn clear(&self) -> Result<(), HistoryError> {
-        self.inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .1
-            .clear();
+        self.items().1.clear();
         self.stored().0.as_ref().map_or(Ok(()), History::clear)
     }
 
     pub fn list(&self) -> Vec<Incoming> {
-        let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.1.iter().cloned().collect()
+        self.items().1.iter().cloned().collect()
     }
 }
 
@@ -1085,9 +1130,130 @@ mod tests {
             id: 1,
             from: "PC-2".into(),
             text: "secret-text".into(),
+            fav: false,
+            row: None,
         };
         let s = format!("{i:?}");
         assert!(!s.contains("secret-text"));
+        assert!(!s.contains("PC-2"));
         assert!(s.contains("11"));
+    }
+
+    fn on_disk(p: &std::path::Path) -> Inbox {
+        let inbox = Inbox::new(INBOX_CAP);
+        inbox.attach(History::open(p, [1; 32], 7).unwrap(), true);
+        inbox
+    }
+
+    fn id_of(inbox: &Inbox, text: &str) -> u64 {
+        inbox
+            .list()
+            .into_iter()
+            .find(|i| i.text == text)
+            .unwrap()
+            .id
+    }
+
+    #[test]
+    fn remove_drops_one_item_and_its_row() {
+        let p = history_file();
+        let inbox = on_disk(&p);
+        inbox.push("PC-2".into(), "a".into());
+        inbox.push("PC-2".into(), "b".into());
+        inbox.remove(id_of(&inbox, "a")).unwrap();
+        assert_eq!(texts(&inbox), ["b"]);
+        assert_eq!(texts(&on_disk(&p)), ["b"]);
+    }
+
+    #[test]
+    fn remove_unknown_id_is_refused() {
+        let inbox = Inbox::new(INBOX_CAP);
+        inbox.push("PC-2".into(), "a".into());
+        assert_eq!(inbox.remove(99), Err(NO_ITEM));
+        assert_eq!(inbox.favorite(99, true), Err(NO_ITEM));
+        assert_eq!(texts(&inbox), ["a"]);
+    }
+
+    #[test]
+    fn favorite_is_kept_past_the_cap_and_restored() {
+        let p = history_file();
+        let inbox = Inbox::new(3);
+        inbox.attach(History::open(&p, [1; 32], 7).unwrap(), true);
+        inbox.push("PC-2".into(), "x".into());
+        inbox.favorite(id_of(&inbox, "x"), true).unwrap();
+        for n in 0..3 {
+            inbox.push("PC-2".into(), n.to_string());
+        }
+        assert_eq!(texts(&inbox), ["2", "1", "0", "x"]);
+        assert!(inbox.list()[3].fav);
+        let again = on_disk(&p);
+        let x = again.list().into_iter().find(|i| i.text == "x").unwrap();
+        assert!(x.fav);
+    }
+
+    #[test]
+    fn favorite_in_memory_when_history_off() {
+        let inbox = Inbox::new(2);
+        inbox.push("PC-2".into(), "x".into());
+        inbox.favorite(id_of(&inbox, "x"), true).unwrap();
+        for n in 0..3 {
+            inbox.push("PC-2".into(), n.to_string());
+        }
+        assert_eq!(texts(&inbox), ["2", "1", "x"]);
+        inbox.favorite(id_of(&inbox, "x"), false).unwrap();
+        inbox.push("PC-2".into(), "3".into());
+        assert_eq!(texts(&inbox), ["3", "2"]);
+    }
+
+    #[test]
+    fn fifty_first_favorite_is_refused() {
+        let inbox = Inbox::new(INBOX_CAP);
+        for n in 0..=FAV_CAP {
+            inbox.push("PC-2".into(), n.to_string());
+            if n < FAV_CAP {
+                inbox.favorite(id_of(&inbox, &n.to_string()), true).unwrap();
+            }
+        }
+        let last = id_of(&inbox, &FAV_CAP.to_string());
+        assert_eq!(inbox.favorite(last, true), Err(FAV_FULL));
+        assert_eq!(inbox.favorite(id_of(&inbox, "0"), true), Ok(()));
+        assert_eq!(inbox.favorite(id_of(&inbox, "0"), false), Ok(()));
+        assert_eq!(inbox.favorite(last, true), Ok(()));
+    }
+
+    #[test]
+    fn disk_failure_leaves_memory_unchanged() {
+        let p = history_file();
+        let inbox = on_disk(&p);
+        inbox.push("PC-2".into(), "x".into());
+        rusqlite::Connection::open(&p)
+            .unwrap()
+            .execute_batch("DROP TABLE received")
+            .unwrap();
+        let x = id_of(&inbox, "x");
+        assert_eq!(inbox.remove(x), Err(HISTORY_FAILED));
+        assert_eq!(inbox.favorite(x, true), Err(HISTORY_FAILED));
+        assert_eq!(texts(&inbox), ["x"]);
+        assert!(!inbox.list()[0].fav);
+    }
+
+    #[test]
+    fn incoming_json_has_fav_but_no_row() {
+        let inbox = on_disk(&history_file());
+        inbox.push("PC-2".into(), "x".into());
+        let json = serde_json::to_string(&inbox.list()[0]).unwrap();
+        assert!(json.contains("\"fav\":false"));
+        assert!(!json.contains("row"));
+    }
+
+    #[test]
+    fn removing_an_item_the_cap_dropped_is_refused() {
+        let inbox = Inbox::new(2);
+        inbox.push("PC-2".into(), "a".into());
+        let a = id_of(&inbox, "a");
+        inbox.push("PC-2".into(), "b".into());
+        inbox.push("PC-2".into(), "c".into());
+        assert_eq!(inbox.remove(a), Err(NO_ITEM));
+        assert_eq!(texts(&inbox), ["c", "b"]);
     }
 }

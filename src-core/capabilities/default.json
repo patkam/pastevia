@@ -24,6 +24,8 @@
     "allow-history-days",
     "allow-set-history-days",
     "allow-clear-incoming",
+    "allow-remove-incoming",
+    "allow-favorite-incoming",
     "allow-set-auto-sync",
     "allow-sync-clipboard-now",
     "allow-set-paused",

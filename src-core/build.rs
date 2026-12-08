@@ -21,6 +21,8 @@ fn main() {
             "history_days",
             "set_history_days",
             "clear_incoming",
+            "remove_incoming",
+            "favorite_incoming",
             "set_auto_sync",
             "sync_clipboard_now",
             "set_paused",
