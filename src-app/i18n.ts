@@ -79,6 +79,11 @@ const th = {
   revoke: "ยกเลิกการจับคู่",
   incoming: "ข้อความเข้า",
   noIncoming: "ยังไม่มีข้อความเข้า",
+  clearIncoming: "ล้าง",
+  clearFailed: "ล้างข้อความเข้าไม่ได้",
+  keepHistory: "เก็บข้อความเข้าไว้ 7 วัน",
+  keepHistoryHint: "เก็บแบบเข้ารหัสบนเครื่องนี้ สูงสุด 50 รายการ ปิดแล้วจะลบที่เก็บไว้ทั้งหมด",
+  historyFailed: "เปลี่ยนการเก็บข้อความเข้าไม่ได้",
   copyFrom: (name: string) => `คัดลอกข้อความจาก ${name}`,
   incomingUnavailable: "รับข้อความเข้าไม่ได้",
   errors: {
@@ -206,6 +211,12 @@ const en: Messages = {
   revoke: "Unpair",
   incoming: "Received",
   noIncoming: "Nothing received yet",
+  clearIncoming: "Clear",
+  clearFailed: "Can't clear received text",
+  keepHistory: "Keep received text for 7 days",
+  keepHistoryHint:
+    "Stored encrypted on this device, up to 50 items. Turning it off deletes what is stored",
+  historyFailed: "Can't change received history",
   copyFrom: (name) => `Copy text from ${name}`,
   incomingUnavailable: "Can't receive text",
   errors: {

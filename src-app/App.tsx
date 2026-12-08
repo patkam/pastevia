@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Settings } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { IncomingList } from "./Incoming";
+import { HistorySetting, IncomingList } from "./Incoming";
 import {
   explain,
   type Key,
@@ -455,6 +455,7 @@ function App() {
                 onChange={chooseLang}
               />
             </fieldset>
+            <HistorySetting />
             <fieldset className="flex flex-col gap-2">
               <legend className="mb-2 text-sm font-semibold">{m.theme}</legend>
               <Segmented

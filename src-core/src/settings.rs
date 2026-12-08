@@ -19,6 +19,8 @@ pub struct Settings {
     pub paused: Vec<String>,
     #[serde(default)]
     pub language: Option<Lang>,
+    #[serde(default)]
+    pub history_off: bool,
 }
 
 impl Settings {
@@ -149,6 +151,15 @@ mod tests {
         assert_eq!(s.name.as_deref(), Some("PC-1"));
         assert!(s.auto_sync);
         assert_eq!(s.language, None);
+    }
+
+    #[test]
+    fn history_is_on_unless_turned_off() {
+        let p = file_with(br#"{"name":null,"auto_sync":false,"paused":[]}"#);
+        assert!(!load(&p).history_off);
+        assert!(!Settings::default().history_off);
+        let p = file_with(br#"{"name":null,"auto_sync":false,"paused":[],"history_off":true}"#);
+        assert!(load(&p).history_off);
     }
 
     #[test]

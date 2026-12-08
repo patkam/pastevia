@@ -2,6 +2,7 @@ pub mod autosync;
 pub mod clipboard;
 pub mod commands;
 pub mod discovery;
+pub mod history;
 pub mod i18n;
 pub mod keystore;
 pub mod pairing_session;
@@ -23,6 +24,7 @@ use autosync::AutoSync;
 use clipboard::SystemClipboard;
 use commands::{AutoSyncState, LastGood, PairedDevice, Trust};
 use discovery::{DEFAULT_PORT, Device, Discovery};
+use history::History;
 use i18n::Lang;
 use pairing_session::{PAIR_PORT, PairingSession, Status};
 use settings::SettingsStore;
@@ -54,6 +56,7 @@ struct Receiver(Mutex<Result<(), String>>);
 
 const RECEIVER_UNAVAILABLE: &str = "receiver unavailable";
 const AUTO_SYNC_UNAVAILABLE: &str = "auto sync unavailable";
+const HISTORY_UNAVAILABLE: &str = "history unavailable";
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 struct Watcher(Mutex<Option<watcher::PlatformWatcher>>);
@@ -316,6 +319,28 @@ fn switch_auto_sync(app: &AppHandle, on: bool) -> Result<(), String> {
 #[tauri::command]
 fn set_auto_sync(app: AppHandle, on: bool) -> Result<(), String> {
     switch_auto_sync(&app, on)
+}
+
+#[tauri::command]
+fn history_enabled(inbox: State<Arc<Inbox>>) -> bool {
+    inbox.history_on()
+}
+
+#[tauri::command]
+fn set_history(
+    store: State<SettingsStore>,
+    inbox: State<Arc<Inbox>>,
+    on: bool,
+) -> Result<(), String> {
+    store.update(|s| s.history_off = !on)?;
+    inbox
+        .set_history(on)
+        .map_err(|_| HISTORY_UNAVAILABLE.to_owned())
+}
+
+#[tauri::command]
+fn clear_incoming(inbox: State<Arc<Inbox>>) -> Result<(), String> {
+    inbox.clear().map_err(|_| HISTORY_UNAVAILABLE.to_owned())
 }
 
 #[cfg(desktop)]
@@ -722,6 +747,14 @@ pub fn run() {
                 saved.paused = settings::paired_only(saved.paused, &t.peers);
             }
             let inbox = Arc::new(Inbox::new(INBOX_CAP));
+            if let (Ok(t), Some(d)) = (&trust, &data)
+                && let Ok(h) = History::open(
+                    &d.join("history.db"),
+                    history::history_key(&t.identity.to_bytes()),
+                )
+            {
+                inbox.attach(h, !saved.history_off);
+            }
             let autosync = Arc::new(AutoSync::new());
             for id in &saved.paused {
                 autosync.set_paused(id, true);
@@ -793,6 +826,9 @@ pub fn run() {
             revoke_device,
             send_text,
             list_incoming,
+            history_enabled,
+            set_history,
+            clear_incoming,
             set_auto_sync,
             sync_clipboard_now,
             set_paused,

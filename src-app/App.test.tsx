@@ -27,6 +27,7 @@ beforeEach(() => {
     language: () => "th",
     set_language: () => undefined,
     take_shared: () => "",
+    history_enabled: () => true,
   };
   invokeMock.mockReset();
   invokeMock.mockImplementation(async (cmd, args) =>
@@ -734,6 +735,80 @@ describe("incoming texts", () => {
       await screen.findByRole("button", { name: "คัดลอกข้อความจาก PC-2" }),
     );
     expect(await screen.findByRole("alert")).toHaveTextContent("ใช้คลิปบอร์ดไม่ได้");
+  });
+});
+
+describe("received history", () => {
+  it("clears the received list", async () => {
+    let items = [{ id: 1, from: "PC-2", text: "a" }];
+    handlers.list_incoming = () => items;
+    handlers.clear_incoming = () => {
+      items = [];
+    };
+    const user = userEvent.setup();
+    render(<App />);
+    const section = screen.getByRole("region", { name: "ข้อความเข้า" });
+    await user.click(
+      await within(section).findByRole("button", { name: "ล้าง" }),
+    );
+    expect(invokeMock).toHaveBeenCalledWith("clear_incoming");
+    expect(within(section).queryByText("a")).not.toBeInTheDocument();
+    expect(within(section).getByText("ยังไม่มีข้อความเข้า")).toBeInTheDocument();
+  });
+
+  it("has no clear button when nothing was received", async () => {
+    render(<App />);
+    await screen.findByText("ยังไม่มีข้อความเข้า");
+    expect(
+      screen.queryByRole("button", { name: "ล้าง" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows a failed clear", async () => {
+    handlers.list_incoming = () => [{ id: 1, from: "PC-2", text: "a" }];
+    handlers.clear_incoming = reject("history unavailable");
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "ล้าง" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "ล้างข้อความเข้าไม่ได้",
+    );
+    expect(screen.getByText("a")).toBeInTheDocument();
+  });
+
+  const keep = () =>
+    screen.getByRole("checkbox", { name: "เก็บข้อความเข้าไว้ 7 วัน" });
+
+  it("turns history off from settings", async () => {
+    handlers.set_history = () => undefined;
+    const user = userEvent.setup();
+    render(<App />);
+    await go("ตั้งค่า");
+    await waitFor(() => expect(keep()).toBeChecked());
+    await user.click(keep());
+    expect(invokeMock).toHaveBeenCalledWith("set_history", { on: false });
+    expect(keep()).not.toBeChecked();
+  });
+
+  it("shows history as off when the app says so", async () => {
+    handlers.history_enabled = () => false;
+    render(<App />);
+    await go("ตั้งค่า");
+    await act(async () => {});
+    expect(keep()).not.toBeChecked();
+  });
+
+  it("keeps the switch when saving fails", async () => {
+    handlers.set_history = reject("settings not saved");
+    const user = userEvent.setup();
+    render(<App />);
+    await go("ตั้งค่า");
+    await waitFor(() => expect(keep()).toBeChecked());
+    await user.click(keep());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "บันทึกการตั้งค่าไม่ได้",
+    );
+    expect(keep()).toBeChecked();
   });
 });
 

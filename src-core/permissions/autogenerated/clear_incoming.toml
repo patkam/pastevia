@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-clear-incoming"
+description = "Enables the clear_incoming command without any pre-configured scope."
+commands.allow = ["clear_incoming"]
+
+[[permission]]
+identifier = "deny-clear-incoming"
+description = "Denies the clear_incoming command without any pre-configured scope."
+commands.deny = ["clear_incoming"]

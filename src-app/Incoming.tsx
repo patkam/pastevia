@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { useMessages } from "./i18n";
+import { explain, useMessages } from "./i18n";
 
 type Incoming = { id: number; from: string; text: string };
 
@@ -13,6 +13,7 @@ export function IncomingList() {
   const [unavailable, setUnavailable] = useState(false);
   const [copied, setCopied] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [clearFailed, setClearFailed] = useState(false);
 
   useEffect(() => {
     const refresh = () =>
@@ -39,9 +40,29 @@ export function IncomingList() {
     }
   }
 
+  async function clear() {
+    try {
+      await invoke("clear_incoming");
+      setItems([]);
+      setCopied(false);
+      setClearFailed(false);
+    } catch {
+      setClearFailed(true);
+    }
+  }
+
   return (
     <section aria-labelledby="incoming-heading" className="flex flex-col gap-2">
-      <h2 id="incoming-heading">{m.incoming}</h2>
+      <div className="flex items-center gap-2">
+        <h2 id="incoming-heading" className="flex-1">
+          {m.incoming}
+        </h2>
+        {items.length > 0 && (
+          <Button variant="ghost" size="sm" onClick={clear}>
+            {m.clearIncoming}
+          </Button>
+        )}
+      </div>
       {items.length === 0 ? (
         <p className="text-sm text-muted-foreground">{m.noIncoming}</p>
       ) : (
@@ -78,11 +99,58 @@ export function IncomingList() {
           {m.incomingUnavailable}
         </p>
       )}
+      {clearFailed && (
+        <p role="alert" className="text-sm text-destructive">
+          {m.clearFailed}
+        </p>
+      )}
       {failed && (
         <p role="alert" className="text-sm text-destructive">
           {m.clipboardUnavailable}
         </p>
       )}
     </section>
+  );
+}
+
+export function HistorySetting() {
+  const m = useMessages();
+  const [on, setOn] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    invoke<boolean>("history_enabled").then(setOn, () => {});
+  }, []);
+
+  async function toggle(next: boolean) {
+    try {
+      await invoke("set_history", { on: next });
+      setOn(next);
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <label className="flex items-center gap-2 text-sm font-semibold">
+        <input
+          type="checkbox"
+          aria-describedby="history-hint"
+          checked={on}
+          onChange={(e) => toggle(e.target.checked)}
+        />
+        {m.keepHistory}
+      </label>
+      <p id="history-hint" className="text-sm text-muted-foreground">
+        {m.keepHistoryHint}
+      </p>
+      {error !== null && (
+        <p role="alert" className="text-sm text-destructive">
+          {explain(m, { code: error, fallback: "historyFailed" })}
+        </p>
+      )}
+    </div>
   );
 }

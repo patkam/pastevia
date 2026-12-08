@@ -1,11 +1,12 @@
 use std::collections::VecDeque;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::autosync::AutoSync;
+use crate::history::{History, HistoryError};
 use crate::protocol::{Body, Envelope, MAX_TEXT_BYTES, Reason};
 use crate::transport::{
     Config, Fingerprint, Link, Listener, Peers, Tls, TransportError, dial, greet, run_receiver,
@@ -66,7 +67,7 @@ pub fn label(e: SendError) -> &'static str {
     }
 }
 
-pub const INBOX_CAP: usize = 10;
+pub const INBOX_CAP: usize = crate::history::HISTORY_CAP;
 
 #[derive(Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Incoming {
@@ -88,6 +89,13 @@ impl std::fmt::Debug for Incoming {
 pub struct Inbox {
     cap: usize,
     inner: Mutex<(u64, VecDeque<Incoming>)>,
+    history: Mutex<(Option<History>, bool)>,
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 impl Inbox {
@@ -95,10 +103,22 @@ impl Inbox {
         Self {
             cap,
             inner: Mutex::new((0, VecDeque::new())),
+            history: Mutex::new((None, false)),
         }
     }
 
+    fn stored(&self) -> MutexGuard<'_, (Option<History>, bool)> {
+        self.history.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub fn push(&self, from: String, text: String) {
+        if let (Some(h), true) = &*self.stored() {
+            let _ = h.push(&from, &text, unix_now());
+        }
+        self.remember(from, text);
+    }
+
+    fn remember(&self, from: String, text: String) {
         let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let (next, q) = &mut *guard;
         *next += 1;
@@ -110,6 +130,46 @@ impl Inbox {
             from,
             text,
         });
+    }
+
+    pub fn attach(&self, history: History, on: bool) {
+        if on {
+            for (from, text) in history
+                .load(unix_now())
+                .unwrap_or_default()
+                .into_iter()
+                .rev()
+            {
+                self.remember(from, text);
+            }
+        } else {
+            let _ = history.clear();
+        }
+        *self.stored() = (Some(history), on);
+    }
+
+    pub fn set_history(&self, on: bool) -> Result<(), HistoryError> {
+        let mut stored = self.stored();
+        stored.1 = on;
+        match &stored.0 {
+            Some(h) if !on => h.clear(),
+            None if on => Err(HistoryError),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn history_on(&self) -> bool {
+        let stored = self.stored();
+        stored.0.is_some() && stored.1
+    }
+
+    pub fn clear(&self) -> Result<(), HistoryError> {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .1
+            .clear();
+        self.stored().0.as_ref().map_or(Ok(()), History::clear)
     }
 
     pub fn list(&self) -> Vec<Incoming> {
@@ -899,17 +959,100 @@ mod tests {
     }
 
     #[test]
-    fn inbox_keeps_newest_ten_first() {
-        let inbox = Inbox::new(INBOX_CAP);
-        for n in 0..11 {
+    fn inbox_keeps_newest_cap_first() {
+        assert_eq!(INBOX_CAP, crate::history::HISTORY_CAP);
+        let inbox = Inbox::new(3);
+        for n in 0..4 {
             inbox.push("PC-2".into(), n.to_string());
         }
         let list = inbox.list();
-        assert_eq!(list.len(), 10);
-        assert_eq!(list[0].text, "10");
-        assert_eq!(list[9].text, "1");
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].text, "3");
+        assert_eq!(list[2].text, "1");
         assert_eq!(list[0].from, "PC-2");
         assert!(list.windows(2).all(|w| w[0].id > w[1].id));
+    }
+
+    fn history_file() -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("pastevia-inbox-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        d.join("history.db")
+    }
+
+    fn texts(inbox: &Inbox) -> Vec<String> {
+        inbox.list().into_iter().map(|i| i.text).collect()
+    }
+
+    #[test]
+    fn inbox_restores_received_text_from_history() {
+        let p = history_file();
+        let first = Inbox::new(INBOX_CAP);
+        first.attach(History::open(&p, [1; 32]).unwrap(), true);
+        first.push("PC-2".into(), "a".into());
+        first.push("PC-2".into(), "b".into());
+        let again = Inbox::new(INBOX_CAP);
+        again.attach(History::open(&p, [1; 32]).unwrap(), true);
+        assert_eq!(texts(&again), ["b", "a"]);
+        assert_eq!(again.list()[0].from, "PC-2");
+        again.push("PC-3".into(), "c".into());
+        assert!(again.list().windows(2).all(|w| w[0].id > w[1].id));
+    }
+
+    #[test]
+    fn history_off_forgets_the_file_and_stops_writing() {
+        let p = history_file();
+        let inbox = Inbox::new(INBOX_CAP);
+        inbox.attach(History::open(&p, [1; 32]).unwrap(), true);
+        inbox.push("PC-2".into(), "a".into());
+        inbox.set_history(false).unwrap();
+        assert!(!inbox.history_on());
+        inbox.push("PC-2".into(), "b".into());
+        assert_eq!(texts(&inbox), ["b", "a"]);
+        let again = Inbox::new(INBOX_CAP);
+        again.attach(History::open(&p, [1; 32]).unwrap(), true);
+        assert!(again.list().is_empty());
+    }
+
+    #[test]
+    fn history_attached_off_is_not_loaded() {
+        let p = history_file();
+        let first = Inbox::new(INBOX_CAP);
+        first.attach(History::open(&p, [1; 32]).unwrap(), true);
+        first.push("PC-2".into(), "a".into());
+        let off = Inbox::new(INBOX_CAP);
+        off.attach(History::open(&p, [1; 32]).unwrap(), false);
+        assert!(off.list().is_empty());
+        off.set_history(true).unwrap();
+        assert!(off.history_on());
+        off.push("PC-2".into(), "b".into());
+        let again = Inbox::new(INBOX_CAP);
+        again.attach(History::open(&p, [1; 32]).unwrap(), true);
+        assert_eq!(texts(&again), ["b"]);
+    }
+
+    #[test]
+    fn clear_empties_memory_and_history() {
+        let p = history_file();
+        let inbox = Inbox::new(INBOX_CAP);
+        inbox.attach(History::open(&p, [1; 32]).unwrap(), true);
+        inbox.push("PC-2".into(), "a".into());
+        inbox.clear().unwrap();
+        assert!(inbox.list().is_empty());
+        let again = Inbox::new(INBOX_CAP);
+        again.attach(History::open(&p, [1; 32]).unwrap(), true);
+        assert!(again.list().is_empty());
+    }
+
+    #[test]
+    fn inbox_without_history_still_clears_and_switches() {
+        let inbox = Inbox::new(INBOX_CAP);
+        assert!(!inbox.history_on());
+        assert_eq!(inbox.set_history(true), Err(HistoryError));
+        assert!(!inbox.history_on());
+        assert_eq!(inbox.set_history(false), Ok(()));
+        inbox.push("PC-2".into(), "a".into());
+        inbox.clear().unwrap();
+        assert!(inbox.list().is_empty());
     }
 
     #[test]

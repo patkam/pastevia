@@ -1,0 +1,279 @@
+use std::path::Path;
+
+use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
+use ring::hkdf::{HKDF_SHA256, KeyType, Salt};
+use ring::rand::{SecureRandom, SystemRandom};
+use rusqlite::{Connection, params};
+
+pub const HISTORY_CAP: usize = 50;
+pub const HISTORY_MAX_AGE: u64 = 7 * 24 * 60 * 60;
+
+const AAD: &[u8] = b"pastevia-history-v1";
+const KEY_INFO: &[u8] = b"pastevia history key v1";
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct HistoryError;
+
+impl From<rusqlite::Error> for HistoryError {
+    fn from(_: rusqlite::Error) -> Self {
+        HistoryError
+    }
+}
+
+struct KeyLen;
+
+impl KeyType for KeyLen {
+    fn len(&self) -> usize {
+        32
+    }
+}
+
+pub fn history_key(secret: &[u8]) -> [u8; 32] {
+    let mut key = [0; 32];
+    Salt::new(HKDF_SHA256, &[])
+        .extract(secret)
+        .expand(&[KEY_INFO], KeyLen)
+        .and_then(|okm| okm.fill(&mut key))
+        .expect("32 bytes is a valid HKDF-SHA256 output length");
+    key
+}
+
+pub struct History {
+    db: Connection,
+    key: LessSafeKey,
+    rng: SystemRandom,
+}
+
+fn encode(from: &str, text: &str) -> Vec<u8> {
+    let len = u32::try_from(from.len()).unwrap_or(u32::MAX);
+    let mut out = len.to_be_bytes().to_vec();
+    out.extend_from_slice(from.as_bytes());
+    out.extend_from_slice(text.as_bytes());
+    out
+}
+
+fn decode(bytes: &[u8]) -> Option<(String, String)> {
+    let (len, rest) = bytes.split_at_checked(4)?;
+    let len = usize::try_from(u32::from_be_bytes(len.try_into().ok()?)).ok()?;
+    let (from, text) = rest.split_at_checked(len)?;
+    Some((
+        String::from_utf8(from.to_vec()).ok()?,
+        String::from_utf8(text.to_vec()).ok()?,
+    ))
+}
+
+impl History {
+    pub fn open(path: &Path, key: [u8; 32]) -> Result<Self, HistoryError> {
+        let db = Connection::open(path)?;
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS received (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                at INTEGER NOT NULL,
+                sealed BLOB NOT NULL
+            )",
+        )?;
+        let key = UnboundKey::new(&AES_256_GCM, &key).map_err(|_| HistoryError)?;
+        Ok(Self {
+            db,
+            key: LessSafeKey::new(key),
+            rng: SystemRandom::new(),
+        })
+    }
+
+    fn seal(&self, from: &str, text: &str) -> Result<Vec<u8>, HistoryError> {
+        let mut nonce = [0; NONCE_LEN];
+        self.rng.fill(&mut nonce).map_err(|_| HistoryError)?;
+        let mut body = encode(from, text);
+        self.key
+            .seal_in_place_append_tag(
+                Nonce::assume_unique_for_key(nonce),
+                Aad::from(AAD),
+                &mut body,
+            )
+            .map_err(|_| HistoryError)?;
+        let mut out = nonce.to_vec();
+        out.extend_from_slice(&body);
+        Ok(out)
+    }
+
+    fn open_row(&self, sealed: &[u8]) -> Option<(String, String)> {
+        let (nonce, body) = sealed.split_at_checked(NONCE_LEN)?;
+        let nonce = Nonce::try_assume_unique_for_key(nonce).ok()?;
+        let mut body = body.to_vec();
+        let plain = self
+            .key
+            .open_in_place(nonce, Aad::from(AAD), &mut body)
+            .ok()?;
+        decode(plain)
+    }
+
+    fn prune(&self, now: u64) -> Result<(), HistoryError> {
+        let oldest = i64::try_from(now.saturating_sub(HISTORY_MAX_AGE)).unwrap_or(i64::MAX);
+        self.db
+            .execute("DELETE FROM received WHERE at < ?1", params![oldest])?;
+        self.db.execute(
+            "DELETE FROM received WHERE id NOT IN
+                (SELECT id FROM received ORDER BY id DESC LIMIT ?1)",
+            params![i64::try_from(HISTORY_CAP).unwrap_or(i64::MAX)],
+        )?;
+        Ok(())
+    }
+
+    pub fn push(&self, from: &str, text: &str, at: u64) -> Result<(), HistoryError> {
+        let sealed = self.seal(from, text)?;
+        self.db.execute(
+            "INSERT INTO received (at, sealed) VALUES (?1, ?2)",
+            params![i64::try_from(at).unwrap_or(i64::MAX), sealed],
+        )?;
+        self.prune(at)
+    }
+
+    pub fn load(&self, now: u64) -> Result<Vec<(String, String)>, HistoryError> {
+        self.prune(now)?;
+        let rows: Vec<(i64, Vec<u8>)> = self
+            .db
+            .prepare("SELECT id, sealed FROM received ORDER BY id DESC")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut out = Vec::new();
+        for (id, sealed) in rows {
+            match self.open_row(&sealed) {
+                Some(item) => out.push(item),
+                None => {
+                    self.db
+                        .execute("DELETE FROM received WHERE id = ?1", params![id])?;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn clear(&self) -> Result<(), HistoryError> {
+        self.db.execute("DELETE FROM received", [])?;
+        self.db.execute_batch("VACUUM")?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    const T0: u64 = 1_800_000_000;
+    const KEY: [u8; 32] = [7; 32];
+
+    fn temp() -> PathBuf {
+        let d = std::env::temp_dir().join(format!("pastevia-hist-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        d.join("history.db")
+    }
+
+    fn pair(from: &str, text: &str) -> (String, String) {
+        (from.to_owned(), text.to_owned())
+    }
+
+    #[test]
+    fn round_trip_newest_first() {
+        let h = History::open(&temp(), KEY).unwrap();
+        h.push("PC-1", "ก\nสวัสดี 😀", T0).unwrap();
+        h.push("iPhone", "https://example.com", T0 + 1).unwrap();
+        assert_eq!(
+            h.load(T0 + 2).unwrap(),
+            [
+                pair("iPhone", "https://example.com"),
+                pair("PC-1", "ก\nสวัสดี 😀")
+            ]
+        );
+    }
+
+    #[test]
+    fn survives_reopen() {
+        let p = temp();
+        History::open(&p, KEY)
+            .unwrap()
+            .push("PC-1", "t", T0)
+            .unwrap();
+        assert_eq!(
+            History::open(&p, KEY).unwrap().load(T0).unwrap(),
+            [pair("PC-1", "t")]
+        );
+    }
+
+    #[test]
+    fn nothing_is_stored_in_clear() {
+        let p = temp();
+        let h = History::open(&p, KEY).unwrap();
+        h.push("SenderName-XYZ", "secret-text-QWERTY", T0).unwrap();
+        drop(h);
+        let bytes = std::fs::read(&p).unwrap();
+        for needle in [&b"secret-text-QWERTY"[..], b"SenderName-XYZ"] {
+            assert!(!bytes.windows(needle.len()).any(|w| w == needle));
+        }
+    }
+
+    #[test]
+    fn other_key_reads_nothing_and_drops_rows() {
+        let p = temp();
+        History::open(&p, KEY)
+            .unwrap()
+            .push("PC-1", "t", T0)
+            .unwrap();
+        assert!(
+            History::open(&p, [8; 32])
+                .unwrap()
+                .load(T0)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(History::open(&p, KEY).unwrap().load(T0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn old_rows_are_pruned() {
+        let h = History::open(&temp(), KEY).unwrap();
+        h.push("a", "old", T0).unwrap();
+        h.push("a", "new", T0 + 10).unwrap();
+        assert_eq!(h.load(T0 + HISTORY_MAX_AGE).unwrap().len(), 2);
+        assert_eq!(
+            h.load(T0 + HISTORY_MAX_AGE + 1).unwrap(),
+            [pair("a", "new")]
+        );
+        assert_eq!(h.load(T0).unwrap(), [pair("a", "new")]);
+    }
+
+    #[test]
+    fn keeps_only_the_newest_cap() {
+        let h = History::open(&temp(), KEY).unwrap();
+        for n in 0..HISTORY_CAP + 5 {
+            h.push("a", &n.to_string(), T0 + n as u64).unwrap();
+        }
+        let got = h.load(T0 + 100).unwrap();
+        assert_eq!(got.len(), HISTORY_CAP);
+        assert_eq!(got[0].1, (HISTORY_CAP + 4).to_string());
+        assert_eq!(got[HISTORY_CAP - 1].1, "5");
+    }
+
+    #[test]
+    fn clear_empties() {
+        let h = History::open(&temp(), KEY).unwrap();
+        h.push("a", "t", T0).unwrap();
+        h.clear().unwrap();
+        assert!(h.load(T0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn open_fails_on_a_folder() {
+        let p = temp();
+        std::fs::create_dir_all(&p).unwrap();
+        assert!(History::open(&p, KEY).is_err());
+    }
+
+    #[test]
+    fn key_is_derived_per_secret() {
+        let a = history_key(b"secret-a");
+        assert_eq!(a, history_key(b"secret-a"));
+        assert_ne!(a, history_key(b"secret-b"));
+        assert_ne!(a, [0; 32]);
+    }
+}
