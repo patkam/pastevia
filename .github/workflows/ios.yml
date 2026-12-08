@@ -59,11 +59,9 @@ jobs:
         if: steps.state.outputs.init == 'false'
         working-directory: src-core/plugins/pastevia-ios/ios
         run: |
-          status=0
-          { swiftc -parse-as-library Sources/PasteReply.swift Tests/PasteReplyCheck.swift -o "$RUNNER_TEMP/paste-check" && "$RUNNER_TEMP/paste-check"; } || status=1
-          { swiftc -parse-as-library Sources/SharedAge.swift Tests/SharedAgeCheck.swift -o "$RUNNER_TEMP/age-check" && "$RUNNER_TEMP/age-check"; } || status=1
-          (cd ../../../gen/apple && swiftc -parse-as-library pastevia_share/SharePick.swift share-checks/ShareCheck.swift -o "$RUNNER_TEMP/share-check" && "$RUNNER_TEMP/share-check") || status=1
-          exit "$status"
+          swiftc -parse-as-library Sources/PasteReply.swift Tests/PasteReplyCheck.swift -o "$RUNNER_TEMP/paste-check" && "$RUNNER_TEMP/paste-check"
+          swiftc -parse-as-library Sources/SharedAge.swift Tests/SharedAgeCheck.swift -o "$RUNNER_TEMP/age-check" && "$RUNNER_TEMP/age-check"
+          (cd ../../../gen/apple && swiftc -parse-as-library pastevia_share/SharePick.swift share-checks/ShareCheck.swift -o "$RUNNER_TEMP/share-check" && "$RUNNER_TEMP/share-check")
       - name: cargo clippy ios
         if: steps.state.outputs.init == 'false'
         working-directory: src-core
