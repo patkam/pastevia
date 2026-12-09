@@ -6,13 +6,15 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::autosync::AutoSync;
+use crate::commands::RelayTry;
 use crate::history::{History, HistoryError};
 use crate::picture::{Mime, Picture};
 use crate::protocol::{Body, Envelope, MAX_TEXT_BYTES, Reason, chunks};
 use crate::transport::{
-    Config, Delivery, Fingerprint, Link, Listener, Peers, Tls, TransportError, dial, greet,
-    run_receiver,
+    Config, Delivery, Fingerprint, Link, Listener, Peers, RelayLinks, Tls, TransportError, WsLink,
+    accept_stream, dial, greet, run_receiver,
 };
+use tokio::io::{AsyncRead, AsyncWrite, DuplexStream};
 use tokio::sync::mpsc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +26,7 @@ pub struct SendError {
 pub async fn send_once<L: Link>(
     link: &mut L,
     own_id: &str,
+    id: Uuid,
     text: String,
     cfg: &Config,
 ) -> Result<(), SendError> {
@@ -36,7 +39,6 @@ pub async fn send_once<L: Link>(
     greet(link, own_id, &mut seq, cfg.reply_timeout)
         .await
         .map_err(before)?;
-    let id = Uuid::new_v4();
     let sync = Envelope {
         message_id: id,
         origin_device_id: own_id.to_owned(),
@@ -61,6 +63,7 @@ pub async fn send_once<L: Link>(
 pub async fn send_image_once<L: Link>(
     link: &mut L,
     own_id: &str,
+    id: Uuid,
     picture: &Picture,
     cfg: &Config,
 ) -> Result<(), SendError> {
@@ -69,7 +72,6 @@ pub async fn send_image_once<L: Link>(
     greet(link, own_id, &mut seq, cfg.reply_timeout)
         .await
         .map_err(|error| SendError { sent: false, error })?;
-    let id = Uuid::new_v4();
     let mut failed = None;
     let mut early = None;
     let mut sent_all = true;
@@ -481,26 +483,131 @@ pub async fn serve(listener: Listener, own_id: String, peers: Peers, sink: Arc<S
         let Ok(link) = listener.accept(&own_id, &cfg).await else {
             continue;
         };
-        let fp = link.peer_fingerprint();
-        let from_id = fp.device_id();
-        let from = peers
-            .list()
-            .into_iter()
-            .find(|p| p.fingerprint == fp)
-            .map_or_else(|| from_id[..8].to_owned(), |p| p.name);
-        let (tx, mut rx) = mpsc::channel(1);
-        let sink = Arc::clone(&sink);
+        receive(link, own_id.clone(), &peers, Arc::clone(&sink), cfg);
+    }
+}
+
+pub fn relay_acceptor(
+    own_id: String,
+    tls: Arc<Tls>,
+    peers: Peers,
+    sink: Arc<Sink>,
+    cfg: Config,
+) -> impl Fn(Fingerprint, DuplexStream) + Send + Sync + 'static {
+    move |_, io| {
+        let (own_id, tls, peers, sink) = (
+            own_id.clone(),
+            Arc::clone(&tls),
+            peers.clone(),
+            Arc::clone(&sink),
+        );
         tokio::spawn(async move {
-            while let Some(delivery) = rx.recv().await {
-                match delivery {
-                    Delivery::Text { id, text } => sink.accept(&from, &from_id, id, text),
-                    Delivery::Image { id, picture } => sink.accept_image(&from, id, picture),
-                }
+            if let Ok(link) = accept_stream(io, &own_id, &tls, &cfg).await {
+                receive(link, own_id, &peers, sink, cfg);
             }
         });
-        let own_id = own_id.clone();
-        tokio::spawn(async move { run_receiver(link, &own_id, &cfg, tx).await });
     }
+}
+
+pub fn receive<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+    link: WsLink<S>,
+    own_id: String,
+    peers: &Peers,
+    sink: Arc<Sink>,
+    cfg: Config,
+) {
+    let fp = link.peer_fingerprint();
+    let from_id = fp.device_id();
+    let from = peers
+        .list()
+        .into_iter()
+        .find(|p| p.fingerprint == fp)
+        .map_or_else(|| from_id[..8].to_owned(), |p| p.name);
+    let (tx, mut rx) = mpsc::channel(1);
+    tokio::spawn(async move {
+        while let Some(delivery) = rx.recv().await {
+            match delivery {
+                Delivery::Text { id, text } => sink.accept(&from, &from_id, id, text),
+                Delivery::Image { id, picture } => sink.accept_image(&from, id, picture),
+            }
+        }
+    });
+    tokio::spawn(async move { run_receiver(link, &own_id, &cfg, tx).await });
+}
+
+fn relay_outcome(
+    links: &RelayLinks,
+    peer: Fingerprint,
+    sent: Result<(), SendError>,
+    label: fn(SendError) -> &'static str,
+) -> Result<(), RelayTry> {
+    match sent {
+        Ok(()) => Ok(()),
+        Err(e)
+            if matches!(
+                e.error,
+                TransportError::Rejected(_) | TransportError::Untrusted
+            ) =>
+        {
+            Err(RelayTry::Final(label(e)))
+        }
+        Err(_) if links.take_nack(&peer) == Some(1) => Err(RelayTry::Final("device offline")),
+        Err(_) => Err(RelayTry::Retry),
+    }
+}
+
+async fn relay_link(
+    links: &RelayLinks,
+    peer: Fingerprint,
+    own_id: &str,
+    tls: &Tls,
+    cfg: &Config,
+) -> Result<WsLink<DuplexStream>, SendError> {
+    links.take_nack(&peer);
+    let link = links
+        .dial(peer, own_id, tls, cfg)
+        .await
+        .map_err(|error| SendError { sent: false, error })?;
+    if link.peer_fingerprint() == peer {
+        Ok(link)
+    } else {
+        Err(SendError {
+            sent: false,
+            error: TransportError::Untrusted,
+        })
+    }
+}
+
+pub async fn send_relay(
+    links: &RelayLinks,
+    peer: Fingerprint,
+    own_id: &str,
+    tls: &Tls,
+    id: Uuid,
+    text: String,
+    cfg: &Config,
+) -> Result<(), RelayTry> {
+    let sent = match relay_link(links, peer, own_id, tls, cfg).await {
+        Ok(mut link) => send_once(&mut link, own_id, id, text, cfg).await,
+        Err(e) => Err(e),
+    };
+    relay_outcome(links, peer, sent, label)
+}
+
+pub async fn send_image_relay(
+    links: &RelayLinks,
+    peer: Fingerprint,
+    own_id: &str,
+    tls: &Tls,
+    id: Uuid,
+    picture: &Picture,
+    cfg: &Config,
+) -> Result<(), RelayTry> {
+    let sent = match relay_link(links, peer, own_id, tls, cfg).await {
+        Ok(mut link) => send_image_once(&mut link, own_id, id, picture, cfg).await,
+        Err(e) => Err(e),
+    };
+    relay_outcome(links, peer, sent, image_label)
 }
 
 pub async fn send_to(
@@ -508,6 +615,7 @@ pub async fn send_to(
     expected: Fingerprint,
     own_id: &str,
     tls: &Tls,
+    id: Uuid,
     text: String,
     cfg: &Config,
 ) -> Result<(), &'static str> {
@@ -517,7 +625,9 @@ pub async fn send_to(
     if link.peer_fingerprint() != expected {
         return Err("device not trusted");
     }
-    send_once(&mut link, own_id, text, cfg).await.map_err(label)
+    send_once(&mut link, own_id, id, text, cfg)
+        .await
+        .map_err(label)
 }
 
 pub async fn send_image_to(
@@ -525,6 +635,7 @@ pub async fn send_image_to(
     expected: Fingerprint,
     own_id: &str,
     tls: &Tls,
+    id: Uuid,
     picture: &Picture,
     cfg: &Config,
 ) -> Result<(), &'static str> {
@@ -534,7 +645,7 @@ pub async fn send_image_to(
     if link.peer_fingerprint() != expected {
         return Err("device not trusted");
     }
-    send_image_once(&mut link, own_id, picture, cfg)
+    send_image_once(&mut link, own_id, id, picture, cfg)
         .await
         .map_err(image_label)
 }
@@ -632,11 +743,472 @@ mod net_tests {
             b.fingerprint(),
             &a.device_id(),
             &ta,
+            Uuid::new_v4(),
             text.to_owned(),
             &Config::default(),
         )
         .await;
         assert_eq!(r, Ok(()));
+    }
+
+    async fn send_with_id(a: &Identity, b: &Identity, addr: SocketAddr, id: Uuid, text: &str) {
+        let ta = Tls::pinned(a, peers_with(&[(b, "PC-B")]));
+        let r = send_to(
+            addr,
+            b.fingerprint(),
+            &a.device_id(),
+            &ta,
+            id,
+            text.to_owned(),
+            &Config::default(),
+        )
+        .await;
+        assert_eq!(r, Ok(()));
+    }
+
+    async fn hybrid_dedup(same_id: bool) -> usize {
+        use crate::commands::{Route, SEND_LIMIT, send_hybrid};
+        use crate::transport::relay::tests::{node, up, wire};
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let (a_id, b_fp) = (a.device_id(), b.fingerprint());
+        let (sink, _) = recording(false);
+        let sink = Arc::new(sink);
+        let (addr, pb) = receiver_with(&a, &b, Arc::clone(&sink)).await;
+        let (ia, ib, _w) = wire(&a, &b);
+        let cfg = Config::default();
+        let links_b = Arc::new(crate::transport::RelayLinks::default());
+        let accept = relay_acceptor(
+            b.device_id(),
+            Arc::new(Tls::pinned(&b, pb.clone())),
+            pb.clone(),
+            Arc::clone(&sink),
+            cfg,
+        );
+        let l = Arc::clone(&links_b);
+        tokio::spawn(
+            async move { crate::transport::relay::run_session(ib, l, pb, accept, &cfg).await },
+        );
+        let na = node(a, &b, ia, cfg);
+        up(&na.links).await;
+        up(&links_b).await;
+        let msg = Uuid::new_v4();
+        let relay_id = if same_id { msg } else { Uuid::new_v4() };
+        let tls = &na.tls;
+        let r = send_hybrid(
+            &[addr],
+            SEND_LIMIT,
+            |x| {
+                let a_id = a_id.clone();
+                async move {
+                    send_to(x, b_fp, &a_id, tls, msg, "dup?".into(), &cfg).await?;
+                    Err("no reply from device")
+                }
+            },
+            Some(|| send_relay(&na.links, b_fp, &a_id, tls, relay_id, "dup?".into(), &cfg)),
+        )
+        .await;
+        assert_eq!(r, Ok(Route::Relay));
+        newest(&sink.inbox, "dup?").await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        sink.inbox.list().len()
+    }
+
+    #[tokio::test]
+    async fn lan_ack_lost_then_relay_is_received_once() {
+        assert_eq!(hybrid_dedup(true).await, 1);
+    }
+
+    #[tokio::test]
+    async fn fresh_id_on_relay_is_received_twice() {
+        assert_eq!(hybrid_dedup(false).await, 2);
+    }
+
+    async fn relay_text(nack: Option<u8>, to_other: bool, text: String) -> Result<(), RelayTry> {
+        use crate::transport::relay::tests::pair_nodes;
+        let (a, b, w) = pair_nodes(Config::default()).await;
+        *w.nack_a.lock().unwrap() = nack;
+        let target = if to_other {
+            Identity::generate().fingerprint()
+        } else {
+            b.id.fingerprint()
+        };
+        let cfg = Config::default();
+        send_relay(
+            &a.links,
+            target,
+            &a.id.device_id(),
+            &a.tls,
+            Uuid::new_v4(),
+            text,
+            &cfg,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn relay_text_is_delivered() {
+        assert_eq!(relay_text(None, false, "hi".into()).await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn relay_nack1_is_final_offline() {
+        assert_eq!(
+            relay_text(Some(1), false, "hi".into()).await,
+            Err(RelayTry::Final("device offline"))
+        );
+    }
+
+    #[tokio::test]
+    async fn relay_nack2_is_retry() {
+        assert_eq!(
+            relay_text(Some(2), false, "hi".into()).await,
+            Err(RelayTry::Retry)
+        );
+    }
+
+    #[tokio::test]
+    async fn relay_too_large_is_final() {
+        assert_eq!(
+            relay_text(None, false, "a".repeat(65537)).await,
+            Err(RelayTry::Final("text exceeds 64 KiB"))
+        );
+    }
+
+    #[tokio::test]
+    async fn reply_from_another_device_is_ignored() {
+        assert_eq!(
+            relay_text(None, true, "hi".into()).await,
+            Err(RelayTry::Retry)
+        );
+    }
+
+    #[tokio::test]
+    async fn relay_without_session_is_retry() {
+        let a = Identity::generate();
+        let tls = Tls::pinned(&a, peers_with(&[]));
+        let r = send_relay(
+            &crate::transport::RelayLinks::default(),
+            Identity::generate().fingerprint(),
+            &a.device_id(),
+            &tls,
+            Uuid::new_v4(),
+            "hi".into(),
+            &Config::default(),
+        )
+        .await;
+        assert_eq!(r, Err(RelayTry::Retry));
+    }
+
+    #[tokio::test]
+    async fn relay_image_is_delivered() {
+        use crate::transport::relay::tests::pair_nodes;
+        let (a, b, _w) = pair_nodes(Config::default()).await;
+        let cfg = Config::default();
+        let p = Picture::from_rgba(2, 2, &[9; 16]).unwrap();
+        let send = |p: Picture| {
+            let (a, b) = (&a, &b);
+            async move {
+                send_image_relay(
+                    &a.links,
+                    b.id.fingerprint(),
+                    &a.id.device_id(),
+                    &a.tls,
+                    Uuid::new_v4(),
+                    &p,
+                    &cfg,
+                )
+                .await
+            }
+        };
+        assert_eq!(send(p).await, Ok(()));
+    }
+
+    struct GoRelay(std::process::Child);
+
+    impl Drop for GoRelay {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn start_go_relay() -> (GoRelay, crate::settings::Relay) {
+        let dir = std::env::temp_dir().join(format!("pastevia-go-relay-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("relay.exe");
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../relay");
+        let built = std::process::Command::new("go")
+            .args(["build", "-o"])
+            .arg(&exe)
+            .arg(".")
+            .current_dir(src)
+            .status()
+            .unwrap();
+        assert!(built.success());
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["relay.test".to_owned()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        std::fs::write(dir.join("cert.pem"), pem("CERTIFICATE", cert.der())).unwrap();
+        std::fs::write(
+            dir.join("key.pem"),
+            pem("PRIVATE KEY", &key.serialize_der()),
+        )
+        .unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let addr = format!("127.0.0.1:{port}");
+        let child = std::process::Command::new(&exe)
+            .args(["-addr", &addr, "-cert"])
+            .arg(dir.join("cert.pem"))
+            .arg("-key")
+            .arg(dir.join("key.pem"))
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pin = crate::transport::relay::tests::hex(&Fingerprint::of(cert.der()).0);
+        (
+            GoRelay(child),
+            crate::settings::relay_input(&addr, &pin).unwrap(),
+        )
+    }
+
+    fn pem(label: &str, der: &[u8]) -> String {
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(der);
+        let lines: Vec<&str> = b64
+            .as_bytes()
+            .chunks(64)
+            .map(|c| std::str::from_utf8(c).unwrap())
+            .collect();
+        format!(
+            "-----BEGIN {label}-----
+{}
+-----END {label}-----
+",
+            lines.join(
+                "
+"
+            )
+        )
+    }
+
+    struct RelayNode {
+        id: Arc<Identity>,
+        tls: Tls,
+        sink: Arc<Sink>,
+        links: Arc<crate::transport::RelayLinks>,
+        _control: Arc<crate::transport::RelayControl>,
+    }
+
+    fn relay_node(
+        id: Arc<Identity>,
+        other: &Identity,
+        relay: &crate::settings::Relay,
+    ) -> RelayNode {
+        let peers = peers_with(&[(other, "PEER")]);
+        let (sink, _) = recording(false);
+        let sink = Arc::new(sink);
+        let links = Arc::new(crate::transport::RelayLinks::default());
+        let control = Arc::new(crate::transport::RelayControl::new(Some(relay.clone())));
+        let cfg = Config::default();
+        let accept = relay_acceptor(
+            id.device_id(),
+            Arc::new(Tls::pinned(&id, peers.clone())),
+            peers.clone(),
+            Arc::clone(&sink),
+            cfg,
+        );
+        let identity = Arc::clone(&id);
+        let (c, l, p) = (Arc::clone(&control), Arc::clone(&links), peers.clone());
+        tokio::spawn(async move {
+            let connect = move |r: crate::settings::Relay, fps: Vec<Fingerprint>| {
+                let identity = Arc::clone(&identity);
+                async move { crate::transport::relay::connect(&r, &identity, &fps, &cfg).await }
+            };
+            crate::transport::run_relay(&c, p, connect, l, accept, cfg).await;
+        });
+        RelayNode {
+            tls: Tls::pinned(&id, peers),
+            id,
+            sink,
+            links,
+            _control: control,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "builds and runs the Go relay from ../relay"]
+    async fn through_go_relay() {
+        use crate::transport::relay::tests::up;
+        let (_relay, cfg_relay) = start_go_relay();
+        let (a, b) = (
+            Arc::new(Identity::generate()),
+            Arc::new(Identity::generate()),
+        );
+        let na = relay_node(Arc::clone(&a), &b, &cfg_relay);
+        let nb = relay_node(Arc::clone(&b), &a, &cfg_relay);
+        tokio::time::timeout(Duration::from_secs(20), async {
+            up(&na.links).await;
+            up(&nb.links).await;
+        })
+        .await
+        .unwrap();
+        let cfg = Config::default();
+        let (ida, idb) = (na.id.device_id(), nb.id.device_id());
+        let sent = send_relay(
+            &na.links,
+            b.fingerprint(),
+            &ida,
+            &na.tls,
+            Uuid::new_v4(),
+            "a to b".into(),
+            &cfg,
+        )
+        .await;
+        assert_eq!(sent, Ok(()));
+        let mut seed = 0x2545_f491_u32;
+        let rgba: Vec<u8> = (0..512 * 512 * 4)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed.to_le_bytes()[0]
+            })
+            .collect();
+        let picture = Picture::from_rgba(512, 512, &rgba).unwrap();
+        assert!(
+            picture.bytes.len() >= 1024 * 1024,
+            "{}",
+            picture.bytes.len()
+        );
+        let image = send_image_relay(
+            &na.links,
+            b.fingerprint(),
+            &ida,
+            &na.tls,
+            Uuid::new_v4(),
+            &picture,
+            &cfg,
+        )
+        .await;
+        assert_eq!(image, Ok(()));
+        let back = send_relay(
+            &nb.links,
+            a.fingerprint(),
+            &idb,
+            &nb.tls,
+            Uuid::new_v4(),
+            "b to a".into(),
+            &cfg,
+        )
+        .await;
+        assert_eq!(back, Ok(()));
+        newest(&nb.sink.inbox, "a to b").await;
+        newest(&na.sink.inbox, "b to a").await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(nb.sink.inbox.list().len(), 1);
+        assert_eq!(na.sink.inbox.list().len(), 1);
+        assert_eq!(nb.sink.images.list().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn accepted_relay_link_reaches_sink() {
+        use crate::transport::relay::tests::{node, up, wire};
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let (ia, ib, _w) = wire(&a, &b);
+        let (sink, _) = recording(false);
+        let sink = Arc::new(sink);
+        let pb = peers_with(&[(&a, "PC-A")]);
+        let links_b = Arc::new(crate::transport::RelayLinks::default());
+        let accept = relay_acceptor(
+            b.device_id(),
+            Arc::new(Tls::pinned(&b, pb.clone())),
+            pb.clone(),
+            Arc::clone(&sink),
+            Config::default(),
+        );
+        let l = Arc::clone(&links_b);
+        tokio::spawn(async move {
+            crate::transport::relay::run_session(ib, l, pb, accept, &Config::default()).await
+        });
+        let na = node(a, &b, ia, Config::default());
+        up(&na.links).await;
+        up(&links_b).await;
+        let cfg = Config::default();
+        let mut link = na
+            .links
+            .dial(b.fingerprint(), &na.id.device_id(), &na.tls, &cfg)
+            .await
+            .unwrap();
+        send_once(
+            &mut link,
+            &na.id.device_id(),
+            Uuid::new_v4(),
+            "via relay".into(),
+            &cfg,
+        )
+        .await
+        .unwrap();
+        let got = newest(&sink.inbox, "via relay").await;
+        assert_eq!(got.from, "PC-A");
+    }
+
+    #[tokio::test]
+    async fn same_id_over_two_links_is_accepted_once() {
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let (addr, inbox, _) = receiver(&a, &b).await;
+        let id = Uuid::new_v4();
+        send_with_id(&a, &b, addr, id, "once").await;
+        send_with_id(&a, &b, addr, id, "once").await;
+        newest(&inbox, "once").await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(inbox.list().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn new_id_per_link_is_accepted_twice() {
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let (addr, inbox, _) = receiver(&a, &b).await;
+        send_with_id(&a, &b, addr, Uuid::new_v4(), "twice").await;
+        send_with_id(&a, &b, addr, Uuid::new_v4(), "twice").await;
+        for _ in 0..100 {
+            if inbox.list().len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(inbox.list().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn same_image_id_twice_is_stored_once() {
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let (sink, _) = recording(false);
+        let sink = Arc::new(sink);
+        let (addr, _) = receiver_with(&a, &b, Arc::clone(&sink)).await;
+        let ta = Tls::pinned(&a, peers_with(&[(&b, "PC-B")]));
+        let picture = Picture::from_rgba(2, 2, &[9; 16]).unwrap();
+        let id = Uuid::new_v4();
+        for _ in 0..2 {
+            let r = send_image_to(
+                addr,
+                b.fingerprint(),
+                &a.device_id(),
+                &ta,
+                id,
+                &picture,
+                &Config::default(),
+            )
+            .await;
+            assert_eq!(r, Ok(()));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(sink.images.list().len(), 1);
     }
 
     #[tokio::test]
@@ -714,6 +1286,7 @@ mod net_tests {
                 b.fingerprint(),
                 &a.device_id(),
                 &ta,
+                Uuid::new_v4(),
                 s.to_owned(),
                 &Config::default(),
             )
@@ -735,6 +1308,7 @@ mod net_tests {
             b.fingerprint(),
             &a.device_id(),
             &ta,
+            Uuid::new_v4(),
             "x".into(),
             &Config::default(),
         )
@@ -756,6 +1330,7 @@ mod net_tests {
             c.fingerprint(),
             &a.device_id(),
             &ta,
+            Uuid::new_v4(),
             "x".into(),
             &Config::default(),
         )
@@ -776,10 +1351,28 @@ mod net_tests {
         let ts = Tls::pinned(&stranger, peers_with(&[(&b, "PC-B")]));
         let cfg = Config::default();
         let sid = stranger.device_id();
-        let refused = send_to(addr, b.fingerprint(), &sid, &ts, "x".into(), &cfg).await;
+        let refused = send_to(
+            addr,
+            b.fingerprint(),
+            &sid,
+            &ts,
+            Uuid::new_v4(),
+            "x".into(),
+            &cfg,
+        )
+        .await;
         assert!(refused.is_err());
         let ta = Tls::pinned(&a, peers_with(&[(&b, "PC-B")]));
-        let r = send_to(addr, b.fingerprint(), &a.device_id(), &ta, "y".into(), &cfg).await;
+        let r = send_to(
+            addr,
+            b.fingerprint(),
+            &a.device_id(),
+            &ta,
+            Uuid::new_v4(),
+            "y".into(),
+            &cfg,
+        )
+        .await;
         assert_eq!(r, Ok(()));
         newest(&inbox, "y").await;
         assert_eq!(inbox.list().len(), 1);
@@ -796,6 +1389,7 @@ mod net_tests {
             b.fingerprint(),
             &a.device_id(),
             &ta,
+            Uuid::new_v4(),
             "x".into(),
             &Config::default(),
         )
@@ -819,6 +1413,7 @@ mod net_tests {
                 b.fingerprint(),
                 &a.device_id(),
                 &ta,
+                Uuid::new_v4(),
                 text.clone(),
                 &cfg,
             )
@@ -890,6 +1485,7 @@ mod net_tests {
             to.fingerprint(),
             &from.device_id(),
             &tls,
+            Uuid::new_v4(),
             text.to_owned(),
             &Config::default(),
         )
@@ -1022,7 +1618,7 @@ mod tests {
             });
             sync.body
         };
-        let (r, body) = tokio::join!(send_once(&mut link, ID, text, &cfg), far);
+        let (r, body) = tokio::join!(send_once(&mut link, ID, Uuid::new_v4(), text, &cfg), far);
         (r, Some(body))
     }
 
@@ -1051,7 +1647,10 @@ mod tests {
             }
             peer
         };
-        let (r, _peer) = tokio::join!(send_once(&mut link, ID, "x".into(), &cfg), far);
+        let (r, _peer) = tokio::join!(
+            send_once(&mut link, ID, Uuid::new_v4(), "x".into(), &cfg),
+            far
+        );
         r
     }
 
@@ -1110,7 +1709,10 @@ mod tests {
             peer.next().await;
             drop(peer);
         };
-        let (r, ()) = tokio::join!(send_once(&mut link, ID, "x".into(), &cfg), far);
+        let (r, ()) = tokio::join!(
+            send_once(&mut link, ID, Uuid::new_v4(), "x".into(), &cfg),
+            far
+        );
         assert_eq!(
             r,
             Err(SendError {
@@ -1123,7 +1725,14 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn silence_in_greet_is_not_sent() {
         let (mut link, _peer) = pair();
-        let r = send_once(&mut link, ID, "x".into(), &Config::default()).await;
+        let r = send_once(
+            &mut link,
+            ID,
+            Uuid::new_v4(),
+            "x".into(),
+            &Config::default(),
+        )
+        .await;
         assert_eq!(
             r,
             Err(SendError {
@@ -1136,7 +1745,14 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn limit_is_checked_before_any_frame() {
         let (mut link, mut peer) = pair();
-        let r = send_once(&mut link, ID, "a".repeat(65537), &Config::default()).await;
+        let r = send_once(
+            &mut link,
+            ID,
+            Uuid::new_v4(),
+            "a".repeat(65537),
+            &Config::default(),
+        )
+        .await;
         assert_eq!(
             r,
             Err(SendError {
@@ -1520,6 +2136,7 @@ mod image_tests {
             b.fingerprint(),
             &a.device_id(),
             &ta,
+            Uuid::new_v4(),
             p,
             &Config::default(),
         )
@@ -1585,6 +2202,7 @@ mod image_tests {
             b.fingerprint(),
             &a.device_id(),
             &ta,
+            Uuid::new_v4(),
             "after".into(),
             &Config::default(),
         )
@@ -1609,7 +2227,10 @@ mod image_tests {
         let (mut link, peer) = pair();
         let p = png(200, 200);
         let cfg = Config::default();
-        let (r, ()) = tokio::join!(send_image_once(&mut link, ID, &p, &cfg), old_peer(peer));
+        let (r, ()) = tokio::join!(
+            send_image_once(&mut link, ID, Uuid::new_v4(), &p, &cfg),
+            old_peer(peer)
+        );
         assert_eq!(
             r.map_err(image_label),
             Err("device does not support images")
@@ -1644,7 +2265,10 @@ mod image_tests {
             });
             peer
         };
-        let (r, _peer) = tokio::join!(send_image_once(&mut link, ID, &p, &cfg), peer_side);
+        let (r, _peer) = tokio::join!(
+            send_image_once(&mut link, ID, Uuid::new_v4(), &p, &cfg),
+            peer_side
+        );
         assert_eq!(r.unwrap_err().error, TransportError::Unexpected);
     }
 
@@ -1675,7 +2299,10 @@ mod image_tests {
         };
         let p = png(200, 200);
         let cfg = Config::default();
-        let (r, ()) = tokio::join!(send_image_once(&mut link, ID, &p, &cfg), old_peer(peer));
+        let (r, ()) = tokio::join!(
+            send_image_once(&mut link, ID, Uuid::new_v4(), &p, &cfg),
+            old_peer(peer)
+        );
         assert_eq!(
             r.map_err(image_label),
             Err("device does not support images")
@@ -1696,7 +2323,10 @@ mod image_tests {
             peer.next().await;
             peer
         };
-        let (r, _peer) = tokio::join!(send_image_once(&mut link, ID, &p, &cfg), peer_side);
+        let (r, _peer) = tokio::join!(
+            send_image_once(&mut link, ID, Uuid::new_v4(), &p, &cfg),
+            peer_side
+        );
         let e = r.unwrap_err();
         assert_eq!((e.sent, e.error), (true, TransportError::Closed));
         assert_eq!(image_label(e), "no reply from device");
@@ -1712,7 +2342,10 @@ mod image_tests {
             peer.next().await;
             peer
         };
-        let (r, _peer) = tokio::join!(send_image_once(&mut link, ID, &p, &cfg), peer_side);
+        let (r, _peer) = tokio::join!(
+            send_image_once(&mut link, ID, Uuid::new_v4(), &p, &cfg),
+            peer_side
+        );
         assert_eq!(r.map_err(image_label), Err("no reply from device"));
     }
 
@@ -1729,7 +2362,10 @@ mod image_tests {
             });
             peer
         };
-        let (r, _peer) = tokio::join!(send_image_once(&mut link, ID, &p, &cfg), peer_side);
+        let (r, _peer) = tokio::join!(
+            send_image_once(&mut link, ID, Uuid::new_v4(), &p, &cfg),
+            peer_side
+        );
         assert_eq!(r.unwrap_err().error, TransportError::Unexpected);
     }
 

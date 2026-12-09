@@ -20,6 +20,8 @@ fn main() {
             "set_history",
             "history_days",
             "set_history_days",
+            "relay_config",
+            "set_relay",
             "clear_incoming",
             "remove_incoming",
             "favorite_incoming",

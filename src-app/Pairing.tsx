@@ -270,6 +270,7 @@ function PairedRows({
   pairing,
   online,
   viaManual,
+  viaRelay,
   paused,
   action,
   empty,
@@ -278,6 +279,7 @@ function PairedRows({
   pairing: Pairing;
   online: Set<string>;
   viaManual: boolean;
+  viaRelay: boolean;
   paused: Set<string>;
   action?: ReactNode;
   empty?: ReactNode;
@@ -319,9 +321,11 @@ function PairedRows({
                       ? m.online
                       : viaManual
                         ? m.viaManual
-                        : m.offline}
+                        : viaRelay
+                          ? m.viaRelay
+                          : m.offline}
                 </span>
-                {buttons(d, isOnline || viaManual, isPaused)}
+                {buttons(d, isOnline || viaManual || viaRelay, isPaused)}
               </li>
             );
           })}
@@ -335,6 +339,7 @@ export function PairedList({
   pairing,
   online,
   viaManual,
+  viaRelay,
   paused,
   canSend,
   onSend,
@@ -346,6 +351,7 @@ export function PairedList({
   pairing: Pairing;
   online: Set<string>;
   viaManual: boolean;
+  viaRelay: boolean;
   paused: Set<string>;
   canSend: boolean;
   onSend: (id: string) => void;
@@ -360,6 +366,7 @@ export function PairedList({
       pairing={pairing}
       online={online}
       viaManual={viaManual}
+      viaRelay={viaRelay}
       paused={paused}
       action={action}
       empty={empty}
@@ -392,12 +399,14 @@ export function PairedManager({
   pairing,
   online,
   viaManual,
+  viaRelay,
   paused,
   onPause,
 }: {
   pairing: Pairing;
   online: Set<string>;
   viaManual: boolean;
+  viaRelay: boolean;
   paused: Set<string>;
   onPause: (id: string, paused: boolean) => void;
 }) {
@@ -407,6 +416,7 @@ export function PairedManager({
       pairing={pairing}
       online={online}
       viaManual={viaManual}
+      viaRelay={viaRelay}
       paused={paused}
       buttons={(d, _reachable, isPaused) => (
         <>

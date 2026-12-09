@@ -188,3 +188,33 @@ Accepted risks:
 - A frame the relay drops (NACK 2, a replaced session) ends the link; the
   caller reconnects (PV-28). No store-and-forward.
 - Long-term identity keys rotate only by re-pairing.
+
+## PV-28 hybrid transport (amendment)
+
+- Status: accepted, 2026-12-09. Requirement: FR-10.
+
+A send tries the LAN first and falls back to the relay only when the LAN
+attempt fails. One message id is made per send and reused on every path,
+so the receiver's seen-set drops a copy that arrives twice (LAN ack lost,
+then relay).
+
+Links over the relay:
+
+- Each link is an in-memory byte pipe. Every SEND or DELIVER payload starts
+  with a 5-byte header: a role byte (0 = dialer, 1 = acceptor) and a 4-byte
+  big-endian link id. The PV-27 TLS 1.3 and WebSocket handshakes then run
+  over that pipe, unchanged.
+- Both devices may dial. A link is keyed by peer, role and link id, so the
+  two directions never mix. A device accepts at most 4 links per peer at
+  once; a fifth ends the oldest.
+- A relay label is not trusted: the inner TLS handshake still checks the
+  pinned fingerprint, and a reply that claims another device is dropped.
+- The relay session connects only when a relay is set and a device is
+  paired. It reconnects with capped backoff, and it restarts after pairing,
+  revoking or a settings change.
+
+Accepted risks:
+
+- No flow control: a slow receiver can make a large image fail (NACK 2
+  ends the link, the sender retries up to 3 times).
+- HELLO lists at most 64 paired devices.

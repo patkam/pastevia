@@ -43,6 +43,7 @@ const reject = (msg: string) => () => {
 };
 
 const ID = "0123456789abcdef0123456789abcdef";
+const PIN = "ab".repeat(32);
 
 const go = (name: string) =>
   act(async () => {
@@ -629,6 +630,32 @@ describe("manual send", () => {
     await screen.findByText("ออฟไลน์");
     await user.type(screen.getByLabelText("ข้อความ"), "x");
     expect(sendButton()).toBeDisabled();
+  });
+
+  it("enables send through the relay and labels it", async () => {
+    handlers.list_paired = () => PAIRED;
+    handlers.list_devices = () => [];
+    handlers.relay_config = () => ({ addr: "relay.example:47400", pin: PIN });
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("ผ่าน relay");
+    await user.type(screen.getByLabelText("ข้อความ"), "x");
+    expect(sendButton()).toBeEnabled();
+  });
+
+  it("turns relay sending on once the relay is saved", async () => {
+    handlers.list_paired = () => PAIRED;
+    handlers.list_devices = () => [];
+    handlers.set_relay = () => undefined;
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("ออฟไลน์");
+    await go("ตั้งค่า");
+    await user.type(screen.getByLabelText("ที่อยู่ relay"), "relay.example:1");
+    await user.type(screen.getByLabelText("PIN ของ relay"), PIN);
+    await user.click(screen.getByRole("button", { name: "บันทึก relay" }));
+    await go("ส่งข้อความ");
+    expect(await screen.findByText("ผ่าน relay")).toBeInTheDocument();
   });
 
   it("disables send without text", async () => {

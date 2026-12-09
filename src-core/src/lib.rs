@@ -41,7 +41,7 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, State};
 use tokio::sync::watch;
-use transport::{Config, Listener, Tls};
+use transport::{Config, Listener, RelayControl, RelayLinks, Tls, run_relay};
 
 struct TrustState(Result<Trust, String>);
 
@@ -246,10 +246,12 @@ fn list_paired(trust: State<TrustState>) -> Result<Vec<PairedDevice>, String> {
 fn revoke_device(
     trust: State<TrustState>,
     last_good: State<LastGood>,
+    relay: State<Arc<RelayControl>>,
     id: String,
 ) -> Result<(), String> {
     commands::revoke_from(&trusted(&trust)?.peers, &id)?;
     last_good.forget(&id);
+    relay.restart();
     Ok(())
 }
 
@@ -258,21 +260,35 @@ async fn send_text(
     trust: State<'_, TrustState>,
     discovery: State<'_, Discovery>,
     last_good: State<'_, LastGood>,
+    relay: State<'_, Arc<RelayControl>>,
+    links: State<'_, Arc<RelayLinks>>,
     id: String,
     text: String,
 ) -> Result<(), String> {
     let t = trusted(&trust)?;
     let devices = commands::list_from(&discovery.list);
-    let (fp, addrs) = commands::send_candidates(&t.peers, &devices, &id, last_good.get(&id))?;
+    let relay_on = relay.current().is_some();
+    let (fp, addrs) =
+        commands::send_candidates(&t.peers, &devices, &id, last_good.get(&id), relay_on)?;
     let tls = Tls::pinned(&t.identity, t.peers.clone());
     let own_id = t.identity.device_id();
-    let cfg = Config::default();
-    let addr = commands::send_first(&addrs, commands::SEND_LIMIT, |a| {
-        sync::send_to(a, fp, &own_id, &tls, text.clone(), &cfg)
-    })
+    let (lan_cfg, cfg) = (commands::lan_config(relay_on), Config::default());
+    let msg = uuid::Uuid::new_v4();
+    let route = commands::send_hybrid(
+        &addrs,
+        commands::SEND_LIMIT,
+        |a| sync::send_to(a, fp, &own_id, &tls, msg, text.clone(), &lan_cfg),
+        relay_on.then_some(|| sync::send_relay(&links, fp, &own_id, &tls, msg, text.clone(), &cfg)),
+    )
     .await?;
-    last_good.set(&id, addr);
+    remember(&last_good, &id, route);
     Ok(())
+}
+
+fn remember(last_good: &LastGood, id: &str, route: commands::Route) {
+    if let commands::Route::Lan(addr) = route {
+        last_good.set(id, addr);
+    }
 }
 
 #[cfg(desktop)]
@@ -291,6 +307,8 @@ async fn send_image(
     trust: State<'_, TrustState>,
     discovery: State<'_, Discovery>,
     last_good: State<'_, LastGood>,
+    relay: State<'_, Arc<RelayControl>>,
+    links: State<'_, Arc<RelayLinks>>,
     id: String,
 ) -> Result<(), String> {
     let reader = app.clone();
@@ -301,15 +319,22 @@ async fn send_image(
     .map_err(|e| e.to_string())??;
     let t = trusted(&trust)?;
     let devices = commands::list_from(&discovery.list);
-    let (fp, addrs) = commands::send_candidates(&t.peers, &devices, &id, last_good.get(&id))?;
+    let relay_on = relay.current().is_some();
+    let (fp, addrs) =
+        commands::send_candidates(&t.peers, &devices, &id, last_good.get(&id), relay_on)?;
     let tls = Tls::pinned(&t.identity, t.peers.clone());
     let own_id = t.identity.device_id();
-    let cfg = Config::default();
-    let addr = commands::send_first(&addrs, commands::IMAGE_SEND_LIMIT, |a| {
-        sync::send_image_to(a, fp, &own_id, &tls, &picture, &cfg)
-    })
+    let (lan_cfg, cfg) = (commands::lan_config(relay_on), Config::default());
+    let msg = uuid::Uuid::new_v4();
+    let route = commands::send_hybrid(
+        &addrs,
+        commands::IMAGE_SEND_LIMIT,
+        |a| sync::send_image_to(a, fp, &own_id, &tls, msg, &picture, &lan_cfg),
+        relay_on
+            .then_some(|| sync::send_image_relay(&links, fp, &own_id, &tls, msg, &picture, &cfg)),
+    )
     .await?;
-    last_good.set(&id, addr);
+    remember(&last_good, &id, route);
     Ok(())
 }
 
@@ -451,6 +476,53 @@ fn set_history_days(
 }
 
 #[tauri::command]
+fn relay_config(store: State<SettingsStore>) -> Option<settings::Relay> {
+    store.get().relay
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RelayArgs {
+    addr: String,
+    pin: String,
+}
+
+#[tauri::command]
+fn set_relay(
+    store: State<SettingsStore>,
+    control: State<Arc<RelayControl>>,
+    relay: Option<RelayArgs>,
+) -> Result<(), String> {
+    let relay = relay
+        .map(|r| settings::relay_input(&r.addr, &r.pin))
+        .transpose()?;
+    store.update(|s| s.relay = relay.clone())?;
+    control.set(relay);
+    Ok(())
+}
+
+fn spawn_relay(t: &Trust, control: &Arc<RelayControl>, links: &Arc<RelayLinks>, sink: &Arc<Sink>) {
+    let identity = Arc::new(t.identity.clone());
+    let peers = t.peers.clone();
+    let cfg = Config::default();
+    let accept = sync::relay_acceptor(
+        t.identity.device_id(),
+        Arc::new(Tls::pinned(&t.identity, peers.clone())),
+        peers.clone(),
+        Arc::clone(sink),
+        cfg,
+    );
+    let (control, links) = (Arc::clone(control), Arc::clone(links));
+    tauri::async_runtime::spawn(async move {
+        let connect = move |relay: settings::Relay, fps: Vec<transport::Fingerprint>| {
+            let identity = Arc::clone(&identity);
+            async move { transport::relay::connect(&relay, &identity, &fps, &cfg).await }
+        };
+        run_relay(&control, peers, connect, links, accept, cfg).await;
+    });
+}
+
+#[tauri::command]
 fn clear_incoming(inbox: State<Arc<Inbox>>, images: State<Arc<Images>>) -> Result<(), String> {
     images.clear();
     inbox.clear().map_err(|_| HISTORY_FAILED.to_owned())
@@ -562,25 +634,35 @@ async fn send_auto(app: AppHandle, text: String) {
         )
     };
     let last_good = app.state::<LastGood>();
+    let links = app.state::<Arc<RelayLinks>>();
+    let relay_on = app.state::<Arc<RelayControl>>().current().is_some();
     let tls = Tls::pinned(&identity, peers.clone());
     let own_id = identity.device_id();
-    let cfg = Config::default();
+    let (lan_cfg, cfg) = (commands::lan_config(relay_on), Config::default());
     autosync::send_all(
         &autosync,
         &peers,
         &devices,
         &last_good,
+        relay_on,
         text,
         |fp, addrs, text| {
-            let (tls, own_id, cfg, a, last_good) = (&tls, &own_id, &cfg, &autosync, &last_good);
+            let (tls, own_id, a, last_good) = (&tls, &own_id, &autosync, &last_good);
+            let (lan_cfg, cfg, links) = (&lan_cfg, &cfg, &links);
             async move {
                 let id = fp.device_id();
-                let sent = commands::send_first(&addrs, commands::SEND_LIMIT, |addr| {
-                    sync::send_to(addr, fp, own_id, tls, text.clone(), cfg)
-                })
+                let msg = uuid::Uuid::new_v4();
+                let sent = commands::send_hybrid(
+                    &addrs,
+                    commands::SEND_LIMIT,
+                    |addr| sync::send_to(addr, fp, own_id, tls, msg, text.clone(), lan_cfg),
+                    relay_on.then_some(|| {
+                        sync::send_relay(links, fp, own_id, tls, msg, text.clone(), cfg)
+                    }),
+                )
                 .await;
-                if let Ok(addr) = sent {
-                    last_good.set(&id, addr);
+                if let Ok(route) = sent {
+                    remember(last_good, &id, route);
                 }
                 a.record_send(&id, sent.is_ok());
             }
@@ -891,6 +973,13 @@ pub fn run() {
                 Arc::clone(&autosync),
                 sync::serial_writer(synced_writer(app.handle())),
             ));
+            let relay_control = Arc::new(RelayControl::new(saved.relay.clone()));
+            let relay_links = Arc::new(RelayLinks::default());
+            if let Ok(t) = &trust {
+                spawn_relay(t, &relay_control, &relay_links, &sink);
+            }
+            app.manage(Arc::clone(&relay_control));
+            app.manage(relay_links);
             let server = start_receiver(&trust, &sink);
             app.manage(Receiver(Mutex::new(
                 server.as_ref().map(|_| ()).map_err(Clone::clone),
@@ -912,12 +1001,14 @@ pub fn run() {
             app.manage(inbox);
             app.manage(LastGood::default());
             app.manage(TrustState(trust));
-            let pairing = PairingSession::new(PAIR_PORT);
+            #[cfg(not(target_os = "ios"))]
+            let pairing = PairingSession::new(PAIR_PORT).on_paired(move || relay_control.restart());
             #[cfg(target_os = "ios")]
             let pairing = {
                 let handle = app.handle().clone();
                 let rebound = std::sync::atomic::AtomicBool::new(false);
-                pairing.on_paired(move || {
+                PairingSession::new(PAIR_PORT).on_paired(move || {
+                    relay_control.restart();
                     if rebound.swap(true, std::sync::atomic::Ordering::SeqCst) {
                         return;
                     }
@@ -959,6 +1050,8 @@ pub fn run() {
             set_history,
             history_days,
             set_history_days,
+            relay_config,
+            set_relay,
             clear_incoming,
             remove_incoming,
             favorite_incoming,

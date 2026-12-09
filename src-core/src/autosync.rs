@@ -107,6 +107,7 @@ impl AutoSync {
         peers: &Peers,
         devices: &[Device],
         last: &LastGood,
+        relay_on: bool,
     ) -> Vec<(Fingerprint, Vec<SocketAddr>)> {
         let paused = self.paused();
         peers
@@ -117,7 +118,7 @@ impl AutoSync {
                 if paused.contains(&id) {
                     return None;
                 }
-                send_candidates(peers, devices, &id, last.get(&id)).ok()
+                send_candidates(peers, devices, &id, last.get(&id), relay_on).ok()
             })
             .collect()
     }
@@ -141,6 +142,7 @@ pub async fn send_all<F, Fut>(
     peers: &Peers,
     devices: &[Device],
     last: &LastGood,
+    relay_on: bool,
     text: String,
     send: F,
 ) where
@@ -151,7 +153,7 @@ pub async fn send_all<F, Fut>(
         return;
     }
     let sends = autosync
-        .targets(peers, devices, last)
+        .targets(peers, devices, last, relay_on)
         .into_iter()
         .map(|(fp, addrs)| send(fp, addrs, text.clone()));
     join_all(sends).await;
@@ -312,7 +314,7 @@ mod tests {
         let devices = [mdns(&b, "10.0.0.2:47321"), mdns(&c, "10.0.0.3:47321")];
         let a = on();
         a.set_paused(&c.device_id(), true);
-        let t = a.targets(&peers, &devices, &LastGood::default());
+        let t = a.targets(&peers, &devices, &LastGood::default(), false);
         assert_eq!(t, [(b.fingerprint(), vec![sa("10.0.0.2:47321")])]);
     }
 
@@ -327,7 +329,7 @@ mod tests {
         ];
         let last = LastGood::default();
         last.set(&c.device_id(), sa("10.0.0.9:47321"));
-        let mut t = on().targets(&peers, &devices, &last);
+        let mut t = on().targets(&peers, &devices, &last, false);
         t.sort_by_key(|(fp, _)| fp.device_id());
         let mut want = vec![
             (
@@ -348,14 +350,26 @@ mod tests {
     }
 
     #[test]
+    fn targets_include_relay_only_peers_when_relay_on() {
+        let b = Identity::generate();
+        let peers = peers_with(&[&b]);
+        let last = LastGood::default();
+        assert!(on().targets(&peers, &[], &last, false).is_empty());
+        assert_eq!(
+            on().targets(&peers, &[], &last, true),
+            [(b.fingerprint(), vec![])]
+        );
+    }
+
+    #[test]
     fn revoked_peer_is_not_a_target() {
         let b = Identity::generate();
         let peers = peers_with(&[&b]);
         let devices = [mdns(&b, "10.0.0.2:47321")];
         let last = LastGood::default();
-        assert_eq!(on().targets(&peers, &devices, &last).len(), 1);
+        assert_eq!(on().targets(&peers, &devices, &last, false).len(), 1);
         peers.revoke(&b.fingerprint()).unwrap();
-        assert!(on().targets(&peers, &devices, &last).is_empty());
+        assert!(on().targets(&peers, &devices, &last, false).is_empty());
     }
 
     #[test]
@@ -485,6 +499,7 @@ mod tests {
                 peers,
                 devices,
                 &LastGood::default(),
+                false,
                 "t".into(),
                 |fp, _, text| {
                     let calls = Arc::clone(&calls);

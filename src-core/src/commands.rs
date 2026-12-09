@@ -4,7 +4,7 @@ use crate::discovery::{Device, DeviceList, is_device_id, parse_manual};
 use crate::keystore::{SecretStore, load_or_create};
 use crate::picture::Picture;
 use crate::sync::Images;
-use crate::transport::{Fingerprint, Identity, Peer, Peers};
+use crate::transport::{Config, Fingerprint, Identity, Peer, Peers};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -161,6 +161,7 @@ pub fn send_candidates(
     devices: &[Device],
     id: &str,
     last: Option<SocketAddr>,
+    relay_on: bool,
 ) -> Result<(Fingerprint, Vec<SocketAddr>), String> {
     let peer = find_paired(peers, id)?;
     let mut addrs: Vec<SocketAddr> = devices
@@ -175,30 +176,77 @@ pub fn send_candidates(
     if let Some(addr) = mdns_addr(devices, id) {
         addrs.insert(0, addr);
     }
-    if addrs.is_empty() {
+    if addrs.is_empty() && !relay_on {
         return Err("device offline".to_owned());
     }
     Ok((peer.fingerprint, addrs))
 }
 
-pub async fn send_first<F, Fut>(
+pub const LAN_REACH: Duration = Duration::from_secs(2);
+pub const RELAY_TRIES: usize = 3;
+
+pub fn lan_config(relay_on: bool) -> Config {
+    if relay_on {
+        Config {
+            connect_timeout: LAN_REACH,
+            ..Config::default()
+        }
+    } else {
+        Config::default()
+    }
+}
+pub const FINAL: [&str; 4] = [
+    "text exceeds 64 KiB",
+    "image exceeds 10 MiB",
+    "unsupported image",
+    "device does not support images",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    Lan(SocketAddr),
+    Relay,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelayTry {
+    Retry,
+    Final(&'static str),
+}
+
+pub async fn send_hybrid<L, LF, R, RF>(
     addrs: &[SocketAddr],
     limit: Duration,
-    mut send: F,
-) -> Result<SocketAddr, String>
+    mut lan: L,
+    relay: Option<R>,
+) -> Result<Route, String>
 where
-    F: FnMut(SocketAddr) -> Fut,
-    Fut: Future<Output = Result<(), &'static str>>,
+    L: FnMut(SocketAddr) -> LF,
+    LF: Future<Output = Result<(), &'static str>>,
+    R: FnMut() -> RF,
+    RF: Future<Output = Result<(), RelayTry>>,
 {
     let attempts = async {
+        let mut last = "device offline";
         for addr in addrs {
-            match send(*addr).await {
-                Ok(()) => return Ok(*addr),
+            match lan(*addr).await {
+                Ok(()) => return Ok(Route::Lan(*addr)),
                 Err("device offline" | "device not trusted") => {}
-                Err(e) => return Err(e.to_owned()),
+                Err(e) if FINAL.contains(&e) || relay.is_none() => return Err(e.to_owned()),
+                Err(e) => last = e,
             }
         }
-        Err("device offline".to_owned())
+        let Some(mut relay) = relay else {
+            return Err(last.to_owned());
+        };
+        for _ in 0..RELAY_TRIES {
+            match relay().await {
+                Ok(()) => return Ok(Route::Relay),
+                Err(RelayTry::Final(e)) => return Err(e.to_owned()),
+                Err(RelayTry::Retry) => {}
+            }
+        }
+        Err(last.to_owned())
     };
     tokio::time::timeout(limit, attempts)
         .await
@@ -562,11 +610,11 @@ b"
         paired(&peers);
         let err = |r: Result<_, String>| r.err().unwrap();
         assert_eq!(
-            err(send_candidates(&peers, &[], "xyz", None)),
+            err(send_candidates(&peers, &[], "xyz", None, false)),
             "invalid device id"
         );
         assert_eq!(
-            err(send_candidates(&peers, &[], &"a".repeat(32), None)),
+            err(send_candidates(&peers, &[], &"a".repeat(32), None, false)),
             "device not paired"
         );
     }
@@ -576,7 +624,7 @@ b"
         let peers = Peers::load(temp_peers()).unwrap();
         let id = paired(&peers).fingerprint.device_id();
         assert_eq!(
-            send_candidates(&peers, &[], &id, None),
+            send_candidates(&peers, &[], &id, None, false),
             Err("device offline".to_owned())
         );
     }
@@ -591,7 +639,7 @@ b"
             dev(&id, "10.0.0.2:47321", false),
         ];
         assert_eq!(
-            send_candidates(&peers, &devices, &id, Some(sa("10.0.0.9:47321"))),
+            send_candidates(&peers, &devices, &id, Some(sa("10.0.0.9:47321")), false),
             Ok((
                 p.fingerprint,
                 vec![sa("10.0.0.2:47321"), sa("10.0.0.9:47321")]
@@ -610,7 +658,7 @@ b"
             dev("manual-127.0.0.1:47331", "127.0.0.1:47331", true),
         ];
         assert_eq!(
-            send_candidates(&peers, &devices, &id, None),
+            send_candidates(&peers, &devices, &id, None, false),
             Ok((
                 p.fingerprint,
                 vec![sa("10.0.2.2:47321"), sa("127.0.0.1:47331")]
@@ -627,7 +675,7 @@ b"
             dev("manual-127.0.0.1:47331", "127.0.0.1:47331", true),
         ];
         let (_, addrs) =
-            send_candidates(&peers, &devices, &id, Some(sa("127.0.0.1:47331"))).unwrap();
+            send_candidates(&peers, &devices, &id, Some(sa("127.0.0.1:47331")), false).unwrap();
         assert_eq!(addrs, vec![sa("127.0.0.1:47331"), sa("10.0.2.2:47321")]);
     }
 
@@ -637,7 +685,7 @@ b"
         let id = paired(&peers).fingerprint.device_id();
         let devices = [dev("manual-10.0.2.2:47321", "10.0.2.2:47321", true)];
         let (_, addrs) =
-            send_candidates(&peers, &devices, &id, Some(sa("10.9.9.9:47321"))).unwrap();
+            send_candidates(&peers, &devices, &id, Some(sa("10.9.9.9:47321")), false).unwrap();
         assert_eq!(addrs, vec![sa("10.0.2.2:47321")]);
     }
 
@@ -658,61 +706,208 @@ b"
         })
     }
 
+    type RelayFut = std::future::Ready<Result<(), RelayTry>>;
+    const NO_RELAY: Option<fn() -> RelayFut> = None;
+
+    fn relay_script(
+        results: Vec<Result<(), RelayTry>>,
+    ) -> (Arc<Mutex<usize>>, impl FnMut() -> RelayFut) {
+        let calls = Arc::new(Mutex::new(0));
+        let c = Arc::clone(&calls);
+        let mut results = results.into_iter();
+        (calls, move || {
+            *c.lock().unwrap() += 1;
+            std::future::ready(results.next().unwrap())
+        })
+    }
+
     #[tokio::test]
-    async fn send_first_returns_first_success() {
+    async fn lan_success_skips_relay() {
+        let addrs = [sa("10.0.0.1:1")];
+        let (_, lan) = scripted(vec![Ok(())]);
+        let (calls, relay) = relay_script(vec![]);
+        assert_eq!(
+            send_hybrid(&addrs, SEND_LIMIT, lan, Some(relay)).await,
+            Ok(Route::Lan(addrs[0]))
+        );
+        assert_eq!(*calls.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn lan_offline_falls_to_relay() {
+        let addrs = [sa("10.0.0.1:1"), sa("10.0.0.2:2")];
+        let (tried, lan) = scripted(vec![Err("device offline"), Err("device not trusted")]);
+        let (calls, relay) = relay_script(vec![Ok(())]);
+        assert_eq!(
+            send_hybrid(&addrs, SEND_LIMIT, lan, Some(relay)).await,
+            Ok(Route::Relay)
+        );
+        assert_eq!(tried.lock().unwrap().len(), 2);
+        assert_eq!(*calls.lock().unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn lan_no_reply_tries_next_address_then_relay() {
+        let addrs = [sa("10.0.0.1:1"), sa("10.0.0.2:2")];
+        let (tried, lan) = scripted(vec![Err("no reply from device"), Err("device offline")]);
+        let (_, relay) = relay_script(vec![Ok(())]);
+        assert_eq!(
+            send_hybrid(&addrs, SEND_LIMIT, lan, Some(relay)).await,
+            Ok(Route::Relay)
+        );
+        assert_eq!(tried.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn rejected_on_lan_is_final() {
+        let addrs = [sa("10.0.0.1:1")];
+        for e in FINAL {
+            let (_, lan) = scripted(vec![Err(e)]);
+            let (calls, relay) = relay_script(vec![]);
+            assert_eq!(
+                send_hybrid(&addrs, SEND_LIMIT, lan, Some(relay)).await,
+                Err(e.to_owned())
+            );
+            assert_eq!(*calls.lock().unwrap(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn relay_retries_up_to_three() {
+        let (_, lan) = scripted(vec![]);
+        let (calls, relay) = relay_script(vec![Err(RelayTry::Retry); 4]);
+        assert_eq!(
+            send_hybrid(&[], SEND_LIMIT, lan, Some(relay)).await,
+            Err("device offline".to_owned())
+        );
+        assert_eq!(*calls.lock().unwrap(), RELAY_TRIES);
+    }
+
+    #[tokio::test]
+    async fn relay_retry_then_success() {
+        let (_, lan) = scripted(vec![]);
+        let (calls, relay) = relay_script(vec![Err(RelayTry::Retry), Ok(())]);
+        assert_eq!(
+            send_hybrid(&[], SEND_LIMIT, lan, Some(relay)).await,
+            Ok(Route::Relay)
+        );
+        assert_eq!(*calls.lock().unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn relay_final_stops_at_once() {
+        let (_, lan) = scripted(vec![]);
+        let (calls, relay) = relay_script(vec![Err(RelayTry::Final("device offline"))]);
+        assert_eq!(
+            send_hybrid(&[], SEND_LIMIT, lan, Some(relay)).await,
+            Err("device offline".to_owned())
+        );
+        assert_eq!(*calls.lock().unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn exhausted_relay_keeps_the_lan_no_reply_error() {
+        let addrs = [sa("10.0.0.1:1")];
+        let (_, lan) = scripted(vec![Err("no reply from device")]);
+        let (_, relay) = relay_script(vec![Err(RelayTry::Retry); 3]);
+        assert_eq!(
+            send_hybrid(&addrs, SEND_LIMIT, lan, Some(relay)).await,
+            Err("no reply from device".to_owned())
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unreachable_relay_is_bounded_by_limit() {
+        let started = tokio::time::Instant::now();
+        let result = send_hybrid(
+            &[sa("10.0.0.1:1")],
+            SEND_LIMIT,
+            |_| std::future::ready(Err("device offline")),
+            Some(std::future::pending::<Result<(), RelayTry>>),
+        )
+        .await;
+        assert_eq!(result, Err("device offline".to_owned()));
+        assert_eq!(started.elapsed(), SEND_LIMIT);
+    }
+
+    #[test]
+    fn lan_reach_applies_only_with_relay() {
+        assert_eq!(lan_config(true).connect_timeout, LAN_REACH);
+        assert_eq!(lan_config(false), Config::default());
+    }
+
+    #[test]
+    fn empty_addrs_with_relay_is_ok() {
+        let peers = Peers::load(temp_peers()).unwrap();
+        let fp = paired(&peers).fingerprint;
+        let r = send_candidates(&peers, &[], &fp.device_id(), None, true);
+        assert_eq!(r, Ok((fp, vec![])));
+    }
+
+    #[tokio::test]
+    async fn send_hybrid_returns_first_success() {
         let addrs = [sa("10.0.0.1:1"), sa("10.0.0.2:2")];
         let (tried, send) = scripted(vec![Ok(()), Ok(())]);
-        assert_eq!(send_first(&addrs, SEND_LIMIT, send).await, Ok(addrs[0]));
+        assert_eq!(
+            send_hybrid(&addrs, SEND_LIMIT, send, NO_RELAY).await,
+            Ok(Route::Lan(addrs[0]))
+        );
         assert_eq!(*tried.lock().unwrap(), vec![addrs[0]]);
     }
 
     #[tokio::test]
-    async fn send_first_skips_a_wrong_peer() {
+    async fn send_hybrid_skips_a_wrong_peer() {
         let addrs = [sa("10.0.0.1:1"), sa("10.0.0.2:2")];
         let (tried, send) = scripted(vec![Err("device not trusted"), Ok(())]);
-        assert_eq!(send_first(&addrs, SEND_LIMIT, send).await, Ok(addrs[1]));
+        assert_eq!(
+            send_hybrid(&addrs, SEND_LIMIT, send, NO_RELAY).await,
+            Ok(Route::Lan(addrs[1]))
+        );
         assert_eq!(*tried.lock().unwrap(), addrs.to_vec());
     }
 
     #[tokio::test]
-    async fn send_first_is_offline_when_no_address_reaches_the_device() {
+    async fn send_hybrid_is_offline_when_no_address_reaches_the_device() {
         let addrs = [sa("10.0.0.1:1"), sa("10.0.0.2:2")];
         let (_, send) = scripted(vec![Err("device offline"), Err("device not trusted")]);
         assert_eq!(
-            send_first(&addrs, SEND_LIMIT, send).await,
+            send_hybrid(&addrs, SEND_LIMIT, send, NO_RELAY).await,
             Err("device offline".to_owned())
         );
     }
 
     #[tokio::test]
-    async fn send_first_stops_after_the_text_went_out() {
+    async fn send_hybrid_stops_after_the_text_went_out() {
         let addrs = [sa("10.0.0.1:1"), sa("10.0.0.2:2")];
         let (tried, send) = scripted(vec![Err("no reply from device"), Ok(())]);
         assert_eq!(
-            send_first(&addrs, SEND_LIMIT, send).await,
+            send_hybrid(&addrs, SEND_LIMIT, send, NO_RELAY).await,
             Err("no reply from device".to_owned())
         );
         assert_eq!(*tried.lock().unwrap(), vec![addrs[0]]);
     }
 
     #[tokio::test]
-    async fn send_first_stops_on_text_too_large() {
+    async fn send_hybrid_stops_on_text_too_large() {
         let addrs = [sa("10.0.0.1:1"), sa("10.0.0.2:2")];
         let (tried, send) = scripted(vec![Err("text exceeds 64 KiB"), Ok(())]);
         assert_eq!(
-            send_first(&addrs, SEND_LIMIT, send).await,
+            send_hybrid(&addrs, SEND_LIMIT, send, NO_RELAY).await,
             Err("text exceeds 64 KiB".to_owned())
         );
         assert_eq!(*tried.lock().unwrap(), vec![addrs[0]]);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn send_first_gives_up_after_the_limit() {
+    async fn send_hybrid_gives_up_after_the_limit() {
         let addrs = [sa("10.0.0.1:1")];
         let started = tokio::time::Instant::now();
-        let result = send_first(&addrs, SEND_LIMIT, |_| {
-            std::future::pending::<Result<(), &'static str>>()
-        })
+        let result = send_hybrid(
+            &addrs,
+            SEND_LIMIT,
+            |_| std::future::pending::<Result<(), &'static str>>(),
+            NO_RELAY,
+        )
         .await;
         assert_eq!(result, Err("device offline".to_owned()));
         assert_eq!(started.elapsed(), Duration::from_secs(10));
@@ -731,10 +926,10 @@ b"
     }
 
     #[tokio::test]
-    async fn send_first_empty_is_offline() {
+    async fn send_hybrid_empty_is_offline() {
         let (_, send) = scripted(vec![]);
         assert_eq!(
-            send_first(&[], SEND_LIMIT, send).await,
+            send_hybrid(&[], SEND_LIMIT, send, NO_RELAY).await,
             Err("device offline".to_owned())
         );
     }
@@ -791,6 +986,50 @@ b"
             !cap.contains("core:"),
             "capability must not grant core plugins"
         );
+    }
+
+    fn build_permissions() -> std::collections::BTreeSet<String> {
+        let build = include_str!("../build.rs");
+        let list = build
+            .split("commands(&[")
+            .nth(1)
+            .unwrap()
+            .split("])")
+            .next()
+            .unwrap();
+        list.split('"')
+            .skip(1)
+            .step_by(2)
+            .map(|c| format!("allow-{}", c.replace('_', "-")))
+            .collect()
+    }
+
+    fn capability_permissions(json: &str) -> std::collections::BTreeSet<String> {
+        let v: serde_json::Value = serde_json::from_str(json).unwrap();
+        v["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p.as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn capability_is_exactly_the_built_commands() {
+        let cap = capability_permissions(include_str!("../capabilities/default.json"));
+        assert_eq!(cap, build_permissions());
+        assert!(cap.contains("allow-relay-config"));
+        assert!(cap.contains("allow-set-relay"));
+    }
+
+    #[test]
+    fn widened_capability_is_caught() {
+        let json = include_str!("../capabilities/default.json").replacen(
+            "\"allow-set-relay\"",
+            "\"allow-set-relay\", \"allow-set-relay-extra\"",
+            1,
+        );
+        assert_ne!(capability_permissions(&json), build_permissions());
     }
 
     use crate::picture::Picture;

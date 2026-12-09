@@ -39,7 +39,7 @@ fn untrusted(io: &io::Error) -> bool {
     )
 }
 
-fn io_err(io: io::Error) -> TransportError {
+pub(crate) fn io_err(io: io::Error) -> TransportError {
     if untrusted(&io) {
         TransportError::Untrusted
     } else {

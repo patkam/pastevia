@@ -13,10 +13,12 @@ use crate::protocol::{Body, Envelope, MAX_TEXT_BYTES, Reason};
 
 pub mod pairing;
 mod peers;
+pub mod relay;
 mod tls;
 mod ws;
 pub(crate) use peers::valid_name;
 pub use peers::{Peer, Peers, PeersError};
+pub use relay::{RelayControl, RelayLinks, run_relay};
 pub use tls::{Fingerprint, Identity, Tls};
 pub use ws::{
     Listener, PairingLink, PairingListener, WsLink, accept_stream, dial, dial_pairing, dial_stream,
@@ -57,6 +59,10 @@ pub struct Backoff {
 }
 
 impl Backoff {
+    pub fn capped(&self, failures: u32) -> Duration {
+        self.delay(failures).unwrap_or(self.cap)
+    }
+
     pub fn delay(&self, failures: u32) -> Option<Duration> {
         if failures >= self.max_attempts {
             return None;
@@ -454,6 +460,15 @@ async fn receive<L: Link>(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn capped_backoff_never_gives_up() {
+        let b = Config::default().backoff;
+        assert_eq!(b.capped(1), b.base);
+        assert_eq!(b.capped(3), b.base * 4);
+        assert_eq!(b.capped(b.max_attempts), b.cap);
+        assert_eq!(b.capped(100), b.cap);
+    }
 
     #[test]
     fn backoff_doubles_to_cap_then_gives_up() {

@@ -107,6 +107,7 @@ impl fmt::Debug for Fingerprint {
 pub(crate) enum Trust {
     Pinned(Peers),
     Pairing,
+    Exact(Fingerprint),
 }
 
 pub struct Tls {
@@ -123,7 +124,7 @@ impl Tls {
     pub(crate) fn new(identity: &Identity, trust: Trust) -> Self {
         let peers = match &trust {
             Trust::Pinned(p) => Some(p.clone()),
-            Trust::Pairing => None,
+            Trust::Pairing | Trust::Exact(_) => None,
         };
         let verifier = Arc::new(Verifier::new(trust));
         let provider = Arc::new(ring::default_provider());
@@ -160,6 +161,23 @@ impl Tls {
     }
 }
 
+pub(crate) fn relay_client(
+    identity: &Identity,
+    pin: Fingerprint,
+    alpn: &[u8],
+) -> Arc<ClientConfig> {
+    let mut client = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("ring supports TLS 1.3")
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(Verifier::new(Trust::Exact(pin))))
+        .with_client_auth_cert(vec![identity.cert.clone()], identity.key())
+        .expect("generated key matches its certificate");
+    client.resumption = Resumption::disabled();
+    client.alpn_protocols = vec![alpn.to_vec()];
+    Arc::new(client)
+}
+
 pub(crate) fn peer_fingerprint(certs: Option<&[CertificateDer<'_>]>) -> Option<Fingerprint> {
     certs?.first().map(|c| Fingerprint::of(c))
 }
@@ -187,6 +205,7 @@ impl Verifier {
             && match &self.trust {
                 Trust::Pinned(pins) => pins.contains(&Fingerprint::of(end_entity)),
                 Trust::Pairing => true,
+                Trust::Exact(pin) => *pin == Fingerprint::of(end_entity),
             };
         if ok {
             Ok(())

@@ -11,6 +11,73 @@ use crate::transport::{Peers, valid_name};
 
 pub const NOT_SAVED: &str = "settings not saved";
 pub const BAD_NAME: &str = "invalid device name";
+pub const BAD_RELAY: &str = "invalid relay";
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Relay {
+    pub addr: String,
+    pub pin: String,
+}
+
+impl Relay {
+    fn split(&self) -> Option<(&str, u16)> {
+        let (host, port) = match self.addr.strip_prefix('[') {
+            Some(rest) => {
+                let (host, port) = rest.split_once("]:")?;
+                host.parse::<std::net::Ipv6Addr>().ok()?;
+                (host, port)
+            }
+            None => {
+                let (host, port) = self.addr.rsplit_once(':')?;
+                let ok = (1..=253).contains(&host.len())
+                    && host
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+                ok.then_some((host, port))?
+            }
+        };
+        let port = port.parse::<u16>().ok().filter(|p| *p != 0)?;
+        Some((host, port))
+    }
+
+    fn is_valid(&self) -> bool {
+        self.split().is_some()
+            && self.pin.len() == 64
+            && self
+                .pin
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }
+
+    pub fn host(&self) -> &str {
+        self.split().map_or("", |(h, _)| h)
+    }
+
+    pub fn port(&self) -> u16 {
+        self.split().map_or(0, |(_, p)| p)
+    }
+
+    pub fn pin_bytes(&self) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        for (i, b) in out.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&self.pin[i * 2..i * 2 + 2], 16).unwrap_or(0);
+        }
+        out
+    }
+}
+
+pub fn relay_input(addr: &str, pin: &str) -> Result<Relay, String> {
+    let relay = Relay {
+        addr: addr.trim().to_owned(),
+        pin: pin.trim().to_ascii_lowercase(),
+    };
+    if relay.is_valid() {
+        Ok(relay)
+    } else {
+        Err(BAD_RELAY.to_owned())
+    }
+}
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,6 +91,15 @@ pub struct Settings {
     pub history_off: bool,
     #[serde(default = "history_days_default")]
     pub history_days: u8,
+    #[serde(default, deserialize_with = "lenient_relay")]
+    pub relay: Option<Relay>,
+}
+
+fn lenient_relay<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Relay>, D::Error> {
+    let value = <serde_json::Value as serde::Deserialize>::deserialize(d)?;
+    Ok(serde_json::from_value::<Relay>(value)
+        .ok()
+        .filter(Relay::is_valid))
 }
 
 fn history_off_default() -> bool {
@@ -43,6 +119,7 @@ impl Default for Settings {
             language: None,
             history_off: history_off_default(),
             history_days: history_days_default(),
+            relay: None,
         }
     }
 }
@@ -151,6 +228,98 @@ mod tests {
         let p = dir().join("settings.json");
         std::fs::write(&p, bytes).unwrap();
         p
+    }
+
+    const PIN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+    #[test]
+    fn relay_accepts_name_ipv4_and_bracketed_ipv6() {
+        for addr in ["relay.example.com:47400", "192.0.2.1:1", "[::1]:65535"] {
+            let r = relay_input(addr, PIN).unwrap();
+            assert_eq!(r.addr, addr);
+        }
+        let r = relay_input("relay.example.com:47400", PIN).unwrap();
+        assert_eq!((r.host(), r.port()), ("relay.example.com", 47400));
+        let r = relay_input("[::1]:65535", PIN).unwrap();
+        assert_eq!((r.host(), r.port()), ("::1", 65535));
+    }
+
+    #[test]
+    fn relay_rejects_bad_addr() {
+        let long = format!("{}:1", "a".repeat(254));
+        for addr in [
+            "",
+            ":47400",
+            "host",
+            "host:0",
+            "host:65536",
+            "host:x",
+            "ho st:1",
+            "a/b:1",
+            "::1:47400",
+            "[nothost]:1",
+            long.as_str(),
+        ] {
+            assert_eq!(relay_input(addr, PIN), Err(BAD_RELAY.to_owned()), "{addr}");
+        }
+    }
+
+    #[test]
+    fn relay_rejects_bad_pin() {
+        for pin in [&PIN[..63], &format!("{PIN}0"), &format!("g{}", &PIN[1..])] {
+            assert_eq!(relay_input("h:1", pin), Err(BAD_RELAY.to_owned()));
+        }
+    }
+
+    #[test]
+    fn pin_is_trimmed_and_lowercased() {
+        let r = relay_input(" h:1 ", &format!("  {}\n", PIN.to_uppercase())).unwrap();
+        assert_eq!(r.addr, "h:1");
+        assert_eq!(r.pin, PIN);
+        assert_eq!(r.pin_bytes()[..3], [0x00, 0x11, 0x22]);
+        assert_eq!(r.pin_bytes()[31], 0xff);
+    }
+
+    #[test]
+    fn old_settings_file_without_relay_loads() {
+        let p = file_with(br#"{"name":"Desk","auto_sync":false,"paused":[]}"#);
+        let s = load(&p);
+        assert_eq!(s.relay, None);
+        assert_eq!(s.name.as_deref(), Some("Desk"));
+    }
+
+    #[test]
+    fn invalid_relay_in_file_is_dropped_keeping_the_rest() {
+        let p = file_with(
+            br#"{"name":"Desk","auto_sync":false,"paused":[],"relay":{"addr":"h:1","pin":"xyz"}}"#,
+        );
+        let s = load(&p);
+        assert_eq!(s.relay, None);
+        assert_eq!(s.name.as_deref(), Some("Desk"));
+    }
+
+    #[test]
+    fn misshapen_relay_in_file_keeps_the_rest() {
+        for relay in [
+            r#"{"addr":"h:1","pin":"x","extra":1}"#,
+            r#"{"addr":7,"pin":"x"}"#,
+            r#""h:1""#,
+        ] {
+            let json =
+                format!(r#"{{"name":"Desk","auto_sync":false,"paused":[],"relay":{relay}}}"#);
+            let s = load(&file_with(json.as_bytes()));
+            assert_eq!(s.relay, None, "{relay}");
+            assert_eq!(s.name.as_deref(), Some("Desk"), "{relay}");
+        }
+    }
+
+    #[test]
+    fn valid_relay_round_trips_through_file() {
+        let path = dir().join("settings.json");
+        let store = SettingsStore::new(Some(path.clone()), Settings::default());
+        let relay = relay_input("h:1", PIN).unwrap();
+        store.update(|s| s.relay = Some(relay.clone())).unwrap();
+        assert_eq!(load(&path).relay, Some(relay));
     }
 
     #[test]

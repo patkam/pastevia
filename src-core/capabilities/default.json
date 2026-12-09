@@ -23,6 +23,8 @@
     "allow-set-history",
     "allow-history-days",
     "allow-set-history-days",
+    "allow-relay-config",
+    "allow-set-relay",
     "allow-clear-incoming",
     "allow-remove-incoming",
     "allow-favorite-incoming",

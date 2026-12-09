@@ -20,6 +20,7 @@ import {
   PairingPanel,
   usePairing,
 } from "./Pairing";
+import { RelaySetting } from "./RelaySetting";
 import { THEMES, useTheme } from "./theme";
 
 type Device = { id: string; addr: string; manual: boolean };
@@ -45,6 +46,7 @@ function App() {
   const [name, setName] = useState("");
   const [view, setView] = useState<View>("send");
   const [shared, setShared] = useState(false);
+  const [relayOn, setRelayOn] = useState(false);
   const [theme, setTheme] = useTheme();
   const pairing = usePairing();
 
@@ -60,6 +62,13 @@ function App() {
   useEffect(() => {
     document.documentElement.lang = lang;
   }, [lang]);
+
+  useEffect(() => {
+    invoke<unknown>("relay_config").then(
+      (r) => setRelayOn(r != null),
+      () => {},
+    );
+  }, []);
 
   const loadName = useCallback(
     () => invoke<string>("device_name").then(setName, () => {}),
@@ -320,6 +329,7 @@ function App() {
                 pairing={pairing}
                 online={online}
                 viaManual={viaManual}
+                viaRelay={relayOn}
                 paused={paused}
                 canSend={text.trim() !== "" && !sending}
                 onSend={send}
@@ -366,6 +376,7 @@ function App() {
                 pairing={pairing}
                 online={online}
                 viaManual={viaManual}
+                viaRelay={relayOn}
                 paused={paused}
                 onPause={pause}
               />
@@ -463,6 +474,7 @@ function App() {
               />
             </fieldset>
             <HistorySetting />
+            <RelaySetting onChange={setRelayOn} />
             <fieldset className="flex flex-col gap-2">
               <legend className="mb-2 text-sm font-semibold">{m.theme}</legend>
               <Segmented
