@@ -3,6 +3,10 @@ use tauri::plugin::PluginHandle;
 use tauri::plugin::mobile::PluginInvokeError;
 
 use super::{Clipboard, ClipboardError, clipboard_error, text_reply};
+#[cfg(target_os = "android")]
+use super::{image_reply, image_request};
+#[cfg(target_os = "android")]
+use crate::picture::Picture;
 
 pub struct MobileClipboard(pub PluginHandle<Wry>);
 
@@ -28,6 +32,23 @@ impl Clipboard for MobileClipboard {
                 "writeText",
                 serde_json::json!({ "text": text }),
             )
+            .map(|_| ())
+            .map_err(rejected)
+    }
+
+    #[cfg(target_os = "android")]
+    fn read_image(&mut self) -> Result<Picture, ClipboardError> {
+        image_reply(
+            self.0
+                .run_mobile_plugin::<serde_json::Value>("readImage", ())
+                .map_err(rejected)?,
+        )
+    }
+
+    #[cfg(target_os = "android")]
+    fn write_image(&mut self, picture: &Picture) -> Result<(), ClipboardError> {
+        self.0
+            .run_mobile_plugin::<serde_json::Value>("writeImage", image_request(picture))
             .map(|_| ())
             .map_err(rejected)
     }

@@ -34,6 +34,11 @@
     "allow-set-device-name",
     "allow-language",
     "allow-set-language",
-    "allow-take-shared"
+    "allow-take-shared",
+    "allow-send-image",
+    "allow-list-images",
+    "allow-image-preview",
+    "allow-copy-image",
+    "allow-remove-image"
   ]
 }

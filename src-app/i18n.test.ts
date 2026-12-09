@@ -18,7 +18,16 @@ it("has the same keys in both languages", () => {
 
 it("puts the argument into every message that takes one", () => {
   for (const m of [th, en]) {
-    for (const f of [m.pairWith, m.pairedWith, m.sendTo, m.copyFrom]) {
+    for (const f of [
+      m.pairWith,
+      m.pairedWith,
+      m.sendTo,
+      m.copyFrom,
+      m.sendImageTo,
+      m.imageFrom,
+      m.copyImageFrom,
+      m.deleteImageFrom,
+    ]) {
       expect(f("PC-9")).toContain("PC-9");
     }
   }
@@ -38,4 +47,19 @@ it("explains a known code and falls back for an unknown one", () => {
       th.pairErrors,
     ),
   ).toBe("กำลังจับคู่อยู่");
+});
+
+it("explains every image error in English", () => {
+  const codes = [
+    "image exceeds 10 MiB",
+    "unsupported image",
+    "device does not support images",
+    "images not supported on this device",
+    "clipboard has no image",
+  ];
+  for (const code of codes) {
+    expect(en.errors[code]).toBeTruthy();
+    expect(th.errors[code]).toBeTruthy();
+  }
+  expect(en.sendImageTo("PC-2")).toBe("Send clipboard image to PC-2");
 });

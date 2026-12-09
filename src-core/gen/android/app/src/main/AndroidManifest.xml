@@ -34,5 +34,11 @@
             android:name="android.support.FILE_PROVIDER_PATHS"
             android:resource="@xml/file_paths" />
         </provider>
+
+        <provider
+          android:name=".ImageProvider"
+          android:authorities="${applicationId}.image"
+          android:exported="false"
+          android:grantUriPermissions="true" />
     </application>
 </manifest>

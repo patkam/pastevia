@@ -338,6 +338,8 @@ export function PairedList({
   paused,
   canSend,
   onSend,
+  canSendImage,
+  onSendImage,
   action,
   empty,
 }: {
@@ -347,6 +349,8 @@ export function PairedList({
   paused: Set<string>;
   canSend: boolean;
   onSend: (id: string) => void;
+  canSendImage: boolean;
+  onSendImage: (id: string) => void;
   action?: ReactNode;
   empty?: ReactNode;
 }) {
@@ -360,14 +364,25 @@ export function PairedList({
       action={action}
       empty={empty}
       buttons={(d, reachable) => (
-        <Button
-          size="sm"
-          aria-label={m.sendTo(d.name)}
-          disabled={!canSend || !reachable}
-          onClick={() => onSend(d.id)}
-        >
-          {m.send}
-        </Button>
+        <>
+          <Button
+            variant="outline"
+            size="sm"
+            aria-label={m.sendImageTo(d.name)}
+            disabled={!canSendImage || !reachable}
+            onClick={() => onSendImage(d.id)}
+          >
+            {m.sendImage}
+          </Button>
+          <Button
+            size="sm"
+            aria-label={m.sendTo(d.name)}
+            disabled={!canSend || !reachable}
+            onClick={() => onSend(d.id)}
+          >
+            {m.send}
+          </Button>
+        </>
       )}
     />
   );

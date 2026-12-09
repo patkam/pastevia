@@ -29,13 +29,15 @@ ring = "0.17"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 qrcode = { version = "0.15.0", default-features = false }
 if-addrs = "0.16.0"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+base64 = "0.23"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util", "rt-multi-thread"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
-arboard = { version = "3.7", default-features = false }
+arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 tauri-plugin-single-instance = "2"
 
 [target.'cfg(windows)'.dependencies]

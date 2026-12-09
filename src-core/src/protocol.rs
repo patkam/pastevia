@@ -1,17 +1,29 @@
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
 use crate::discovery::is_device_id;
+use crate::picture::{MAX_IMAGE_BYTES, Mime, Picture};
 
 pub const VERSION: u32 = 1;
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 pub const MAX_FRAME: usize = 6 * MAX_TEXT_BYTES + 4 * 1024;
+pub const CHUNK_BYTES: usize = 48 * 1024;
 
 const MIME_TEXT: &str = "text/plain";
-const KNOWN: [&str; 6] = ["hello", "clipboard.sync", "ack", "reject", "ping", "pong"];
-const RESERVED: [&str; 3] = ["pair.request", "pair.response", "clipboard.chunk"];
+const KNOWN: [&str; 7] = [
+    "hello",
+    "clipboard.sync",
+    "clipboard.chunk",
+    "ack",
+    "reject",
+    "ping",
+    "pong",
+];
+const RESERVED: [&str; 2] = ["pair.request", "pair.response"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Envelope {
@@ -26,6 +38,14 @@ pub enum Body {
     Hello,
     ClipboardSync {
         text: String,
+    },
+    ClipboardChunk {
+        transfer_id: Uuid,
+        index: u32,
+        count: u32,
+        mime: Mime,
+        size: u64,
+        data: Vec<u8>,
     },
     Ack {
         message_id: Uuid,
@@ -45,6 +65,22 @@ impl std::fmt::Debug for Body {
             Body::ClipboardSync { text } => f
                 .debug_struct("ClipboardSync")
                 .field("len", &text.len())
+                .finish(),
+            Body::ClipboardChunk {
+                transfer_id,
+                index,
+                count,
+                mime,
+                size,
+                data,
+            } => f
+                .debug_struct("ClipboardChunk")
+                .field("transfer_id", transfer_id)
+                .field("index", index)
+                .field("count", count)
+                .field("mime", mime)
+                .field("size", size)
+                .field("len", &data.len())
                 .finish(),
             Body::Ack { message_id } => f
                 .debug_struct("Ack")
@@ -105,6 +141,17 @@ struct SyncPayload {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ChunkPayload {
+    transfer_id: Uuid,
+    index: u32,
+    count: u32,
+    mime_type: String,
+    size: u64,
+    data: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AckPayload {
     message_id: Uuid,
 }
@@ -159,6 +206,24 @@ pub fn encode(envelope: &Envelope) -> Vec<u8> {
                 mime_type: MIME_TEXT.to_owned(),
                 size: text.len() as u64,
                 text: text.clone(),
+            }),
+        ),
+        Body::ClipboardChunk {
+            transfer_id,
+            index,
+            count,
+            mime,
+            size,
+            data,
+        } => (
+            "clipboard.chunk",
+            serde_json::to_value(ChunkPayload {
+                transfer_id: *transfer_id,
+                index: *index,
+                count: *count,
+                mime_type: mime.as_str().to_owned(),
+                size: *size,
+                data: STANDARD.encode(data),
             }),
         ),
         Body::Ack { message_id } => (
@@ -252,6 +317,7 @@ fn body_of(kind: &str, payload: Value) -> Result<Body, Reason> {
             }
             Body::ClipboardSync { text: p.text }
         }
+        "clipboard.chunk" => chunk_of(parse(payload)?)?,
         "ack" => Body::Ack {
             message_id: parse::<AckPayload>(payload)?.message_id,
         },
@@ -272,6 +338,57 @@ fn body_of(kind: &str, payload: Value) -> Result<Body, Reason> {
             }
         }
     })
+}
+
+fn chunk_of(p: ChunkPayload) -> Result<Body, Reason> {
+    let mime = Mime::parse(&p.mime_type).ok_or(Reason::UnsupportedMime)?;
+    if p.size > MAX_IMAGE_BYTES as u64 {
+        return Err(Reason::TooLarge);
+    }
+    let chunk = CHUNK_BYTES as u64;
+    if p.size == 0 || u64::from(p.count) != p.size.div_ceil(chunk) || p.index >= p.count {
+        return Err(Reason::Malformed);
+    }
+    let data = STANDARD.decode(&p.data).map_err(|_| Reason::Malformed)?;
+    let expected = (p.size - chunk * u64::from(p.index)).min(chunk);
+    if data.len() as u64 != expected {
+        return Err(Reason::Malformed);
+    }
+    Ok(Body::ClipboardChunk {
+        transfer_id: p.transfer_id,
+        index: p.index,
+        count: p.count,
+        mime,
+        size: p.size,
+        data,
+    })
+}
+
+pub fn chunks(
+    own_id: &str,
+    first_sequence: u64,
+    transfer_id: Uuid,
+    picture: &Picture,
+) -> Vec<Envelope> {
+    let parts: Vec<&[u8]> = picture.bytes.chunks(CHUNK_BYTES).collect();
+    let count = parts.len() as u32;
+    parts
+        .into_iter()
+        .enumerate()
+        .map(|(i, data)| Envelope {
+            message_id: if i == 0 { transfer_id } else { Uuid::new_v4() },
+            origin_device_id: own_id.to_owned(),
+            sequence: first_sequence + i as u64,
+            body: Body::ClipboardChunk {
+                transfer_id,
+                index: i as u32,
+                count,
+                mime: picture.mime,
+                size: picture.bytes.len() as u64,
+                data: data.to_vec(),
+            },
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -443,7 +560,7 @@ mod tests {
     #[test]
     fn rejects_reserved_and_unknown_types() {
         let e = env(Body::Ping);
-        for kind in ["pair.request", "pair.response", "clipboard.chunk"] {
+        for kind in ["pair.request", "pair.response"] {
             let frame = with(&e, |v| v["type"] = kind.into());
             assert_eq!(reason(&frame), Reason::UnsupportedType, "{kind}");
         }
@@ -521,5 +638,164 @@ mod tests {
         });
         let shown = format!("{:?}", decode(&frame));
         assert!(!shown.contains("SECRET-123"), "{shown}");
+    }
+
+    use crate::picture::{MAX_IMAGE_BYTES, Mime, Picture};
+
+    fn picture(len: usize) -> Picture {
+        Picture {
+            mime: Mime::Png,
+            bytes: (0..len).map(|i| (i % 251) as u8).collect(),
+            width: 1,
+            height: 1,
+        }
+    }
+
+    fn chunk_data(e: &Envelope) -> &[u8] {
+        match &e.body {
+            Body::ClipboardChunk { data, .. } => data,
+            _ => panic!("not a chunk"),
+        }
+    }
+
+    #[test]
+    fn chunks_cover_the_picture() {
+        for len in [1, CHUNK_BYTES, CHUNK_BYTES + 1, 3 * CHUNK_BYTES] {
+            let p = picture(len);
+            let transfer = uuid::Uuid::new_v4();
+            let list = chunks(ID, 4, transfer, &p);
+            assert_eq!(list.len(), len.div_ceil(CHUNK_BYTES), "{len}");
+            assert_eq!(list[0].message_id, transfer);
+            let mut joined = Vec::new();
+            for (i, e) in list.iter().enumerate() {
+                assert_eq!(e.sequence, 4 + i as u64);
+                assert_eq!(e.origin_device_id, ID);
+                let back = decode(&encode(e)).unwrap();
+                assert_eq!(&back, e);
+                match &back.body {
+                    Body::ClipboardChunk {
+                        transfer_id,
+                        index,
+                        count,
+                        mime,
+                        size,
+                        ..
+                    } => {
+                        assert_eq!(*transfer_id, transfer);
+                        assert_eq!(*index as usize, i);
+                        assert_eq!(*count as usize, list.len());
+                        assert_eq!(*mime, Mime::Png);
+                        assert_eq!(*size, len as u64);
+                    }
+                    _ => panic!("not a chunk"),
+                }
+                joined.extend_from_slice(chunk_data(&back));
+            }
+            assert_eq!(joined, p.bytes, "{len}");
+        }
+    }
+
+    #[test]
+    fn chunk_wire_shape() {
+        let e = &chunks(ID, 0, uuid::Uuid::new_v4(), &picture(3))[0];
+        let v: Value = serde_json::from_slice(&encode(e)).unwrap();
+        assert_eq!(v["type"], "clipboard.chunk");
+        assert_eq!(v["payload"]["mimeType"], "image/png");
+        assert_eq!(v["payload"]["size"], 3);
+        assert_eq!(v["payload"]["count"], 1);
+        assert_eq!(v["payload"]["index"], 0);
+        assert_eq!(v["payload"]["data"], "AAEC");
+        assert_eq!(v["payload"]["transferId"], e.message_id.to_string());
+    }
+
+    #[test]
+    fn chunk_frame_fits() {
+        let list = chunks(ID, 0, uuid::Uuid::new_v4(), &picture(2 * CHUNK_BYTES));
+        assert!(encode(&list[0]).len() <= MAX_FRAME);
+    }
+
+    fn chunk_reason(len: usize, index: usize, f: impl FnOnce(&mut Value)) -> Rejection {
+        let list = chunks(ID, 0, uuid::Uuid::new_v4(), &picture(len));
+        let e = &list[index];
+        let frame = with(e, |v| f(&mut v["payload"]));
+        let r = decode(&frame).unwrap_err();
+        assert_eq!(r.message_id, Some(e.message_id));
+        r
+    }
+
+    fn b64(bytes: &[u8]) -> Value {
+        use base64::Engine;
+        Value::String(base64::engine::general_purpose::STANDARD.encode(bytes))
+    }
+
+    type Case = (Reason, usize, usize, Box<dyn FnOnce(&mut Value)>);
+
+    #[test]
+    fn chunk_rejections() {
+        let two = 2 * CHUNK_BYTES - 5;
+        let cases: Vec<Case> = vec![
+            (
+                Reason::UnsupportedMime,
+                3,
+                0,
+                Box::new(|p| p["mimeType"] = "image/gif".into()),
+            ),
+            (
+                Reason::TooLarge,
+                3,
+                0,
+                Box::new(|p| p["size"] = (MAX_IMAGE_BYTES + 1).into()),
+            ),
+            (Reason::Malformed, 3, 0, Box::new(|p| p["size"] = 0.into())),
+            (
+                Reason::Malformed,
+                two,
+                0,
+                Box::new(|p| p["count"] = 3.into()),
+            ),
+            (
+                Reason::Malformed,
+                two,
+                1,
+                Box::new(|p| p["index"] = 2.into()),
+            ),
+            (
+                Reason::Malformed,
+                two,
+                0,
+                Box::new(|p| p["data"] = b64(&[1; CHUNK_BYTES - 1])),
+            ),
+            (
+                Reason::Malformed,
+                two,
+                1,
+                Box::new(|p| p["data"] = b64(&[1; CHUNK_BYTES - 6])),
+            ),
+            (
+                Reason::Malformed,
+                two,
+                1,
+                Box::new(|p| p["data"] = b64(&[1; CHUNK_BYTES - 4])),
+            ),
+            (
+                Reason::Malformed,
+                3,
+                0,
+                Box::new(|p| p["data"] = "@@@@".into()),
+            ),
+            (Reason::Malformed, 3, 0, Box::new(|p| p["extra"] = 1.into())),
+        ];
+        for (i, (want, len, index, f)) in cases.into_iter().enumerate() {
+            assert_eq!(chunk_reason(len, index, f).reason, want, "case {i}");
+        }
+    }
+
+    #[test]
+    fn chunk_debug_hides_data() {
+        let e = &chunks(ID, 0, uuid::Uuid::new_v4(), &picture(70))[0];
+        let s = format!("{e:?}");
+        assert!(s.contains("ClipboardChunk"));
+        assert!(s.contains("70"));
+        assert!(!s.contains("[0, 1, 2"));
     }
 }

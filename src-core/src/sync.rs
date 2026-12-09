@@ -7,9 +7,11 @@ use uuid::Uuid;
 
 use crate::autosync::AutoSync;
 use crate::history::{History, HistoryError};
-use crate::protocol::{Body, Envelope, MAX_TEXT_BYTES, Reason};
+use crate::picture::{Mime, Picture};
+use crate::protocol::{Body, Envelope, MAX_TEXT_BYTES, Reason, chunks};
 use crate::transport::{
-    Config, Fingerprint, Link, Listener, Peers, Tls, TransportError, dial, greet, run_receiver,
+    Config, Delivery, Fingerprint, Link, Listener, Peers, Tls, TransportError, dial, greet,
+    run_receiver,
 };
 use tokio::sync::mpsc;
 
@@ -53,6 +55,75 @@ pub async fn send_once<L: Link>(
             reason,
         } if message_id == id => Err(after(TransportError::Rejected(reason))),
         _ => Err(after(TransportError::Unexpected)),
+    }
+}
+
+pub async fn send_image_once<L: Link>(
+    link: &mut L,
+    own_id: &str,
+    picture: &Picture,
+    cfg: &Config,
+) -> Result<(), SendError> {
+    let after = |error| SendError { sent: true, error };
+    let mut seq = 0;
+    greet(link, own_id, &mut seq, cfg.reply_timeout)
+        .await
+        .map_err(|error| SendError { sent: false, error })?;
+    let id = Uuid::new_v4();
+    let mut failed = None;
+    let mut early = None;
+    let mut sent_all = true;
+    let all = chunks(own_id, seq, id, picture);
+    for (i, e) in all.iter().enumerate() {
+        if let Err(error) = link.send(e).await {
+            failed = Some(error);
+            break;
+        }
+        if let Ok(r) = timeout(std::time::Duration::ZERO, link.recv()).await {
+            early = Some(r);
+            sent_all = i + 1 == all.len();
+            break;
+        }
+    }
+    let reply = match early {
+        Some(r) => Ok(r),
+        None => timeout(cfg.reply_timeout, link.recv()).await,
+    };
+    let error = match (reply, failed) {
+        (
+            Ok(Ok(Envelope {
+                body:
+                    Body::Reject {
+                        message_id: Some(m),
+                        reason,
+                    },
+                ..
+            })),
+            _,
+        ) if m == id => TransportError::Rejected(reason),
+        (_, Some(error)) => error,
+        (
+            Ok(Ok(Envelope {
+                body: Body::Ack { message_id },
+                ..
+            })),
+            None,
+        ) if message_id == id && sent_all => return Ok(()),
+        (Ok(Ok(_)), None) => TransportError::Unexpected,
+        (Ok(Err(error)), None) => error,
+        (Err(_), None) => TransportError::Timeout,
+    };
+    Err(after(error))
+}
+
+pub fn image_label(e: SendError) -> &'static str {
+    match e.error {
+        TransportError::Rejected(Reason::TooLarge) => "image exceeds 10 MiB",
+        TransportError::Rejected(Reason::UnsupportedMime | Reason::Malformed) => {
+            "unsupported image"
+        }
+        TransportError::Rejected(Reason::UnsupportedType) => "device does not support images",
+        _ => label(e),
     }
 }
 
@@ -230,6 +301,88 @@ impl Inbox {
     }
 }
 
+pub const IMAGE_CAP: usize = 5;
+
+#[derive(Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ImageInfo {
+    pub id: u64,
+    pub from: String,
+    pub mime: Mime,
+    pub size: u64,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl std::fmt::Debug for ImageInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImageInfo")
+            .field("id", &self.id)
+            .field("mime", &self.mime)
+            .field("size", &self.size)
+            .finish()
+    }
+}
+
+pub struct Images {
+    cap: usize,
+    inner: Mutex<(u64, VecDeque<(ImageInfo, Picture)>)>,
+}
+
+impl Images {
+    pub fn new(cap: usize) -> Self {
+        Self {
+            cap,
+            inner: Mutex::new((0, VecDeque::new())),
+        }
+    }
+
+    fn items(&self) -> MutexGuard<'_, (u64, VecDeque<(ImageInfo, Picture)>)> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn push(&self, from: String, picture: Picture) {
+        let mut items = self.items();
+        items.0 += 1;
+        let info = ImageInfo {
+            id: items.0,
+            from,
+            mime: picture.mime,
+            size: picture.bytes.len() as u64,
+            width: picture.width,
+            height: picture.height,
+        };
+        items.1.push_front((info, picture));
+        items.1.truncate(self.cap);
+    }
+
+    pub fn list(&self) -> Vec<ImageInfo> {
+        self.items().1.iter().map(|(i, _)| i.clone()).collect()
+    }
+
+    pub fn get(&self, id: u64) -> Result<Picture, &'static str> {
+        self.items()
+            .1
+            .iter()
+            .find(|(i, _)| i.id == id)
+            .map(|(_, p)| p.clone())
+            .ok_or(NO_ITEM)
+    }
+
+    pub fn remove(&self, id: u64) -> Result<(), &'static str> {
+        let mut items = self.items();
+        let before = items.1.len();
+        items.1.retain(|(i, _)| i.id != id);
+        if items.1.len() == before {
+            return Err(NO_ITEM);
+        }
+        Ok(())
+    }
+
+    pub fn clear(&self) {
+        self.items().1.clear();
+    }
+}
+
 pub const SEEN_CAP: usize = 64;
 
 pub struct Seen {
@@ -274,17 +427,35 @@ pub fn serial_writer(write: impl Fn(&str) + Send + 'static) -> Writer {
 pub struct Sink {
     seen: Mutex<Seen>,
     pub inbox: Arc<Inbox>,
+    pub images: Arc<Images>,
     pub autosync: Arc<AutoSync>,
     write: Writer,
 }
 
 impl Sink {
-    pub fn new(inbox: Arc<Inbox>, autosync: Arc<AutoSync>, write: Writer) -> Self {
+    pub fn new(
+        inbox: Arc<Inbox>,
+        images: Arc<Images>,
+        autosync: Arc<AutoSync>,
+        write: Writer,
+    ) -> Self {
         Self {
             seen: Mutex::new(Seen::new(SEEN_CAP)),
             inbox,
+            images,
             autosync,
             write,
+        }
+    }
+
+    pub fn accept_image(&self, from_name: &str, id: Uuid, picture: Picture) {
+        let fresh = self
+            .seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id);
+        if fresh {
+            self.images.push(from_name.to_owned(), picture);
         }
     }
 
@@ -320,8 +491,11 @@ pub async fn serve(listener: Listener, own_id: String, peers: Peers, sink: Arc<S
         let (tx, mut rx) = mpsc::channel(1);
         let sink = Arc::clone(&sink);
         tokio::spawn(async move {
-            while let Some((id, text)) = rx.recv().await {
-                sink.accept(&from, &from_id, id, text);
+            while let Some(delivery) = rx.recv().await {
+                match delivery {
+                    Delivery::Text { id, text } => sink.accept(&from, &from_id, id, text),
+                    Delivery::Image { id, picture } => sink.accept_image(&from, id, picture),
+                }
             }
         });
         let own_id = own_id.clone();
@@ -346,6 +520,25 @@ pub async fn send_to(
     send_once(&mut link, own_id, text, cfg).await.map_err(label)
 }
 
+pub async fn send_image_to(
+    addr: SocketAddr,
+    expected: Fingerprint,
+    own_id: &str,
+    tls: &Tls,
+    picture: &Picture,
+    cfg: &Config,
+) -> Result<(), &'static str> {
+    let mut link = dial(addr, own_id, tls, cfg)
+        .await
+        .map_err(|error| label(SendError { sent: false, error }))?;
+    if link.peer_fingerprint() != expected {
+        return Err("device not trusted");
+    }
+    send_image_once(&mut link, own_id, picture, cfg)
+        .await
+        .map_err(image_label)
+}
+
 #[cfg(test)]
 fn recording(on: bool) -> (Sink, Arc<Mutex<Vec<String>>>) {
     let writes: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -354,6 +547,7 @@ fn recording(on: bool) -> (Sink, Arc<Mutex<Vec<String>>>) {
     autosync.set_on(on);
     let sink = Sink::new(
         Arc::new(Inbox::new(INBOX_CAP)),
+        Arc::new(Images::new(IMAGE_CAP)),
         autosync,
         Box::new(move |t: &str| w.lock().unwrap().push(t.to_owned())),
     );
@@ -668,7 +862,12 @@ mod net_tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         };
         let addr = listener.local_addr();
-        let sink = Sink::new(inbox, Arc::new(AutoSync::new()), Box::new(|_: &str| {}));
+        let sink = Sink::new(
+            inbox,
+            Arc::new(Images::new(IMAGE_CAP)),
+            Arc::new(AutoSync::new()),
+            Box::new(|_: &str| {}),
+        );
         let h = tokio::spawn(serve(
             listener,
             me.device_id(),
@@ -1255,5 +1454,404 @@ mod tests {
         inbox.push("PC-2".into(), "c".into());
         assert_eq!(inbox.remove(a), Err(NO_ITEM));
         assert_eq!(texts(&inbox), ["c", "b"]);
+    }
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+    use crate::picture::{Mime, Picture};
+    use crate::transport::tests::{ID, MockLink, pair};
+    use crate::transport::{Delivery, Identity, Peer};
+
+    const PEER_ID: &str = "fedcba9876543210fedcba9876543210";
+
+    fn png(w: u32, h: u32) -> Picture {
+        let mut seed = 7u32;
+        let px: Vec<u8> = (0..w * h * 4)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                (seed >> 16) as u8
+            })
+            .collect();
+        Picture::from_rgba(w, h, &px).unwrap()
+    }
+
+    fn peers_with(id: &Identity, name: &str) -> Peers {
+        let d = std::env::temp_dir().join(format!("pastevia-img-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        let peers = Peers::load(d.join("peers.json")).unwrap();
+        peers
+            .add(Peer {
+                fingerprint: id.fingerprint(),
+                name: name.to_owned(),
+            })
+            .unwrap();
+        peers
+    }
+
+    async fn image_receiver(a: &Identity, b: &Identity) -> (SocketAddr, mpsc::Receiver<Delivery>) {
+        let pb = peers_with(a, "PC-A");
+        let listener = Listener::bind("127.0.0.1:0".parse().unwrap(), &Tls::pinned(b, pb))
+            .await
+            .unwrap();
+        let addr = listener.local_addr();
+        let (tx, rx) = mpsc::channel(8);
+        let own = b.device_id();
+        tokio::spawn(async move {
+            let cfg = Config::default();
+            while let Ok(link) = listener.accept(&own, &cfg).await {
+                let (tx, own) = (tx.clone(), own.clone());
+                tokio::spawn(async move { run_receiver(link, &own, &cfg, tx).await });
+            }
+        });
+        (addr, rx)
+    }
+
+    async fn send_pic(
+        a: &Identity,
+        b: &Identity,
+        addr: SocketAddr,
+        p: &Picture,
+    ) -> Result<(), &'static str> {
+        let ta = Tls::pinned(a, peers_with(b, "PC-B"));
+        send_image_to(
+            addr,
+            b.fingerprint(),
+            &a.device_id(),
+            &ta,
+            p,
+            &Config::default(),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn sends_image_to_receiver() {
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let (addr, mut rx) = image_receiver(&a, &b).await;
+        let p = png(120, 120);
+        assert_eq!(send_pic(&a, &b, addr, &p).await, Ok(()));
+        match rx.recv().await.unwrap() {
+            Delivery::Image { picture, .. } => assert_eq!(picture, p),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn receiver_rejection_maps_label() {
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let (addr, mut rx) = image_receiver(&a, &b).await;
+        let fake = Picture {
+            mime: Mime::Png,
+            bytes: vec![7; 70_000],
+            width: 1,
+            height: 1,
+        };
+        assert_eq!(
+            send_pic(&a, &b, addr, &fake).await,
+            Err("unsupported image")
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn early_rejection_of_large_image_reaches_sender() {
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let (addr, mut rx) = image_receiver(&a, &b).await;
+        let oversized = Picture {
+            mime: Mime::Png,
+            bytes: vec![7; crate::picture::MAX_IMAGE_BYTES + 1],
+            width: 1,
+            height: 1,
+        };
+        for _ in 0..3 {
+            assert_eq!(
+                send_pic(&a, &b, addr, &oversized).await,
+                Err("image exceeds 10 MiB")
+            );
+        }
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn text_after_image_still_works() {
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let (addr, mut rx) = image_receiver(&a, &b).await;
+        assert_eq!(send_pic(&a, &b, addr, &png(4, 4)).await, Ok(()));
+        let ta = Tls::pinned(&a, peers_with(&b, "PC-B"));
+        let r = send_to(
+            addr,
+            b.fingerprint(),
+            &a.device_id(),
+            &ta,
+            "after".into(),
+            &Config::default(),
+        )
+        .await;
+        assert_eq!(r, Ok(()));
+        assert!(matches!(rx.recv().await.unwrap(), Delivery::Image { .. }));
+        assert_eq!(rx.recv().await.unwrap().text(), "after");
+    }
+
+    async fn old_peer(mut peer: crate::transport::tests::Peer) {
+        peer.greet().await;
+        let first = peer.next().await;
+        assert!(matches!(first.body, Body::ClipboardChunk { index: 0, .. }));
+        peer.reply(Body::Reject {
+            message_id: Some(first.message_id),
+            reason: Reason::UnsupportedType,
+        });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn old_peer_reports_unsupported() {
+        let (mut link, peer) = pair();
+        let p = png(200, 200);
+        let cfg = Config::default();
+        let (r, ()) = tokio::join!(send_image_once(&mut link, ID, &p, &cfg), old_peer(peer));
+        assert_eq!(
+            r.map_err(image_label),
+            Err("device does not support images")
+        );
+    }
+
+    struct Yielding(MockLink);
+
+    impl Link for Yielding {
+        async fn send(&mut self, e: &Envelope) -> Result<(), TransportError> {
+            let r = self.0.send(e).await;
+            tokio::task::yield_now().await;
+            r
+        }
+        async fn recv(&mut self) -> Result<Envelope, TransportError> {
+            self.0.recv().await
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn early_ack_before_last_chunk_is_unexpected() {
+        let (inner, mut peer) = pair();
+        let mut link = Yielding(inner);
+        let p = png(200, 200);
+        assert!(p.bytes.len() > crate::protocol::CHUNK_BYTES);
+        let cfg = Config::default();
+        let peer_side = async {
+            peer.greet().await;
+            let first = peer.next().await;
+            peer.reply(Body::Ack {
+                message_id: first.message_id,
+            });
+            peer
+        };
+        let (r, _peer) = tokio::join!(send_image_once(&mut link, ID, &p, &cfg), peer_side);
+        assert_eq!(r.unwrap_err().error, TransportError::Unexpected);
+    }
+
+    struct Breaking {
+        inner: MockLink,
+        sends_left: usize,
+    }
+
+    impl Link for Breaking {
+        async fn send(&mut self, e: &Envelope) -> Result<(), TransportError> {
+            if self.sends_left == 0 {
+                return Err(TransportError::Closed);
+            }
+            self.sends_left -= 1;
+            self.inner.send(e).await
+        }
+        async fn recv(&mut self) -> Result<Envelope, TransportError> {
+            self.inner.recv().await
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn send_error_still_reads_rejection() {
+        let (inner, peer) = pair();
+        let mut link = Breaking {
+            inner,
+            sends_left: 2,
+        };
+        let p = png(200, 200);
+        let cfg = Config::default();
+        let (r, ()) = tokio::join!(send_image_once(&mut link, ID, &p, &cfg), old_peer(peer));
+        assert_eq!(
+            r.map_err(image_label),
+            Err("device does not support images")
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn send_error_without_reply_is_no_reply() {
+        let (inner, mut peer) = pair();
+        let mut link = Breaking {
+            inner,
+            sends_left: 2,
+        };
+        let p = png(200, 200);
+        let cfg = Config::default();
+        let peer_side = async {
+            peer.greet().await;
+            peer.next().await;
+            peer
+        };
+        let (r, _peer) = tokio::join!(send_image_once(&mut link, ID, &p, &cfg), peer_side);
+        let e = r.unwrap_err();
+        assert_eq!((e.sent, e.error), (true, TransportError::Closed));
+        assert_eq!(image_label(e), "no reply from device");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn silent_receiver_times_out() {
+        let (mut link, mut peer) = pair();
+        let p = png(2, 2);
+        let cfg = Config::default();
+        let peer_side = async {
+            peer.greet().await;
+            peer.next().await;
+            peer
+        };
+        let (r, _peer) = tokio::join!(send_image_once(&mut link, ID, &p, &cfg), peer_side);
+        assert_eq!(r.map_err(image_label), Err("no reply from device"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ack_for_other_id_is_unexpected() {
+        let (mut link, mut peer) = pair();
+        let p = png(2, 2);
+        let cfg = Config::default();
+        let peer_side = async {
+            peer.greet().await;
+            peer.next().await;
+            peer.reply(Body::Ack {
+                message_id: Uuid::new_v4(),
+            });
+            peer
+        };
+        let (r, _peer) = tokio::join!(send_image_once(&mut link, ID, &p, &cfg), peer_side);
+        assert_eq!(r.unwrap_err().error, TransportError::Unexpected);
+    }
+
+    #[test]
+    fn image_labels() {
+        let e = |sent, error| SendError { sent, error };
+        let r = TransportError::Rejected;
+        assert_eq!(
+            image_label(e(true, r(Reason::TooLarge))),
+            "image exceeds 10 MiB"
+        );
+        assert_eq!(
+            image_label(e(true, r(Reason::UnsupportedMime))),
+            "unsupported image"
+        );
+        assert_eq!(
+            image_label(e(true, r(Reason::Malformed))),
+            "unsupported image"
+        );
+        assert_eq!(
+            image_label(e(true, r(Reason::UnsupportedType))),
+            "device does not support images"
+        );
+        assert_eq!(image_label(e(false, TransportError::Io)), "device offline");
+        assert_eq!(
+            image_label(e(false, TransportError::Untrusted)),
+            "device not trusted"
+        );
+    }
+
+    fn info_ids(images: &Images) -> Vec<u64> {
+        images.list().iter().map(|i| i.id).collect()
+    }
+
+    #[test]
+    fn images_cap_drops_oldest() {
+        let images = Images::new(IMAGE_CAP);
+        for _ in 0..IMAGE_CAP + 1 {
+            images.push("PC".into(), png(1, 1));
+        }
+        assert_eq!(info_ids(&images), [6, 5, 4, 3, 2]);
+        assert_eq!(images.get(1), Err(NO_ITEM));
+        assert_eq!(images.get(6).unwrap(), png(1, 1));
+    }
+
+    #[test]
+    fn images_list_carries_metadata_newest_first() {
+        let images = Images::new(IMAGE_CAP);
+        images.push("PC-1".into(), png(3, 2));
+        images.push("PC-2".into(), png(1, 1));
+        let list = images.list();
+        assert_eq!(list[0].from, "PC-2");
+        let p = png(3, 2);
+        assert_eq!(
+            list[1],
+            ImageInfo {
+                id: 1,
+                from: "PC-1".into(),
+                mime: Mime::Png,
+                size: p.bytes.len() as u64,
+                width: 3,
+                height: 2,
+            }
+        );
+        let s = format!("{:?}", list[1]);
+        assert!(!s.contains("PC-1"));
+    }
+
+    #[test]
+    fn images_remove_and_clear() {
+        let images = Images::new(IMAGE_CAP);
+        images.push("PC".into(), png(1, 1));
+        images.push("PC".into(), png(1, 1));
+        assert_eq!(images.remove(1), Ok(()));
+        assert_eq!(images.remove(1), Err(NO_ITEM));
+        assert_eq!(info_ids(&images), [2]);
+        images.clear();
+        assert!(images.list().is_empty());
+        images.push("PC".into(), png(1, 1));
+        assert_eq!(info_ids(&images), [3]);
+    }
+
+    #[test]
+    fn image_never_reaches_writer_or_autosync() {
+        let (sink, writes) = recording(true);
+        let id = Uuid::new_v4();
+        sink.accept_image("PC-A", id, png(2, 2));
+        sink.accept_image("PC-A", id, png(2, 2));
+        assert!(writes.lock().unwrap().is_empty());
+        assert!(sink.inbox.list().is_empty());
+        assert_eq!(sink.images.list().len(), 1);
+        sink.accept("PC-A", PEER_ID, Uuid::new_v4(), "x".into());
+        assert_eq!(*writes.lock().unwrap(), ["x"]);
+    }
+
+    #[tokio::test]
+    async fn serve_stores_image_in_memory_only() {
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let (sink, writes) = recording(true);
+        let sink = Arc::new(sink);
+        let pb = peers_with(&a, "PC-A");
+        let listener = Listener::bind("127.0.0.1:0".parse().unwrap(), &Tls::pinned(&b, pb.clone()))
+            .await
+            .unwrap();
+        let addr = listener.local_addr();
+        tokio::spawn(serve(
+            listener,
+            b.device_id(),
+            pb,
+            Arc::clone(&sink),
+            Config::default(),
+        ));
+        assert_eq!(send_pic(&a, &b, addr, &png(5, 5)).await, Ok(()));
+        for _ in 0..100 {
+            if !sink.images.list().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let list = sink.images.list();
+        assert_eq!((list.len(), list[0].from.as_str()), (1, "PC-A"));
+        assert!(writes.lock().unwrap().is_empty());
+        assert!(sink.inbox.list().is_empty());
     }
 }

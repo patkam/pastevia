@@ -22,6 +22,7 @@ beforeEach(() => {
     list_paired: () => [],
     pairing_status: () => ({ state: "idle" }),
     list_incoming: () => [],
+    list_images: () => [],
     auto_sync_state: () => ({ on: false, paused: [] }),
     device_name: () => "PC-1",
     language: () => "th",
@@ -1582,5 +1583,139 @@ describe("history search and favorites", () => {
     render(<App />);
     await screen.findByText("ยังไม่มีข้อความเข้า");
     expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+  });
+});
+
+describe("images", () => {
+  const PAIRED = [{ id: ID, name: "PC-2" }];
+  const FOUND = [{ id: ID, addr: "192.168.1.5:47321", manual: false }];
+  const IMAGE = {
+    id: 1,
+    from: "PC-2",
+    mime: "image/png",
+    size: 2048,
+    width: 3,
+    height: 2,
+  };
+  const URL = "data:image/png;base64,AAAA";
+  const imageButton = () =>
+    screen.getByRole("button", { name: "ส่งภาพจากคลิปบอร์ดไปยัง PC-2" });
+
+  async function online() {
+    handlers.list_paired = () => PAIRED;
+    handlers.list_devices = () => FOUND;
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("ออนไลน์");
+    return user;
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("sends the clipboard image without any text", async () => {
+    handlers.send_image = () => undefined;
+    const user = await online();
+    expect(imageButton()).toBeEnabled();
+    await user.click(imageButton());
+    expect(invokeMock).toHaveBeenCalledWith("send_image", { id: ID });
+    expect(await screen.findByRole("status")).toHaveTextContent("ส่งแล้ว");
+  });
+
+  it("disables the image button for an unreachable device", async () => {
+    handlers.list_paired = () => PAIRED;
+    handlers.list_devices = () => [];
+    render(<App />);
+    await screen.findByText("ออฟไลน์");
+    expect(imageButton()).toBeDisabled();
+  });
+
+  it.each([
+    ["image exceeds 10 MiB", "ภาพใหญ่เกิน 10 MiB"],
+    ["unsupported image", "รองรับเฉพาะภาพ PNG หรือ JPEG"],
+    ["device does not support images", "อุปกรณ์ปลายทางยังรับภาพไม่ได้"],
+    ["images not supported on this device", "อุปกรณ์นี้ยังไม่รองรับภาพ"],
+    ["clipboard has no image", "คลิปบอร์ดไม่มีภาพ"],
+  ])("shows %s in Thai", async (label, thai) => {
+    handlers.send_image = reject(label);
+    const user = await online();
+    await user.click(imageButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent(thai);
+  });
+
+  it("shows received images with a preview fetched once", async () => {
+    vi.useFakeTimers();
+    handlers.list_images = () => [IMAGE];
+    handlers.image_preview = () => URL;
+    render(<App />);
+    await act(async () => vi.advanceTimersByTime(0));
+    expect(
+      screen.getByRole("heading", { name: "ภาพที่ได้รับ (เฉพาะรอบนี้)" }),
+    ).toBeInTheDocument();
+    const img = screen.getByRole("img", { name: "ภาพจาก PC-2" });
+    expect(img).toHaveAttribute("src", URL);
+    expect(screen.getByText("3×2 · 2 KiB")).toBeInTheDocument();
+    await act(async () => vi.advanceTimersByTime(4000));
+    const previews = invokeMock.mock.calls.filter(
+      ([c]) => c === "image_preview",
+    );
+    expect(previews).toEqual([["image_preview", { id: 1 }]]);
+  });
+
+  it("copies and deletes a received image", async () => {
+    let list = [IMAGE];
+    handlers.list_images = () => list;
+    handlers.image_preview = () => URL;
+    handlers.copy_image = () => undefined;
+    handlers.remove_image = () => {
+      list = [];
+    };
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(
+      await screen.findByRole("button", { name: "คัดลอกภาพจาก PC-2" }),
+    );
+    expect(invokeMock).toHaveBeenCalledWith("copy_image", { id: 1 });
+    expect(await screen.findByText("คัดลอกแล้ว")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "ลบภาพจาก PC-2" }));
+    expect(invokeMock).toHaveBeenCalledWith("remove_image", { id: 1 });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("img", { name: "ภาพจาก PC-2" }),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
+  it("explains a failed image copy", async () => {
+    handlers.list_images = () => [IMAGE];
+    handlers.image_preview = () => URL;
+    handlers.copy_image = reject("images not supported on this device");
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(
+      await screen.findByRole("button", { name: "คัดลอกภาพจาก PC-2" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "อุปกรณ์นี้ยังไม่รองรับภาพ",
+    );
+  });
+
+  it("renders no image section without images", async () => {
+    handlers.list_images = () => [];
+    render(<App />);
+    await screen.findByText("ยังไม่มีข้อความเข้า");
+    expect(
+      screen.queryByRole("heading", { name: "ภาพที่ได้รับ (เฉพาะรอบนี้)" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps working when the image list fails", async () => {
+    handlers.list_images = reject("boom");
+    render(<App />);
+    await screen.findByText("ยังไม่มีข้อความเข้า");
+    expect(
+      screen.queryByRole("heading", { name: "ภาพที่ได้รับ (เฉพาะรอบนี้)" }),
+    ).not.toBeInTheDocument();
   });
 });

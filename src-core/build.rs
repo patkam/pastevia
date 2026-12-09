@@ -32,6 +32,11 @@ fn main() {
             "language",
             "set_language",
             "take_shared",
+            "send_image",
+            "list_images",
+            "image_preview",
+            "copy_image",
+            "remove_image",
         ]),
     ))
     .expect("failed to run tauri-build");

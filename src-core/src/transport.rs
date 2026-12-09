@@ -8,6 +8,7 @@ use tokio::sync::{Notify, mpsc};
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
+use crate::picture::{Mime, Picture};
 use crate::protocol::{Body, Envelope, MAX_TEXT_BYTES, Reason};
 
 pub mod pairing;
@@ -18,6 +19,8 @@ pub(crate) use peers::valid_name;
 pub use peers::{Peer, Peers, PeersError};
 pub use tls::{Fingerprint, Identity, Tls};
 pub use ws::{Listener, PairingLink, PairingListener, WsLink, dial, dial_pairing};
+
+pub const TRANSFER_LIMIT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -257,37 +260,186 @@ async fn session<L: Link>(
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub enum Delivery {
+    Text { id: Uuid, text: String },
+    Image { id: Uuid, picture: Picture },
+}
+
+impl fmt::Debug for Delivery {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Delivery::Text { id, text } => f
+                .debug_struct("Text")
+                .field("id", id)
+                .field("len", &text.len())
+                .finish(),
+            Delivery::Image { id, picture } => f
+                .debug_struct("Image")
+                .field("id", id)
+                .field("picture", picture)
+                .finish(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Delivery {
+    pub(crate) fn text(&self) -> &str {
+        match self {
+            Delivery::Text { text, .. } => text,
+            Delivery::Image { .. } => panic!("not text"),
+        }
+    }
+}
+
+struct Chunk {
+    transfer_id: Uuid,
+    index: u32,
+    count: u32,
+    mime: Mime,
+    size: u64,
+    data: Vec<u8>,
+}
+
+struct Assembly {
+    transfer_id: Uuid,
+    count: u32,
+    mime: Mime,
+    size: u64,
+    next: u32,
+    until: tokio::time::Instant,
+    buf: Vec<u8>,
+}
+
+fn assemble(open: &mut Option<Assembly>, c: Chunk) -> Result<Option<Picture>, (Uuid, Reason)> {
+    let a = match open {
+        Some(a) => a,
+        None if c.index == 0 => open.insert(Assembly {
+            transfer_id: c.transfer_id,
+            count: c.count,
+            mime: c.mime,
+            size: c.size,
+            next: 0,
+            until: tokio::time::Instant::now() + TRANSFER_LIMIT,
+            buf: Vec::new(),
+        }),
+        None => return Err((c.transfer_id, Reason::Malformed)),
+    };
+    let same = (c.transfer_id, c.count, c.mime, c.size) == (a.transfer_id, a.count, a.mime, a.size);
+    if !same || c.index != a.next {
+        return Err((a.transfer_id, Reason::Malformed));
+    }
+    a.buf.extend_from_slice(&c.data);
+    a.next += 1;
+    if a.next < a.count {
+        return Ok(None);
+    }
+    let Some(a) = open.take() else {
+        return Ok(None);
+    };
+    Picture::check(a.mime.as_str(), a.buf)
+        .map(Some)
+        .map_err(|r| (a.transfer_id, r))
+}
+
 pub async fn run_receiver<L: Link>(
     mut link: L,
     own_id: &str,
     cfg: &Config,
-    delivered: mpsc::Sender<(Uuid, String)>,
+    delivered: mpsc::Sender<Delivery>,
 ) -> TransportError {
     match receive(&mut link, own_id, cfg, &delivered).await {
+        Err(e @ TransportError::Rejected(_)) => {
+            drain(&mut link, cfg.reply_timeout).await;
+            e
+        }
         Err(e) => e,
         Ok(never) => match never {},
     }
+}
+
+async fn drain<L: Link>(link: &mut L, within: Duration) {
+    let _ = timeout(within, async {
+        while !matches!(
+            link.recv().await,
+            Err(TransportError::Closed | TransportError::Io)
+        ) {}
+    })
+    .await;
 }
 
 async fn receive<L: Link>(
     link: &mut L,
     own_id: &str,
     cfg: &Config,
-    delivered: &mpsc::Sender<(Uuid, String)>,
+    delivered: &mpsc::Sender<Delivery>,
 ) -> Result<Infallible, TransportError> {
     let mut seq = 0;
+    let mut open = None;
     greet(link, own_id, &mut seq, cfg.reply_timeout).await?;
     loop {
-        let e = recv_within(link, cfg.heartbeat + cfg.reply_timeout).await?;
+        let frame = cfg.heartbeat + cfg.reply_timeout;
+        let wait = open.as_ref().map_or(frame, |a: &Assembly| {
+            frame.min(
+                a.until
+                    .saturating_duration_since(tokio::time::Instant::now()),
+            )
+        });
+        let e = recv_within(link, wait).await?;
         let reply = match e.body {
             Body::Ping => Body::Pong,
             Body::ClipboardSync { text } => {
                 delivered
-                    .send((e.message_id, text))
+                    .send(Delivery::Text {
+                        id: e.message_id,
+                        text,
+                    })
                     .await
                     .map_err(|_| TransportError::Closed)?;
                 Body::Ack {
                     message_id: e.message_id,
+                }
+            }
+            Body::ClipboardChunk {
+                transfer_id,
+                index,
+                count,
+                mime,
+                size,
+                data,
+            } => {
+                let chunk = Chunk {
+                    transfer_id,
+                    index,
+                    count,
+                    mime,
+                    size,
+                    data,
+                };
+                match assemble(&mut open, chunk) {
+                    Ok(None) => continue,
+                    Ok(Some(picture)) => {
+                        delivered
+                            .send(Delivery::Image {
+                                id: transfer_id,
+                                picture,
+                            })
+                            .await
+                            .map_err(|_| TransportError::Closed)?;
+                        Body::Ack {
+                            message_id: transfer_id,
+                        }
+                    }
+                    Err((id, reason)) => {
+                        let body = Body::Reject {
+                            message_id: Some(id),
+                            reason,
+                        };
+                        link.send(&next(own_id, &mut seq, Uuid::new_v4(), body))
+                            .await?;
+                        return Err(TransportError::Rejected(reason));
+                    }
                 }
             }
             _ => continue,
@@ -618,7 +770,7 @@ pub(crate) mod tests {
 
     async fn with_receiver(
         link: MockLink,
-        delivered: mpsc::Sender<(Uuid, String)>,
+        delivered: mpsc::Sender<Delivery>,
         body: impl Future<Output = ()>,
     ) {
         let cfg = Config::default();
@@ -638,7 +790,13 @@ pub(crate) mod tests {
             let id = sync.message_id;
             for _ in 0..2 {
                 peer.send(sync.clone());
-                assert_eq!(rx.recv().await.unwrap(), (id, "x".to_owned()));
+                assert_eq!(
+                    rx.recv().await.unwrap(),
+                    Delivery::Text {
+                        id,
+                        text: "x".to_owned()
+                    }
+                );
                 assert_eq!(peer.next().await.body, Body::Ack { message_id: id });
             }
         })
@@ -659,7 +817,7 @@ pub(crate) mod tests {
             );
             let id = sync.message_id;
             peer.send(sync);
-            assert_eq!(rx.recv().await.unwrap().1, "สวัสดี");
+            assert_eq!(rx.recv().await.unwrap().text(), "สวัสดี");
             assert_eq!(peer.next().await.body, Body::Ack { message_id: id });
         })
         .await;
@@ -681,13 +839,18 @@ pub(crate) mod tests {
     async fn receiver_acks_only_after_delivery() {
         let (link, mut peer) = pair();
         let (tx, mut rx) = mpsc::channel(1);
-        tx.send((Uuid::nil(), "old".into())).await.unwrap();
+        tx.send(Delivery::Text {
+            id: Uuid::nil(),
+            text: "old".into(),
+        })
+        .await
+        .unwrap();
         with_receiver(link, tx, async {
             peer.greet().await;
             peer.reply(Body::ClipboardSync { text: "new".into() });
             sleep(Duration::from_secs(1)).await;
             assert!(peer.from_link.try_recv().is_err());
-            assert_eq!(rx.recv().await.unwrap().1, "old");
+            assert_eq!(rx.recv().await.unwrap().text(), "old");
             assert!(matches!(peer.next().await.body, Body::Ack { .. }));
         })
         .await;
@@ -737,5 +900,218 @@ pub(crate) mod tests {
             TransportError::Rejected(Reason::TooLarge).to_string(),
             "rejected"
         );
+    }
+
+    use crate::picture::{Mime, Picture};
+    use crate::protocol::chunks;
+
+    fn noisy_png(w: u32, h: u32) -> Picture {
+        let mut seed = 0x1234_5678u32;
+        let px: Vec<u8> = (0..w * h * 4)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                (seed >> 16) as u8
+            })
+            .collect();
+        Picture::from_rgba(w, h, &px).unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn assembles_multi_chunk_picture() {
+        let (link, mut peer) = pair();
+        let (tx, mut rx) = mpsc::channel(4);
+        let pic = noisy_png(200, 200);
+        let t = Uuid::new_v4();
+        let list = chunks(PEER, 1, t, &pic);
+        assert!(list.len() >= 3);
+        with_receiver(link, tx, async {
+            peer.greet().await;
+            for e in &list[..list.len() - 1] {
+                peer.send(e.clone());
+            }
+            sleep(Duration::from_secs(1)).await;
+            assert!(peer.from_link.try_recv().is_err());
+            assert!(rx.try_recv().is_err());
+            peer.send(list.last().unwrap().clone());
+            assert_eq!(
+                rx.recv().await.unwrap(),
+                Delivery::Image {
+                    id: t,
+                    picture: pic.clone()
+                }
+            );
+            assert_eq!(peer.next().await.body, Body::Ack { message_id: t });
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn single_chunk_picture() {
+        let (link, mut peer) = pair();
+        let (tx, mut rx) = mpsc::channel(4);
+        let pic = noisy_png(2, 2);
+        let t = Uuid::new_v4();
+        with_receiver(link, tx, async {
+            peer.greet().await;
+            peer.send(chunks(PEER, 1, t, &pic).remove(0));
+            assert!(matches!(rx.recv().await.unwrap(), Delivery::Image { id, .. } if id == t));
+            assert_eq!(peer.next().await.body, Body::Ack { message_id: t });
+            peer.reply(Body::ClipboardSync {
+                text: "after".into(),
+            });
+            assert_eq!(rx.recv().await.unwrap().text(), "after");
+        })
+        .await;
+    }
+
+    async fn refused(frames: Vec<Envelope>) -> (TransportError, Vec<Body>, bool) {
+        let (link, mut peer) = pair();
+        let (tx, mut rx) = mpsc::channel(4);
+        peer.reply(Body::Hello);
+        for e in frames {
+            peer.send(e);
+        }
+        let e = run_receiver(link, ID, &Config::default(), tx).await;
+        let mut replies = Vec::new();
+        while let Ok(r) = peer.from_link.try_recv() {
+            replies.push(r.body);
+        }
+        (e, replies, rx.try_recv().is_ok())
+    }
+
+    fn reject(id: Uuid, reason: Reason) -> Body {
+        Body::Reject {
+            message_id: Some(id),
+            reason,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn out_of_order_chunk_rejects_and_closes() {
+        let t = Uuid::new_v4();
+        let list = chunks(PEER, 1, t, &noisy_png(200, 200));
+        let (e, replies, got) = refused(vec![list[0].clone(), list[2].clone()]).await;
+        assert_eq!(e, TransportError::Rejected(Reason::Malformed));
+        assert_eq!(replies, [Body::Hello, reject(t, Reason::Malformed)]);
+        assert!(!got);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn changed_transfer_id_rejects() {
+        let pic = noisy_png(200, 200);
+        let t = Uuid::new_v4();
+        let a = chunks(PEER, 1, t, &pic);
+        let b = chunks(PEER, 1, Uuid::new_v4(), &pic);
+        let (e, replies, got) = refused(vec![a[0].clone(), b[1].clone()]).await;
+        assert_eq!(e, TransportError::Rejected(Reason::Malformed));
+        assert_eq!(replies, [Body::Hello, reject(t, Reason::Malformed)]);
+        assert!(!got);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn second_index_zero_rejects() {
+        let t = Uuid::new_v4();
+        let list = chunks(PEER, 1, t, &noisy_png(200, 200));
+        let (e, replies, _) = refused(vec![list[0].clone(), list[0].clone()]).await;
+        assert_eq!(e, TransportError::Rejected(Reason::Malformed));
+        assert_eq!(replies, [Body::Hello, reject(t, Reason::Malformed)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn chunk_without_start_rejects() {
+        let t = Uuid::new_v4();
+        let list = chunks(PEER, 1, t, &noisy_png(200, 200));
+        let (e, replies, _) = refused(vec![list[1].clone()]).await;
+        assert_eq!(e, TransportError::Rejected(Reason::Malformed));
+        assert_eq!(replies, [Body::Hello, reject(t, Reason::Malformed)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn changed_mime_or_size_rejects() {
+        let t = Uuid::new_v4();
+        let list = chunks(PEER, 1, t, &noisy_png(200, 200));
+        let mut second = list[1].clone();
+        if let Body::ClipboardChunk { mime, .. } = &mut second.body {
+            *mime = Mime::Jpeg;
+        }
+        let (e, _, _) = refused(vec![list[0].clone(), second]).await;
+        assert_eq!(e, TransportError::Rejected(Reason::Malformed));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn invalid_assembled_image_rejects() {
+        let fake = Picture {
+            mime: Mime::Png,
+            bytes: vec![7; 100_000],
+            width: 1,
+            height: 1,
+        };
+        let t = Uuid::new_v4();
+        let (e, replies, got) = refused(chunks(PEER, 1, t, &fake)).await;
+        assert_eq!(e, TransportError::Rejected(Reason::UnsupportedMime));
+        assert_eq!(replies, [Body::Hello, reject(t, Reason::UnsupportedMime)]);
+        assert!(!got);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_transfer_times_out() {
+        let (link, peer) = pair();
+        let (tx, mut rx) = mpsc::channel(4);
+        peer.reply(Body::Hello);
+        peer.send(chunks(PEER, 1, Uuid::new_v4(), &noisy_png(200, 200)).remove(0));
+        let e = run_receiver(link, ID, &Config::default(), tx).await;
+        assert_eq!(e, TransportError::Timeout);
+        assert!(rx.try_recv().is_err());
+        drop(peer);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pings_do_not_keep_a_transfer_open() {
+        let (link, peer) = pair();
+        let (tx, _rx) = mpsc::channel(4);
+        peer.reply(Body::Hello);
+        peer.send(chunks(PEER, 1, Uuid::new_v4(), &noisy_png(200, 200)).remove(0));
+        let pinger = tokio::spawn(async move {
+            for _ in 0..30 {
+                sleep(Duration::from_secs(10)).await;
+                peer.reply(Body::Ping);
+            }
+            peer
+        });
+        let start = tokio::time::Instant::now();
+        let e = run_receiver(link, ID, &Config::default(), tx).await;
+        assert_eq!(e, TransportError::Timeout);
+        assert!(start.elapsed() <= TRANSFER_LIMIT + Duration::from_secs(1));
+        pinger.abort();
+    }
+
+    #[test]
+    fn buffer_grows_with_received_chunks_only() {
+        let declared = crate::picture::MAX_IMAGE_BYTES as u64;
+        let mut open = None;
+        let first = Chunk {
+            transfer_id: Uuid::nil(),
+            index: 0,
+            count: declared.div_ceil(crate::protocol::CHUNK_BYTES as u64) as u32,
+            mime: Mime::Png,
+            size: declared,
+            data: vec![0; crate::protocol::CHUNK_BYTES],
+        };
+        assert_eq!(assemble(&mut open, first), Ok(None));
+        assert!(open.unwrap().buf.capacity() < 2 * crate::protocol::CHUNK_BYTES);
+    }
+
+    #[test]
+    fn delivery_debug_hides_content() {
+        let d = Delivery::Text {
+            id: Uuid::nil(),
+            text: "secret-123".into(),
+        };
+        assert!(!format!("{d:?}").contains("secret-123"));
+        let i = Delivery::Image {
+            id: Uuid::nil(),
+            picture: noisy_png(1, 1),
+        };
+        assert!(format!("{i:?}").contains("Picture"));
     }
 }

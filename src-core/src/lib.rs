@@ -7,6 +7,7 @@ pub mod i18n;
 pub mod keystore;
 pub mod pair_link;
 pub mod pairing_session;
+pub mod picture;
 pub mod protocol;
 pub mod settings;
 pub mod status;
@@ -31,7 +32,7 @@ use pairing_session::{PAIR_PORT, PairingSession, Status};
 use settings::SettingsStore;
 #[cfg(desktop)]
 use status::StatusInput;
-use sync::{HISTORY_FAILED, INBOX_CAP, Inbox, Incoming, Sink};
+use sync::{HISTORY_FAILED, IMAGE_CAP, INBOX_CAP, ImageInfo, Images, Inbox, Incoming, Sink};
 #[cfg(desktop)]
 use tauri::WindowEvent;
 #[cfg(desktop)]
@@ -274,6 +275,69 @@ async fn send_text(
     Ok(())
 }
 
+#[cfg(desktop)]
+fn image_clipboard(_app: &AppHandle) -> Result<SystemClipboard, String> {
+    SystemClipboard::new().map_err(|e| e.to_string())
+}
+
+#[cfg(mobile)]
+fn image_clipboard(app: &AppHandle) -> Result<clipboard::MobileClipboard, String> {
+    Ok(clipboard::MobileClipboard(app.state::<Bridge>().0.clone()))
+}
+
+#[tauri::command]
+async fn send_image(
+    app: AppHandle,
+    trust: State<'_, TrustState>,
+    discovery: State<'_, Discovery>,
+    last_good: State<'_, LastGood>,
+    id: String,
+) -> Result<(), String> {
+    let reader = app.clone();
+    let picture = tauri::async_runtime::spawn_blocking(move || {
+        commands::read_image_from(&mut image_clipboard(&reader)?)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let t = trusted(&trust)?;
+    let devices = commands::list_from(&discovery.list);
+    let (fp, addrs) = commands::send_candidates(&t.peers, &devices, &id, last_good.get(&id))?;
+    let tls = Tls::pinned(&t.identity, t.peers.clone());
+    let own_id = t.identity.device_id();
+    let cfg = Config::default();
+    let addr = commands::send_first(&addrs, commands::IMAGE_SEND_LIMIT, |a| {
+        sync::send_image_to(a, fp, &own_id, &tls, &picture, &cfg)
+    })
+    .await?;
+    last_good.set(&id, addr);
+    Ok(())
+}
+
+#[tauri::command]
+fn list_images(images: State<Arc<Images>>) -> Vec<ImageInfo> {
+    images.list()
+}
+
+#[tauri::command]
+fn image_preview(images: State<Arc<Images>>, id: u64) -> Result<String, String> {
+    commands::preview_of(&images, id)
+}
+
+#[tauri::command]
+async fn copy_image(app: AppHandle, images: State<'_, Arc<Images>>, id: u64) -> Result<(), String> {
+    let images = Arc::clone(&images);
+    tauri::async_runtime::spawn_blocking(move || {
+        commands::write_image_to(&mut image_clipboard(&app)?, &images, id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn remove_image(images: State<Arc<Images>>, id: u64) -> Result<(), String> {
+    images.remove(id).map_err(str::to_owned)
+}
+
 #[tauri::command]
 fn list_incoming(
     receiver: State<Receiver>,
@@ -387,7 +451,8 @@ fn set_history_days(
 }
 
 #[tauri::command]
-fn clear_incoming(inbox: State<Arc<Inbox>>) -> Result<(), String> {
+fn clear_incoming(inbox: State<Arc<Inbox>>, images: State<Arc<Images>>) -> Result<(), String> {
+    images.clear();
     inbox.clear().map_err(|_| HISTORY_FAILED.to_owned())
 }
 
@@ -818,8 +883,11 @@ pub fn run() {
             for id in &saved.paused {
                 autosync.set_paused(id, true);
             }
+            let images = Arc::new(Images::new(IMAGE_CAP));
+            app.manage(Arc::clone(&images));
             let sink = Arc::new(Sink::new(
                 Arc::clone(&inbox),
+                images,
                 Arc::clone(&autosync),
                 sync::serial_writer(synced_writer(app.handle())),
             ));
@@ -902,7 +970,12 @@ pub fn run() {
             set_device_name,
             language,
             set_language,
-            take_shared
+            take_shared,
+            send_image,
+            list_images,
+            image_preview,
+            copy_image,
+            remove_image
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

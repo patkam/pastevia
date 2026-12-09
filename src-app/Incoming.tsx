@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { explain, useMessages } from "./i18n";
 
@@ -176,6 +176,117 @@ export function IncomingList() {
       {failed && (
         <p role="alert" className="text-sm text-destructive">
           {m.clipboardUnavailable}
+        </p>
+      )}
+    </section>
+  );
+}
+
+type ImageInfo = {
+  id: number;
+  from: string;
+  mime: string;
+  size: number;
+  width: number;
+  height: number;
+};
+
+export function ImageList() {
+  const m = useMessages();
+  const [items, setItems] = useState<ImageInfo[]>([]);
+  const [previews, setPreviews] = useState<Record<number, string>>({});
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const asked = useRef(new Set<number>());
+
+  const refresh = useCallback(
+    () => invoke<ImageInfo[]>("list_images").then(setItems, () => setItems([])),
+    [],
+  );
+
+  useEffect(() => {
+    refresh();
+    const timer = setInterval(refresh, POLL_MS);
+    return () => clearInterval(timer);
+  }, [refresh]);
+
+  useEffect(() => {
+    const ids = new Set(items.map((i) => i.id));
+    for (const id of asked.current) {
+      if (!ids.has(id)) asked.current.delete(id);
+    }
+    setPreviews((p) =>
+      Object.fromEntries(Object.entries(p).filter(([k]) => ids.has(Number(k)))),
+    );
+    for (const id of ids) {
+      if (asked.current.has(id)) continue;
+      asked.current.add(id);
+      invoke<string>("image_preview", { id }).then(
+        (url) => setPreviews((p) => ({ ...p, [id]: url })),
+        () => {},
+      );
+    }
+  }, [items]);
+
+  async function act(cmd: string, id: number) {
+    try {
+      await invoke(cmd, { id });
+      setError(null);
+      setCopied(cmd === "copy_image");
+      await refresh();
+    } catch (e) {
+      setCopied(false);
+      setError(String(e));
+    }
+  }
+
+  if (items.length === 0) return null;
+  return (
+    <section aria-labelledby="images-heading" className="flex flex-col gap-2">
+      <h2 id="images-heading">{m.images}</h2>
+      <ul className="flex flex-col border-t">
+        {items.map((img) => (
+          <li key={img.id} className="flex items-start gap-2 border-b py-3">
+            <img
+              alt={m.imageFrom(img.from)}
+              src={previews[img.id]}
+              className="h-20 w-20 rounded object-contain"
+            />
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-medium text-muted-foreground">
+                {img.from}
+              </p>
+              <p className="text-sm">
+                {`${img.width}×${img.height} · ${Math.ceil(img.size / 1024)} KiB`}
+              </p>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              aria-label={m.copyImageFrom(img.from)}
+              onClick={() => act("copy_image", img.id)}
+            >
+              {m.copy}
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label={m.deleteImageFrom(img.from)}
+              onClick={() => act("remove_image", img.id)}
+            >
+              ✕
+            </Button>
+          </li>
+        ))}
+      </ul>
+      {copied && (
+        <p role="status" className="text-sm">
+          {m.copied}
+        </p>
+      )}
+      {error !== null && (
+        <p role="alert" className="text-sm text-destructive">
+          {explain(m, { code: error, fallback: "itemFailed" })}
         </p>
       )}
     </section>

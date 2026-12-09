@@ -2,6 +2,8 @@ use crate::autosync::AutoSync;
 use crate::clipboard::{Clipboard, ClipboardError};
 use crate::discovery::{Device, DeviceList, is_device_id, parse_manual};
 use crate::keystore::{SecretStore, load_or_create};
+use crate::picture::Picture;
+use crate::sync::Images;
 use crate::transport::{Fingerprint, Identity, Peer, Peers};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -20,6 +22,25 @@ pub fn write_to(cb: &mut impl Clipboard, text: &str) -> Result<(), String> {
         return Err("text exceeds 64 KiB".to_owned());
     }
     cb.write_text(text).map_err(|e| e.to_string())
+}
+
+pub fn read_image_from(cb: &mut impl Clipboard) -> Result<Picture, String> {
+    cb.read_image().map_err(|e| e.to_string())
+}
+
+pub fn write_image_to(cb: &mut impl Clipboard, images: &Images, id: u64) -> Result<(), String> {
+    let picture = images.get(id).map_err(str::to_owned)?;
+    cb.write_image(&picture).map_err(|e| e.to_string())
+}
+
+pub fn preview_of(images: &Images, id: u64) -> Result<String, String> {
+    use base64::Engine;
+    let p = images.get(id).map_err(str::to_owned)?;
+    Ok(format!(
+        "data:{};base64,{}",
+        p.mime.as_str(),
+        base64::engine::general_purpose::STANDARD.encode(&p.bytes)
+    ))
 }
 
 pub fn shared_from(reply: serde_json::Value) -> Result<String, String> {
@@ -112,6 +133,7 @@ pub fn revoke_from(peers: &Peers, id: &str) -> Result<(), String> {
 }
 
 pub const SEND_LIMIT: Duration = Duration::from_secs(10);
+pub const IMAGE_SEND_LIMIT: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 pub struct LastGood(Mutex<std::collections::HashMap<String, SocketAddr>>);
@@ -757,6 +779,11 @@ b"
             "auto-sync-state",
             "device-name",
             "set-device-name",
+            "send-image",
+            "list-images",
+            "image-preview",
+            "copy-image",
+            "remove-image",
         ] {
             assert!(cap.contains(&format!("\"allow-{cmd}\"")), "{cmd}");
         }
@@ -764,5 +791,50 @@ b"
             !cap.contains("core:"),
             "capability must not grant core plugins"
         );
+    }
+
+    use crate::picture::Picture;
+    use crate::sync::{IMAGE_CAP, Images};
+
+    fn pic() -> Picture {
+        Picture::from_rgba(1, 1, &[1, 2, 3, 255]).unwrap()
+    }
+
+    #[test]
+    fn read_image_from_maps_errors() {
+        let mut cb = MemoryClipboard::default();
+        assert_eq!(
+            read_image_from(&mut cb),
+            Err("clipboard has no image".to_owned())
+        );
+        cb.write_image(&pic()).unwrap();
+        assert_eq!(read_image_from(&mut cb), Ok(pic()));
+    }
+
+    #[test]
+    fn write_image_to_writes_stored_picture() {
+        let images = Images::new(IMAGE_CAP);
+        images.push("PC".into(), pic());
+        let mut cb = MemoryClipboard::default();
+        assert_eq!(
+            write_image_to(&mut cb, &images, 9),
+            Err("item not found".to_owned())
+        );
+        assert_eq!(write_image_to(&mut cb, &images, 1), Ok(()));
+        assert_eq!(cb.read_image(), Ok(pic()));
+    }
+
+    #[test]
+    fn preview_is_a_data_url() {
+        use base64::Engine;
+        let images = Images::new(IMAGE_CAP);
+        images.push("PC".into(), pic());
+        let url = preview_of(&images, 1).unwrap();
+        let data = url.strip_prefix("data:image/png;base64,").unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .unwrap();
+        assert_eq!(bytes, pic().bytes);
+        assert_eq!(preview_of(&images, 2), Err("item not found".to_owned()));
     }
 }

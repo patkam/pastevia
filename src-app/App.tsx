@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Settings } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { HistorySetting, IncomingList } from "./Incoming";
+import { HistorySetting, ImageList, IncomingList } from "./Incoming";
 import {
   explain,
   type Key,
@@ -136,20 +136,24 @@ function App() {
 
   const online = new Set(devices.filter((d) => !d.manual).map((d) => d.id));
   const viaManual = devices.some((d) => d.manual);
-  async function send(id: string) {
+  async function deliver(action: () => Promise<void>) {
     setSending(true);
     setError(null);
     setStatus("sending");
-    await run(
-      async () => {
-        await invoke("send_text", { id, text });
-        setShared(false);
-      },
-      "sent",
-      "sendFailed",
-    );
+    await run(action, "sent", "sendFailed");
     setSending(false);
   }
+
+  const send = (id: string) =>
+    deliver(async () => {
+      await invoke("send_text", { id, text });
+      setShared(false);
+    });
+
+  const sendImage = (id: string) =>
+    deliver(async () => {
+      await invoke("send_image", { id });
+    });
 
   const toggleAuto = (on: boolean) =>
     run(
@@ -319,6 +323,8 @@ function App() {
                 paused={paused}
                 canSend={text.trim() !== "" && !sending}
                 onSend={send}
+                canSendImage={!sending}
+                onSendImage={sendImage}
                 empty={
                   <Button
                     variant="link"
@@ -342,7 +348,8 @@ function App() {
               />
             </div>
 
-            <div className="p-6">
+            <div className="flex flex-col gap-6 p-6">
+              <ImageList />
               <IncomingList />
             </div>
           </div>

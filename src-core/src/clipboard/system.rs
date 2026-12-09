@@ -50,6 +50,31 @@ impl Clipboard for SystemClipboard {
     fn write_text(&mut self, text: &str) -> Result<(), ClipboardError> {
         self.inner.set_text(text).map_err(map_error)
     }
+
+    #[cfg(windows)]
+    fn read_image(&mut self) -> Result<crate::picture::Picture, ClipboardError> {
+        let img = self.inner.get_image().map_err(|e| match map_error(e) {
+            ClipboardError::Empty => ClipboardError::NoImage,
+            other => other,
+        })?;
+        crate::picture::Picture::from_rgba(img.width as u32, img.height as u32, &img.bytes)
+            .map_err(ClipboardError::BadImage)
+    }
+
+    #[cfg(windows)]
+    fn write_image(&mut self, picture: &crate::picture::Picture) -> Result<(), ClipboardError> {
+        use arboard::SetExtWindows;
+        let (width, height, rgba) = picture.rgba().map_err(ClipboardError::BadImage)?;
+        self.inner
+            .set()
+            .exclude_from_cloud()
+            .image(arboard::ImageData {
+                width: width as usize,
+                height: height as usize,
+                bytes: rgba.into(),
+            })
+            .map_err(map_error)
+    }
 }
 
 #[cfg(test)]
@@ -78,6 +103,25 @@ mod tests {
         let saved = cb.read_text().ok();
         cb.write_text_no_cloud("pv16-no-cloud ไทย").unwrap();
         assert_eq!(cb.read_text().unwrap(), "pv16-no-cloud ไทย");
+        if let Some(prev) = saved {
+            let _ = cb.write_text(&prev);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "overwrites the real system clipboard; run with cargo test -- --ignored"]
+    fn system_clipboard_image_round_trip() {
+        let mut cb = SystemClipboard::new().unwrap();
+        let saved = cb.read_text().ok();
+        let px: Vec<u8> = (0..4 * 3 * 4).map(|i| i as u8 | 0x80).collect();
+        let pic = crate::picture::Picture::from_rgba(4, 3, &px).unwrap();
+        cb.write_image(&pic).unwrap();
+        let back = cb.read_image().unwrap();
+        assert_eq!((back.width, back.height), (4, 3));
+        assert_eq!(back.rgba().unwrap().2, px);
+        cb.write_text("pv25 text").unwrap();
+        assert_eq!(cb.read_image(), Err(ClipboardError::NoImage));
         if let Some(prev) = saved {
             let _ = cb.write_text(&prev);
         }

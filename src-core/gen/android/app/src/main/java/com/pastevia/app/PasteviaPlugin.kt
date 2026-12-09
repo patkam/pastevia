@@ -2,6 +2,7 @@ package com.pastevia.app
 
 import android.app.Activity
 import android.content.Intent
+import android.util.Base64
 import android.webkit.WebView
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -17,6 +18,12 @@ class WriteTextArgs {
 }
 
 @InvokeArg
+class WriteImageArgs {
+    lateinit var mime: String
+    lateinit var data: String
+}
+
+@InvokeArg
 class SaveSecretArgs {
     lateinit var secret: IntArray
 }
@@ -24,6 +31,7 @@ class SaveSecretArgs {
 @TauriPlugin
 class PasteviaPlugin(private val activity: Activity) : Plugin(activity) {
     private val clipboard by lazy { ClipboardText(activity) }
+    private val images by lazy { ClipboardImage(activity) }
     private val secrets by lazy { SecretBox(activity) }
 
     @Volatile
@@ -58,6 +66,31 @@ class PasteviaPlugin(private val activity: Activity) : Plugin(activity) {
     fun writeText(invoke: Invoke) {
         try {
             clipboard.write(invoke.parseArgs(WriteTextArgs::class.java).text)
+            invoke.resolve()
+        } catch (e: Exception) {
+            invoke.reject("unavailable")
+        }
+    }
+
+    @Command
+    fun readImage(invoke: Invoke) {
+        try {
+            val image = images.read()
+            invoke.resolve(
+                JSObject()
+                    .put("mime", image?.first)
+                    .put("data", image?.second?.let { Base64.encodeToString(it, Base64.NO_WRAP) }),
+            )
+        } catch (e: Exception) {
+            invoke.reject("unavailable")
+        }
+    }
+
+    @Command
+    fun writeImage(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(WriteImageArgs::class.java)
+            images.write(args.mime, Base64.decode(args.data, Base64.NO_WRAP))
             invoke.resolve()
         } catch (e: Exception) {
             invoke.reject("unavailable")
