@@ -8,8 +8,8 @@
 - จำกัดรายการอนุญาต Tauri IPC และตรวจข้อมูลภายนอกทั้งหมด
 - ห้ามเขียน comment ในโค้ดและไฟล์ตั้งค่า (รวม doc comment `///` `//!` `/** */` และ `// SAFETY:`) ให้ชื่อและการทดสอบอธิบายเจตนาแทน ยกเว้น directive ที่เครื่องมือต้องใช้ เช่น shebang `#!`, `/// <reference ...>`, `biome-ignore`
 - เพิ่มการทดสอบหน่วยและการถดถอย ใช้ mock สำหรับระบบและเครือข่าย
-- รัน pnpm lint, pnpm test, cargo fmt --check, cargo clippy, cargo test, cargo cov เมื่อกำหนดไว้ และบันทึกผลจริง
-- coverage ต้องไม่ต่ำกว่า 95% ทั้ง src-app (pnpm test) และ src-core (cargo cov)
+- รัน pnpm lint, pnpm test, cargo fmt --check, cargo clippy, cargo test, cargo cov, gofmt, go vet, go test เมื่อกำหนดไว้ และบันทึกผลจริง
+- coverage ต้องไม่ต่ำกว่า 95% ทั้ง src-app (pnpm test), src-core (cargo cov) และ relay (go test -coverprofile)
 - ไม่อ้างว่าทดสอบ macOS/iOS/Linux บน Windows
 - ไม่ commit ความลับหรือเปลี่ยนขอบเขตโดยไม่รายงาน
 - รายงานไฟล์ที่เปลี่ยน หลักฐานทดสอบ ความเสี่ยง และงานคงเหลือ
@@ -25,4 +25,9 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 cargo cov      # coverage ≥ 95% lines (cargo-llvm-cov)
+cd ../relay
+gofmt -l .     # ต้องไม่พิมพ์อะไร
+go vet ./...
+go test -coverprofile=cover.out ./...
+go tool cover -func=cover.out   # total ≥ 95%
 ```

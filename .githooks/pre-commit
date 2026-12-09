@@ -7,3 +7,8 @@ cd src-core
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo cov
+cd ../relay
+test -z "$(gofmt -l .)"
+go vet ./...
+go test -coverprofile=cover.out ./...
+go tool cover -func=cover.out | awk '/^total:/ { sub(/%/, "", $3); if ($3 + 0 < 95) { print "relay coverage " $3 "% < 95%"; exit 1 } }'
