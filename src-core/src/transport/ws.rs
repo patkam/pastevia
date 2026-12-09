@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 use futures_util::{SinkExt, StreamExt};
 use rustls::AlertDescription;
 use rustls::pki_types::ServerName;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
@@ -67,16 +68,16 @@ fn map_err(e: WsError) -> TransportError {
     }
 }
 
-pub struct WsLink {
-    ws: WebSocketStream<TlsStream<TcpStream>>,
+pub struct WsLink<S = TcpStream> {
+    ws: WebSocketStream<TlsStream<S>>,
     own_id: String,
     peer: Fingerprint,
     peers: Peers,
 }
 
-impl WsLink {
+impl<S: AsyncRead + AsyncWrite + Unpin> WsLink<S> {
     fn new(
-        ws: WebSocketStream<TlsStream<TcpStream>>,
+        ws: WebSocketStream<TlsStream<S>>,
         own_id: &str,
         peers: Option<Peers>,
     ) -> Result<Self, TransportError> {
@@ -110,11 +111,41 @@ pub(crate) async fn tls_connect(
     let tcp = TcpStream::connect(addr)
         .await
         .map_err(|_| TransportError::Io)?;
+    tls_client(tcp, tls).await
+}
+
+async fn tls_client<S: AsyncRead + AsyncWrite + Unpin>(
+    io: S,
+    tls: &Tls,
+) -> Result<tokio_rustls::client::TlsStream<S>, TransportError> {
     let name = ServerName::try_from(SERVER_NAME).expect("fixed name is valid");
     TlsConnector::from(tls.client())
-        .connect(name, tcp)
+        .connect(name, io)
         .await
         .map_err(io_err)
+}
+
+async fn ws_client<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: TlsStream<S>,
+    own_id: &str,
+    tls: &Tls,
+) -> Result<WsLink<S>, TransportError> {
+    let (ws, _) =
+        client_async_with_config(format!("wss://{SERVER_NAME}/"), stream, Some(ws_config()))
+            .await
+            .map_err(map_err)?;
+    WsLink::new(ws, own_id, tls.peers.clone())
+}
+
+async fn ws_server<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: TlsStream<S>,
+    own_id: &str,
+    peers: Option<Peers>,
+) -> Result<WsLink<S>, TransportError> {
+    let ws = accept_async_with_config(stream, Some(ws_config()))
+        .await
+        .map_err(map_err)?;
+    WsLink::new(ws, own_id, peers)
 }
 
 pub async fn dial(
@@ -125,13 +156,42 @@ pub async fn dial(
 ) -> Result<WsLink, TransportError> {
     let connect = async {
         let stream = TlsStream::Client(tls_connect(addr, tls).await?);
-        let (ws, _) =
-            client_async_with_config(format!("wss://{SERVER_NAME}/"), stream, Some(ws_config()))
-                .await
-                .map_err(map_err)?;
-        WsLink::new(ws, own_id, tls.peers.clone())
+        ws_client(stream, own_id, tls).await
     };
     timeout(cfg.connect_timeout, connect)
+        .await
+        .map_err(|_| TransportError::Timeout)?
+}
+
+pub async fn dial_stream<S: AsyncRead + AsyncWrite + Unpin>(
+    io: S,
+    own_id: &str,
+    tls: &Tls,
+    cfg: &Config,
+) -> Result<WsLink<S>, TransportError> {
+    let connect = async {
+        let stream = TlsStream::Client(tls_client(io, tls).await?);
+        ws_client(stream, own_id, tls).await
+    };
+    timeout(cfg.connect_timeout, connect)
+        .await
+        .map_err(|_| TransportError::Timeout)?
+}
+
+pub async fn accept_stream<S: AsyncRead + AsyncWrite + Unpin>(
+    io: S,
+    own_id: &str,
+    tls: &Tls,
+    cfg: &Config,
+) -> Result<WsLink<S>, TransportError> {
+    let accept = async {
+        let stream = TlsAcceptor::from(tls.server())
+            .accept(io)
+            .await
+            .map_err(io_err)?;
+        ws_server(TlsStream::Server(stream), own_id, tls.peers.clone()).await
+    };
+    timeout(cfg.connect_timeout, accept)
         .await
         .map_err(|_| TransportError::Timeout)?
 }
@@ -268,18 +328,16 @@ impl Listener {
 
     pub async fn accept(&self, own_id: &str, cfg: &Config) -> Result<WsLink, TransportError> {
         let stream = TlsStream::Server(self.tls_accept(cfg).await?);
-        let ws = timeout(
+        timeout(
             cfg.connect_timeout,
-            accept_async_with_config(stream, Some(ws_config())),
+            ws_server(stream, own_id, self.peers.clone()),
         )
         .await
         .map_err(|_| TransportError::Timeout)?
-        .map_err(map_err)?;
-        WsLink::new(ws, own_id, self.peers.clone())
     }
 }
 
-impl Link for WsLink {
+impl<S: AsyncRead + AsyncWrite + Unpin + Send> Link for WsLink<S> {
     async fn send(&mut self, e: &Envelope) -> Result<(), TransportError> {
         self.still_trusted().await?;
         let json = String::from_utf8(encode(e)).expect("serde_json writes UTF-8");
@@ -930,5 +988,403 @@ mod tests {
         assert!(client.expect("dial blocked by a silent peer").is_ok());
         let accepted = tokio::time::timeout(Duration::from_secs(1), server).await;
         assert!(accepted.expect("accept blocked").unwrap().is_ok());
+    }
+
+    use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, duplex};
+
+    const RELAY_BUF: usize = 64 * 1024;
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    enum Act {
+        #[default]
+        Pass,
+        Flip,
+        Repeat,
+        Drop,
+        Swap,
+        Close,
+    }
+
+    #[derive(Clone, Default)]
+    struct Relay {
+        up: Log,
+        down: Log,
+        act: Arc<std::sync::Mutex<Act>>,
+        held: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+    }
+
+    impl Relay {
+        fn arm(&self, act: Act) {
+            *self.act.lock().unwrap() = act;
+        }
+
+        fn apply(&self, mut record: Vec<u8>) -> Option<Vec<Vec<u8>>> {
+            if record[0] != 0x17 {
+                return Some(vec![record]);
+            }
+            let mut held = self.held.lock().unwrap();
+            if let Some(first) = held.take() {
+                return Some(vec![record, first]);
+            }
+            let act = std::mem::take(&mut *self.act.lock().unwrap());
+            match act {
+                Act::Pass => Some(vec![record]),
+                Act::Flip => {
+                    record[5] ^= 1;
+                    Some(vec![record])
+                }
+                Act::Repeat => Some(vec![record.clone(), record]),
+                Act::Drop => Some(vec![]),
+                Act::Swap => {
+                    *held = Some(record);
+                    Some(vec![])
+                }
+                Act::Close => None,
+            }
+        }
+    }
+
+    fn relay_ends(buf: usize) -> (DuplexStream, DuplexStream, DuplexStream, DuplexStream) {
+        let (a, a_relay) = duplex(buf);
+        let (b_relay, b) = duplex(buf);
+        (a, a_relay, b_relay, b)
+    }
+
+    async fn read_record(from: &mut (impl AsyncRead + Unpin)) -> Option<Vec<u8>> {
+        use tokio::io::AsyncReadExt;
+        let mut record = vec![0; 5];
+        from.read_exact(&mut record).await.ok()?;
+        let len = usize::from(u16::from_be_bytes([record[3], record[4]]));
+        record.resize(5 + len, 0);
+        from.read_exact(&mut record[5..]).await.ok()?;
+        Some(record)
+    }
+
+    async fn forward_records(
+        mut from: impl AsyncRead + Unpin,
+        mut to: impl AsyncWrite + Unpin,
+        relay: Relay,
+    ) {
+        use tokio::io::AsyncWriteExt;
+        while let Some(record) = read_record(&mut from).await {
+            relay.up.lock().unwrap().extend_from_slice(&record);
+            let Some(outs) = relay.apply(record) else {
+                let _ = to.shutdown().await;
+                return;
+            };
+            for out in outs {
+                if to.write_all(&out).await.is_err() {
+                    return;
+                }
+            }
+        }
+    }
+
+    async fn relayed_pair(
+        ta: &Tls,
+        tb: &Tls,
+        ida: &str,
+        idb: &str,
+        relay: &Relay,
+        buf: usize,
+    ) -> (WsLink<DuplexStream>, WsLink<DuplexStream>) {
+        let cfg = Config::default();
+        let (a, a_relay, b_relay, b) = relay_ends(buf);
+        let (ar, aw) = tokio::io::split(a_relay);
+        let (br, bw) = tokio::io::split(b_relay);
+        tokio::spawn(forward_records(ar, bw, relay.clone()));
+        tokio::spawn(copy_recording(br, aw, relay.down.clone()));
+        let (la, lb) = tokio::join!(
+            dial_stream(a, ida, ta, &cfg),
+            accept_stream(b, idb, tb, &cfg)
+        );
+        (la.unwrap(), lb.unwrap())
+    }
+
+    fn text_from(from: &str, text: &str) -> Envelope {
+        Envelope {
+            message_id: uuid::Uuid::new_v4(),
+            origin_device_id: from.to_owned(),
+            sequence: 0,
+            body: Body::ClipboardSync {
+                text: text.to_owned(),
+            },
+        }
+    }
+
+    fn text_of(e: &Envelope) -> &str {
+        match &e.body {
+            Body::ClipboardSync { text } => text,
+            other => panic!("not a text envelope: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn relay_round_trip_both_ways() {
+        let (a, b, ta, tb) = pinned_pair();
+        let (ida, idb) = (a.device_id(), b.device_id());
+        let relay = Relay::default();
+        let (mut la, mut lb) = relayed_pair(&ta, &tb, &ida, &idb, &relay, RELAY_BUF).await;
+        assert_eq!(la.peer_fingerprint(), b.fingerprint());
+        assert_eq!(lb.peer_fingerprint(), a.fingerprint());
+        la.send(&text_from(&ida, "pv27-a-to-b")).await.unwrap();
+        assert_eq!(text_of(&lb.recv().await.unwrap()), "pv27-a-to-b");
+        lb.send(&text_from(&idb, "pv27-b-to-a")).await.unwrap();
+        assert_eq!(text_of(&la.recv().await.unwrap()), "pv27-b-to-a");
+    }
+
+    #[tokio::test]
+    async fn silent_stream_times_out() {
+        let cfg = Config {
+            connect_timeout: Duration::from_millis(100),
+            ..Config::default()
+        };
+        let (_, _, ta, tb) = pinned_pair();
+        let (a, _held_a) = duplex(1024);
+        let dialed = tokio::time::timeout(Duration::from_secs(1), dial_stream(a, ID, &ta, &cfg));
+        assert!(matches!(
+            dialed.await.expect("dial_stream ignored its timeout"),
+            Err(TransportError::Timeout)
+        ));
+        let (b, _held_b) = duplex(1024);
+        let accepted =
+            tokio::time::timeout(Duration::from_secs(1), accept_stream(b, PEER, &tb, &cfg));
+        assert!(matches!(
+            accepted.await.expect("accept_stream ignored its timeout"),
+            Err(TransportError::Timeout)
+        ));
+    }
+
+    #[tokio::test]
+    async fn large_envelope_over_small_buffer() {
+        let (a, b, ta, tb) = pinned_pair();
+        let (ida, idb) = (a.device_id(), b.device_id());
+        let relay = Relay::default();
+        let (mut la, mut lb) = relayed_pair(&ta, &tb, &ida, &idb, &relay, 4096).await;
+        let big = "a".repeat(crate::protocol::MAX_TEXT_BYTES);
+        let envelope = text_from(&ida, &big);
+        let send = la.send(&envelope);
+        let (sent, got) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(send, lb.recv())
+        })
+        .await
+        .expect("large envelope stalled");
+        sent.unwrap();
+        assert_eq!(text_of(&got.unwrap()), big);
+    }
+
+    async fn armed_outcome(act: Act, sends: usize) -> (usize, TransportError) {
+        let (a, b, ta, tb) = pinned_pair();
+        let (ida, idb) = (a.device_id(), b.device_id());
+        let relay = Relay::default();
+        let (mut la, mut lb) = relayed_pair(&ta, &tb, &ida, &idb, &relay, RELAY_BUF).await;
+        la.send(&text_from(&ida, "control")).await.unwrap();
+        assert_eq!(text_of(&lb.recv().await.unwrap()), "control");
+        relay.arm(act);
+        for i in 0..sends {
+            la.send(&text_from(&ida, &format!("armed-{i}")))
+                .await
+                .unwrap();
+        }
+        let outcome = async {
+            let mut delivered = 0;
+            loop {
+                match lb.recv().await {
+                    Ok(_) => delivered += 1,
+                    Err(e) => return (delivered, e),
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(2), outcome)
+            .await
+            .expect("receiver neither failed nor closed")
+    }
+
+    #[tokio::test]
+    async fn tampered_record_is_rejected() {
+        assert_eq!(armed_outcome(Act::Flip, 1).await.0, 0);
+    }
+
+    #[tokio::test]
+    async fn replayed_record_is_rejected() {
+        let (delivered, e) = armed_outcome(Act::Repeat, 1).await;
+        assert!(delivered <= 1);
+        assert_ne!(e, TransportError::Closed);
+    }
+
+    #[tokio::test]
+    async fn dropped_record_is_rejected() {
+        let (delivered, e) = armed_outcome(Act::Drop, 2).await;
+        assert_eq!(delivered, 0);
+        assert_ne!(e, TransportError::Closed);
+    }
+
+    #[tokio::test]
+    async fn reordered_records_are_rejected() {
+        let (delivered, e) = armed_outcome(Act::Swap, 2).await;
+        assert_eq!(delivered, 0);
+        assert_ne!(e, TransportError::Closed);
+    }
+
+    #[tokio::test]
+    async fn relay_close_ends_link() {
+        let (delivered, _) = armed_outcome(Act::Close, 1).await;
+        assert_eq!(delivered, 0);
+    }
+
+    #[tokio::test]
+    async fn relay_sees_only_tls_records() {
+        const MARKER: &str = "pv27-plaintext-marker";
+        let (a, b, ta, tb) = pinned_pair();
+        let (ida, idb) = (a.device_id(), b.device_id());
+        let relay = Relay::default();
+        let (mut la, mut lb) = relayed_pair(&ta, &tb, &ida, &idb, &relay, RELAY_BUF).await;
+        la.send(&text_from(&ida, MARKER)).await.unwrap();
+        assert_eq!(text_of(&lb.recv().await.unwrap()), MARKER);
+        lb.send(&text_from(&idb, MARKER)).await.unwrap();
+        assert_eq!(text_of(&la.recv().await.unwrap()), MARKER);
+        let needles = [MARKER, "clipboard.sync", ida.as_str(), idb.as_str()];
+        for (side, log) in [("up", &relay.up), ("down", &relay.down)] {
+            let bytes = log.lock().unwrap().clone();
+            assert!(
+                only_tls_records(&bytes),
+                "{side} bytes are not all TLS records"
+            );
+            for n in needles {
+                assert!(!contains(&bytes, n.as_bytes()), "{n} in {side} bytes");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn relay_check_bites_without_tls() {
+        const MARKER: &str = "pv27-plaintext-marker";
+        let (a, a_relay, b_relay, b) = relay_ends(RELAY_BUF);
+        let (up, down) = (Log::default(), Log::default());
+        let (ar, aw) = tokio::io::split(a_relay);
+        let (br, bw) = tokio::io::split(b_relay);
+        tokio::spawn(copy_recording(ar, bw, up));
+        tokio::spawn(copy_recording(br, aw, down.clone()));
+        let (client, server) = tokio::join!(
+            tokio_tungstenite::client_async(format!("wss://{SERVER_NAME}/"), a),
+            tokio_tungstenite::accept_async(b)
+        );
+        let (mut client, mut server) = (client.unwrap().0, server.unwrap());
+        let json = String::from_utf8(encode(&text_from(ID, MARKER))).unwrap();
+        server.send(Message::text(json)).await.unwrap();
+        assert!(client.next().await.unwrap().is_ok());
+        let bytes = down.lock().unwrap().clone();
+        assert!(contains(&bytes, MARKER.as_bytes()));
+        assert!(!only_tls_records(&bytes));
+    }
+
+    #[tokio::test]
+    async fn relay_with_own_identity_is_refused() {
+        let cfg = Config::default();
+        let (a, b, ta, tb) = pinned_pair();
+        let m = Identity::generate();
+        let m_to_a = Tls::pinned(&m, pins(&[a.fingerprint()]));
+        let m_to_b = Tls::pinned(&m, pins(&[b.fingerprint()]));
+        let (at_a, a_relay, b_relay, at_b) = relay_ends(RELAY_BUF);
+        let (idm, ida, idb) = (m.device_id(), a.device_id(), b.device_id());
+        let (from_a, to_b, dialed, accepted) = tokio::join!(
+            accept_stream(a_relay, &idm, &m_to_a, &cfg),
+            dial_stream(b_relay, &idm, &m_to_b, &cfg),
+            dial_stream(at_a, &ida, &ta, &cfg),
+            accept_stream(at_b, &idb, &tb, &cfg)
+        );
+        assert!(from_a.is_err() && to_b.is_err());
+        assert!(matches!(dialed, Err(TransportError::Untrusted)));
+        assert!(matches!(accepted, Err(TransportError::Untrusted)));
+    }
+
+    #[tokio::test]
+    async fn replayed_session_is_refused() {
+        let cfg = Config {
+            connect_timeout: Duration::from_secs(1),
+            ..Config::default()
+        };
+        let (a, b, ta, tb) = pinned_pair();
+        let (ida, idb) = (a.device_id(), b.device_id());
+        let relay = Relay::default();
+        let (mut la, mut lb) = relayed_pair(&ta, &tb, &ida, &idb, &relay, RELAY_BUF).await;
+        la.send(&text_from(&ida, "secret")).await.unwrap();
+        assert_eq!(text_of(&lb.recv().await.unwrap()), "secret");
+        let recorded = relay.up.lock().unwrap().clone();
+        let (mut attacker, victim) = duplex(RELAY_BUF);
+        tokio::io::AsyncWriteExt::write_all(&mut attacker, &recorded)
+            .await
+            .unwrap();
+        let replay = accept_stream(victim, &idb, &tb, &cfg);
+        let result = tokio::time::timeout(Duration::from_secs(2), replay).await;
+        assert!(matches!(
+            result.expect("replay neither failed nor timed out"),
+            Err(TransportError::Io | TransportError::Untrusted)
+        ));
+    }
+
+    fn app_records(bytes: &[u8]) -> usize {
+        let mut rest = bytes;
+        let mut count = 0;
+        while let Some(len) = rest.get(3..5) {
+            count += usize::from(rest[0] == 0x17);
+            let end = 5 + usize::from(u16::from_be_bytes([len[0], len[1]]));
+            rest = rest.get(end..).unwrap_or_default();
+        }
+        count
+    }
+
+    #[tokio::test]
+    async fn key_update_keeps_link() {
+        let (a, b, ta, tb) = pinned_pair();
+        let (ida, idb) = (a.device_id(), b.device_id());
+        let relay = Relay::default();
+        let (mut la, mut lb) = relayed_pair(&ta, &tb, &ida, &idb, &relay, RELAY_BUF).await;
+        let sent = |relay: &Relay| app_records(&relay.up.lock().unwrap());
+        let start = sent(&relay);
+        la.send(&text_from(&ida, "before")).await.unwrap();
+        assert_eq!(text_of(&lb.recv().await.unwrap()), "before");
+        let per_envelope = sent(&relay) - start;
+        match la.ws.get_mut() {
+            TlsStream::Client(s) => s.get_mut().1.refresh_traffic_keys().unwrap(),
+            TlsStream::Server(_) => panic!("dialer is the TLS client"),
+        }
+        for round in 0..2 {
+            let text = format!("after-{round}");
+            let start = sent(&relay);
+            la.send(&text_from(&ida, &text)).await.unwrap();
+            assert_eq!(text_of(&lb.recv().await.unwrap()), text);
+            let key_update = usize::from(round == 0);
+            assert_eq!(sent(&relay) - start, per_envelope + key_update);
+            lb.send(&text_from(&idb, &text)).await.unwrap();
+            assert_eq!(text_of(&la.recv().await.unwrap()), text);
+        }
+    }
+
+    #[tokio::test]
+    async fn revoke_applies_over_relay() {
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let pb = pins(&[a.fingerprint()]);
+        let ta = Tls::pinned(&a, pins(&[b.fingerprint()]));
+        let tb = Tls::pinned(&b, pb.clone());
+        let (ida, idb) = (a.device_id(), b.device_id());
+        let relay = Relay::default();
+        let (mut la, mut lb) = relayed_pair(&ta, &tb, &ida, &idb, &relay, RELAY_BUF).await;
+        assert_eq!(pb.revoke(&a.fingerprint()), Ok(true));
+        la.send(&text_from(&ida, "after revoke")).await.unwrap();
+        assert!(matches!(lb.recv().await, Err(TransportError::Untrusted)));
+    }
+
+    #[tokio::test]
+    async fn garbage_before_handshake_is_refused() {
+        let (_, _, _, tb) = pinned_pair();
+        let (mut attacker, victim) = duplex(RELAY_BUF);
+        tokio::io::AsyncWriteExt::write_all(&mut attacker, b"GET / HTTP/1.1\r\n\r\n")
+            .await
+            .unwrap();
+        let cfg = Config::default();
+        let accepted = accept_stream(victim, PEER, &tb, &cfg);
+        let result = tokio::time::timeout(Duration::from_secs(2), accepted).await;
+        assert!(result.expect("garbage stalled the handshake").is_err());
     }
 }

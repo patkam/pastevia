@@ -18,7 +18,9 @@ mod ws;
 pub(crate) use peers::valid_name;
 pub use peers::{Peer, Peers, PeersError};
 pub use tls::{Fingerprint, Identity, Tls};
-pub use ws::{Listener, PairingLink, PairingListener, WsLink, dial, dial_pairing};
+pub use ws::{
+    Listener, PairingLink, PairingListener, WsLink, accept_stream, dial, dial_pairing, dial_stream,
+};
 
 pub const TRANSFER_LIMIT: Duration = Duration::from_secs(60);
 

@@ -161,3 +161,30 @@ Done in the PV-09 core, not yet reachable from the UI:
 - PV-08 has no user-visible code; PV-09 owns the code and its review.
 - `Listener::accept` runs TLS handshakes side by side (16 at once); the
   WebSocket step after TLS is sequential, so only a pinned peer can hold it.
+
+## PV-27 relay path (amendment)
+
+- Status: accepted, 2026-12-09. Requirement: FR-10, NFR-01.
+
+Across networks, two devices reach each other through the PV-26 relay. The
+relay carries the same `Tls::pinned` session end to end: `dial_stream` and
+`accept_stream` run the TLS 1.3 and WebSocket handshakes over any byte
+stream, and PV-28 supplies a stream made of relay frames. No new
+cryptography and no new dependency: the envelope protocol is TLS 1.3 from
+rustls, as on the LAN.
+
+| Threat from the relay                      | Control                                                                                                                  |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| Reads payloads                             | Traffic keys come from ECDHE between the two devices; the relay holds no device key and sees only TLS records            |
+| Changes a record                           | AEAD check fails; the link ends with an error                                                                            |
+| Repeats, drops or reorders records         | The record sequence number is part of the AEAD nonce; the link ends with an error                                        |
+| Replays a whole recorded session           | Fresh randoms and ECDHE shares per handshake; no 0-RTT, no resumption; the handshake fails                               |
+| Man in the middle with its own certificate | Both sides accept only pinned fingerprints and check the TLS 1.3 signature; both report `Untrusted`                      |
+| Long-lived link wears out a key            | New keys per link; rustls sends KeyUpdate before the AEAD confidentiality limit; `refresh_traffic_keys()` is tested safe |
+
+Accepted risks:
+
+- The relay sees record sizes, timing and which devices talk (PV-26).
+- A frame the relay drops (NACK 2, a replaced session) ends the link; the
+  caller reconnects (PV-28). No store-and-forward.
+- Long-term identity keys rotate only by re-pairing.
