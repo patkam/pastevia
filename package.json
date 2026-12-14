@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "build:wasm": "cd src-core && cargo build -p pastevia-wasm --target wasm32-unknown-unknown --release && wasm-bindgen --target web --out-dir ../src-web-client/pkg target/wasm32-unknown-unknown/release/pastevia_wasm.wasm",
+    "build:web": "pnpm build:wasm && tsc -p tsconfig.web.json && vite build --config vite.web.config.ts",
     "preview": "vite preview",
     "tauri": "tauri",
     "lint": "biome check .",
@@ -39,6 +41,7 @@
     "@types/react-dom": "^19.1.6",
     "@vitejs/plugin-react": "^6.0.2",
     "@vitest/coverage-v8": "^5.1.1",
+    "fake-indexeddb": "^6.2.9",
     "jsdom": "^31.0.1",
     "typescript": "~6.0.3",
     "vite": "^8.0.16",

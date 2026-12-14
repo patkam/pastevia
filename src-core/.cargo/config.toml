@@ -1,5 +1,8 @@
 [alias]
-cov = ["llvm-cov", "--workspace", "--fail-under-lines", "95", "--ignore-filename-regex", '(main|lib)\.rs$|clipboard.system\.rs$|watcher.win32\.rs$|watcher.mac\.rs$|watcher.linux\.rs$|keystore.keychain\.rs$|keystore.secret_service\.rs$|discovery.mdns\.rs$|keystore.credential\.rs$|clipboard.mobile\.rs$|keystore.android\.rs$']
+cov = ["llvm-cov", "--workspace", "--fail-under-lines", "95", "--ignore-filename-regex", '(main|lib)\.rs$|clipboard.system\.rs$|watcher.win32\.rs$|watcher.mac\.rs$|watcher.linux\.rs$|keystore.keychain\.rs$|keystore.secret_service\.rs$|discovery.mdns\.rs$|keystore.credential\.rs$|clipboard.mobile\.rs$|keystore.android\.rs$|wasm.src.glue\.rs$']
 
 [env]
 CC_wasm32_unknown_unknown = "C:/Program Files/LLVM/bin/clang.exe"
+
+[target.wasm32-unknown-unknown]
+runner = "wasm-bindgen-test-runner"

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
+	"encoding/json"
 	"io"
 	"log"
 	"log/slog"
@@ -330,5 +332,29 @@ func TestWebHidesDotfiles(t *testing.T) {
 		if err != nil || resp.StatusCode != 404 || strings.Contains(body, "secret") {
 			t.Fatalf("%s: %v %v %q", path, err, resp, body)
 		}
+	}
+}
+
+func TestAuthFixtureFromRust(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "rust-auth.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f struct{ Cert, Nonce, Origin, Sig string }
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatal(err)
+	}
+	cert, _ := hex.DecodeString(f.Cert)
+	sig, _ := hex.DecodeString(f.Sig)
+	n, _ := hex.DecodeString(f.Nonce)
+	var nonce [32]byte
+	copy(nonce[:], n)
+	body := append(append([]byte{kindAuth}, cert...), sig...)
+	id, err := verifyAuth(body, nonce, f.Origin)
+	if err != nil || id != deviceID(sha256.Sum256(cert)) {
+		t.Fatalf("rust signature rejected: %v", err)
+	}
+	if _, err := verifyAuth(body, nonce, f.Origin+"x"); err != errAuth {
+		t.Fatalf("changed origin: got %v", err)
 	}
 }

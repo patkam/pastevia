@@ -1,0 +1,5 @@
+@import "tailwindcss";
+
+html {
+  font-family: "Leelawadee UI", "Noto Sans Thai", system-ui, sans-serif;
+}

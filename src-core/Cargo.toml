@@ -6,8 +6,8 @@ authors = ["Weerapat Phupiam"]
 edition = "2024"
 
 [workspace]
-members = ["proto"]
-default-members = [".", "proto"]
+members = ["proto", "wasm"]
+default-members = [".", "proto", "wasm"]
 exclude = ["plugins"]
 
 [lib]

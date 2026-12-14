@@ -1,14 +1,12 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::io;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use rustls::pki_types::ServerName;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::io::{DuplexStream, duplex};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
@@ -19,94 +17,21 @@ use super::tls::relay_client;
 use super::{Config, Fingerprint, Identity, Peers, Tls, TransportError, WsLink, dial_stream};
 use crate::settings::Relay;
 use pastevia_proto::link::io_err;
-use pastevia_proto::room::{RoomCode, RoomReason};
+pub use pastevia_proto::relay::Room;
+pub(crate) use pastevia_proto::relay::{
+    Frame, MAX_FRAME, MAX_HELLO, Mux, Spawn, Task, decode, encode,
+};
+use pastevia_proto::room::RoomCode;
 
 pub(crate) const ALPN: &[u8] = b"pastevia-relay/1";
-pub(crate) const MAX_FRAME: usize = 512 * 1024;
-pub(crate) const MAX_HELLO: usize = 64;
-pub(crate) const ROLE_DIALER: u8 = 0;
-pub(crate) const ROLE_ACCEPTOR: u8 = 1;
-pub(crate) const MAX_CHUNK: usize = 64 * 1024;
-pub(crate) const MAX_ACCEPTED: usize = 4;
-pub(crate) const LINK_QUEUE: usize = 32;
-pub(crate) const DUPLEX: usize = 2 * MAX_CHUNK;
 pub(crate) const PING_AFTER: Duration = Duration::from_secs(30);
-const HEADER: usize = 5;
-
-const HELLO: u8 = 0x01;
-const SEND: u8 = 0x02;
-const DELIVER: u8 = 0x03;
-const PING: u8 = 0x04;
-const PONG: u8 = 0x05;
-const NACK: u8 = 0x06;
-const ROOM_OPEN: u8 = 0x07;
-const ROOM_JOIN: u8 = 0x08;
-const ROOM_PEER: u8 = 0x09;
-const ROOM_ERROR: u8 = 0x0a;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Frame {
-    Hello(Vec<[u8; 32]>),
-    Send([u8; 32], Vec<u8>),
-    Deliver([u8; 32], Vec<u8>),
-    Ping,
-    Pong,
-    Nack([u8; 32], u8),
-    RoomOpen([u8; 8]),
-    RoomJoin([u8; 8]),
-    RoomPeer([u8; 32]),
-    RoomError(u8),
-}
 
 fn bad() -> io::Error {
     io::Error::from(io::ErrorKind::InvalidData)
 }
 
-fn id(b: &[u8]) -> [u8; 32] {
-    b[..32].try_into().expect("caller checked length")
-}
-
-fn code(b: &[u8]) -> [u8; 8] {
-    b[..8].try_into().expect("caller checked length")
-}
-
 pub(crate) async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, f: &Frame) -> io::Result<()> {
-    let mut body = Vec::new();
-    match f {
-        Frame::Hello(ids) => {
-            body.push(HELLO);
-            ids.iter().for_each(|i| body.extend_from_slice(i));
-        }
-        Frame::Send(to, p) | Frame::Deliver(to, p) => {
-            body.push(if matches!(f, Frame::Send(..)) {
-                SEND
-            } else {
-                DELIVER
-            });
-            body.extend_from_slice(to);
-            body.extend_from_slice(p);
-        }
-        Frame::Ping => body.push(PING),
-        Frame::Pong => body.push(PONG),
-        Frame::Nack(to, reason) => {
-            body.push(NACK);
-            body.extend_from_slice(to);
-            body.push(*reason);
-        }
-        Frame::RoomOpen(code) | Frame::RoomJoin(code) => {
-            body.push(if matches!(f, Frame::RoomOpen(_)) {
-                ROOM_OPEN
-            } else {
-                ROOM_JOIN
-            });
-            body.extend_from_slice(code);
-        }
-        Frame::RoomPeer(id) => {
-            body.push(ROOM_PEER);
-            body.extend_from_slice(id);
-        }
-        Frame::RoomError(reason) => body.extend_from_slice(&[ROOM_ERROR, *reason]),
-    }
+    let body = encode(f);
     let len = u32::try_from(body.len()).map_err(|_| bad())?;
     w.write_all(&len.to_be_bytes()).await?;
     w.write_all(&body).await?;
@@ -122,22 +47,7 @@ pub(crate) async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<Fr
     }
     let mut body = vec![0u8; len];
     r.read_exact(&mut body).await?;
-    let rest = &body[1..];
-    match (body[0], rest.len()) {
-        (HELLO, n) if n % 32 == 0 && n / 32 <= MAX_HELLO => {
-            Ok(Frame::Hello(rest.chunks(32).map(id).collect()))
-        }
-        (SEND, n) if n > 32 => Ok(Frame::Send(id(rest), rest[32..].to_vec())),
-        (DELIVER, n) if n > 32 => Ok(Frame::Deliver(id(rest), rest[32..].to_vec())),
-        (PING, 0) => Ok(Frame::Ping),
-        (PONG, 0) => Ok(Frame::Pong),
-        (NACK, 33) => Ok(Frame::Nack(id(rest), rest[32])),
-        (ROOM_OPEN, 8) => Ok(Frame::RoomOpen(code(rest))),
-        (ROOM_JOIN, 8) => Ok(Frame::RoomJoin(code(rest))),
-        (ROOM_PEER, 32) => Ok(Frame::RoomPeer(id(rest))),
-        (ROOM_ERROR, 1) => Ok(Frame::RoomError(rest[0])),
-        _ => Err(bad()),
-    }
+    decode(&body)
 }
 
 fn server_name(host: &str) -> Result<ServerName<'static>, TransportError> {
@@ -173,70 +83,12 @@ pub(crate) async fn connect(
         .map_err(|_| TransportError::Timeout)?
 }
 
-type Key = ([u8; 32], u8, u32);
+pub(crate) struct Tokio;
 
-const ENDED_CAP: usize = 64;
-
-enum RoomEvent {
-    Peer([u8; 32]),
-    Link(DuplexStream),
-    Failed(RoomReason),
-}
-
-struct RoomState {
-    token: u64,
-    events: mpsc::UnboundedSender<RoomEvent>,
-    peer: Option<[u8; 32]>,
-    accepted: bool,
-}
-
-impl RoomState {
-    fn fail(self, reason: RoomReason) {
-        let _ = self.events.send(RoomEvent::Failed(reason));
+impl Spawn for Tokio {
+    fn spawn(&self, task: Task) {
+        tokio::spawn(task);
     }
-}
-
-#[derive(Default)]
-struct Table {
-    links: HashMap<Key, mpsc::Sender<Vec<u8>>>,
-    accepted: HashMap<[u8; 32], VecDeque<u32>>,
-    ended: VecDeque<Key>,
-    room: Option<RoomState>,
-    rooms: u64,
-}
-
-impl Table {
-    fn remove(&mut self, key: Key) {
-        if self.links.remove(&key).is_some() && key.1 == ROLE_ACCEPTOR {
-            if self.ended.len() >= ENDED_CAP {
-                self.ended.pop_front();
-            }
-            self.ended.push_back(key);
-        }
-        if let Some(q) = self.accepted.get_mut(&key.0) {
-            q.retain(|id| *id != key.2 || key.1 != ROLE_ACCEPTOR);
-        }
-    }
-
-    fn remove_peer(&mut self, peer: [u8; 32]) {
-        self.links.retain(|k, _| k.0 != peer);
-        self.accepted.remove(&peer);
-    }
-
-    fn end_room(&mut self, reason: RoomReason) {
-        if let Some(room) = self.room.take() {
-            if let Some(peer) = room.peer {
-                self.remove_peer(peer);
-            }
-            room.fail(reason);
-        }
-    }
-}
-
-#[derive(Clone)]
-struct Session {
-    out: mpsc::Sender<Frame>,
-    table: Arc<Mutex<Table>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -245,7 +97,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[derive(Default)]
 pub struct RelayLinks {
-    session: Mutex<Option<Session>>,
+    session: Mutex<Option<Mux>>,
     nacks: Mutex<HashMap<[u8; 32], u8>>,
 }
 
@@ -257,16 +109,8 @@ impl RelayLinks {
         tls: &Tls,
         cfg: &Config,
     ) -> Result<WsLink<DuplexStream>, TransportError> {
-        let session = lock(&self.session).clone().ok_or(TransportError::Closed)?;
-        let near = loop {
-            let raw = uuid::Uuid::new_v4().as_u128().to_be_bytes();
-            let id = u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]);
-            let key = (peer.0, ROLE_DIALER, id);
-            if !lock(&session.table).links.contains_key(&key) {
-                break open(&session, key).0;
-            }
-        };
-        dial_stream(near, own_id, tls, cfg).await
+        let mux = lock(&self.session).clone().ok_or(TransportError::Closed)?;
+        dial_stream(mux.dial(peer), own_id, tls, cfg).await
     }
 
     pub fn take_nack(&self, peer: &Fingerprint) -> Option<u8> {
@@ -274,258 +118,26 @@ impl RelayLinks {
     }
 
     pub fn open_room(&self, code: &RoomCode) -> Result<Room, TransportError> {
-        self.room(Frame::RoomOpen(*code.as_bytes()))
+        let mux = lock(&self.session).clone().ok_or(TransportError::Closed)?;
+        mux.open_room(code)
     }
 
     pub fn join_room(&self, code: &RoomCode) -> Result<Room, TransportError> {
-        self.room(Frame::RoomJoin(*code.as_bytes()))
+        let mux = lock(&self.session).clone().ok_or(TransportError::Closed)?;
+        mux.join_room(code)
     }
-
-    fn room(&self, frame: Frame) -> Result<Room, TransportError> {
-        let session = lock(&self.session).clone().ok_or(TransportError::Closed)?;
-        let (tx, rx) = mpsc::unbounded_channel();
-        let token = {
-            let mut t = lock(&session.table);
-            if t.room.is_some() {
-                return Err(TransportError::Unexpected);
-            }
-            t.rooms += 1;
-            t.room = Some(RoomState {
-                token: t.rooms,
-                events: tx,
-                peer: None,
-                accepted: false,
-            });
-            t.rooms
-        };
-        let room = Room {
-            session: session.clone(),
-            token,
-            events: rx,
-            peer: None,
-            link: None,
-        };
-        session
-            .out
-            .try_send(frame)
-            .map_err(|_| TransportError::Closed)?;
-        Ok(room)
-    }
-}
-
-pub struct Room {
-    session: Session,
-    token: u64,
-    events: mpsc::UnboundedReceiver<RoomEvent>,
-    peer: Option<[u8; 32]>,
-    link: Option<DuplexStream>,
-}
-
-impl Room {
-    async fn next(&mut self) -> Result<(), RoomReason> {
-        match self.events.recv().await {
-            Some(RoomEvent::Peer(id)) => self.peer = Some(id),
-            Some(RoomEvent::Link(s)) => self.link = Some(s),
-            Some(RoomEvent::Failed(r)) => return Err(r),
-            None => return Err(RoomReason::Ended),
-        }
-        Ok(())
-    }
-
-    pub async fn peer(&mut self) -> Result<Fingerprint, RoomReason> {
-        loop {
-            if let Some(id) = self.peer {
-                return Ok(Fingerprint(id));
-            }
-            self.next().await?;
-        }
-    }
-
-    pub async fn accept(&mut self) -> Result<DuplexStream, RoomReason> {
-        loop {
-            if let Some(s) = self.link.take() {
-                return Ok(s);
-            }
-            self.next().await?;
-        }
-    }
-
-    pub async fn dial(&mut self) -> Result<DuplexStream, RoomReason> {
-        let peer = self.peer().await?.0;
-        if lock(&self.session.table)
-            .room
-            .as_ref()
-            .is_none_or(|r| r.token != self.token)
-        {
-            return Err(RoomReason::Ended);
-        }
-        loop {
-            let raw = uuid::Uuid::new_v4().as_u128().to_be_bytes();
-            let id = u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]);
-            let key = (peer, ROLE_DIALER, id);
-            if !lock(&self.session.table).links.contains_key(&key) {
-                return Ok(open(&self.session, key).0);
-            }
-        }
-    }
-}
-
-impl Drop for Room {
-    fn drop(&mut self) {
-        let mut t = lock(&self.session.table);
-        if t.room.as_ref().is_some_and(|r| r.token == self.token) {
-            t.room = None;
-        }
-    }
-}
-
-fn room_reason(byte: u8) -> RoomReason {
-    match byte {
-        1 => RoomReason::Unknown,
-        2 => RoomReason::Taken,
-        3 => RoomReason::Expired,
-        _ => RoomReason::Other,
-    }
-}
-
-fn route_room(from: [u8; 32], payload: &[u8], session: &Session) -> bool {
-    let mut t = lock(&session.table);
-    if t.room.as_ref().and_then(|r| r.peer) != Some(from) {
-        return false;
-    }
-    let id = u32::from_be_bytes([payload[1], payload[2], payload[3], payload[4]]);
-    let local = match payload[0] {
-        ROLE_DIALER => ROLE_ACCEPTOR,
-        ROLE_ACCEPTOR => ROLE_DIALER,
-        _ => return true,
-    };
-    let key = (from, local, id);
-    if let Some(tx) = t.links.get(&key).cloned() {
-        drop(t);
-        if let Err(TrySendError::Full(_)) = tx.try_send(payload[HEADER..].to_vec()) {
-            lock(&session.table).remove(key);
-        }
-        return true;
-    }
-    if local != ROLE_ACCEPTOR {
-        return true;
-    }
-    let room = t.room.as_mut().expect("checked above");
-    if room.accepted {
-        t.end_room(RoomReason::SecondLink);
-        return true;
-    }
-    room.accepted = true;
-    drop(t);
-    let (near, tx) = open(session, key);
-    let _ = tx.try_send(payload[HEADER..].to_vec());
-    if let Some(room) = lock(&session.table).room.as_ref() {
-        let _ = room.events.send(RoomEvent::Link(near));
-    }
-    true
-}
-
-fn open(session: &Session, key: Key) -> (DuplexStream, mpsc::Sender<Vec<u8>>) {
-    let (near, far) = duplex(DUPLEX);
-    let (tx, rx) = mpsc::channel(LINK_QUEUE);
-    lock(&session.table).links.insert(key, tx.clone());
-    tokio::spawn(pump(far, rx, session.clone(), key));
-    (near, tx)
-}
-
-async fn pump(far: DuplexStream, mut inbound: mpsc::Receiver<Vec<u8>>, session: Session, key: Key) {
-    let (peer, role, id) = key;
-    let (mut rd, mut wr) = tokio::io::split(far);
-    let mut buf = vec![0u8; MAX_CHUNK];
-    loop {
-        tokio::select! {
-            n = rd.read(&mut buf) => {
-                let Ok(n @ 1..) = n else { break };
-                let mut payload = Vec::with_capacity(HEADER + n);
-                payload.push(role);
-                payload.extend_from_slice(&id.to_be_bytes());
-                payload.extend_from_slice(&buf[..n]);
-                if session.out.send(Frame::Send(peer, payload)).await.is_err() {
-                    break;
-                }
-            }
-            chunk = inbound.recv() => {
-                let Some(chunk) = chunk else { break };
-                if wr.write_all(&chunk).await.is_err() {
-                    break;
-                }
-            }
-        }
-    }
-    lock(&session.table).remove(key);
 }
 
 fn route<A: Fn(Fingerprint, DuplexStream)>(
     frame: Frame,
-    session: &Session,
+    mux: &Mux,
     links: &RelayLinks,
     peers: &Peers,
     on_accept: &A,
 ) {
-    match frame {
-        Frame::Deliver(from, payload)
-            if (HEADER + 1..=HEADER + MAX_CHUNK).contains(&payload.len()) =>
-        {
-            if route_room(from, &payload, session) {
-                return;
-            }
-            let local = match payload[0] {
-                ROLE_DIALER => ROLE_ACCEPTOR,
-                ROLE_ACCEPTOR => ROLE_DIALER,
-                _ => return,
-            };
-            if !peers.contains(&Fingerprint(from)) {
-                return;
-            }
-            let id = u32::from_be_bytes([payload[1], payload[2], payload[3], payload[4]]);
-            let key = (from, local, id);
-            let existing = lock(&session.table).links.get(&key).cloned();
-            let tx = match existing {
-                Some(tx) => tx,
-                None if local == ROLE_ACCEPTOR && !lock(&session.table).ended.contains(&key) => {
-                    let (near, tx) = open(session, key);
-                    {
-                        let mut t = lock(&session.table);
-                        let q = t.accepted.entry(from).or_default();
-                        q.push_back(id);
-                        let old: Vec<u32> = (MAX_ACCEPTED..q.len())
-                            .filter_map(|_| q.pop_front())
-                            .collect();
-                        for o in old {
-                            t.remove((from, ROLE_ACCEPTOR, o));
-                        }
-                    }
-                    on_accept(Fingerprint(from), near);
-                    tx
-                }
-                None => return,
-            };
-            if let Err(TrySendError::Full(_)) = tx.try_send(payload[HEADER..].to_vec()) {
-                lock(&session.table).remove(key);
-            }
-        }
-        Frame::RoomPeer(id) => {
-            if let Some(room) = lock(&session.table)
-                .room
-                .as_mut()
-                .filter(|r| r.peer.is_none())
-            {
-                room.peer = Some(id);
-                let _ = room.events.send(RoomEvent::Peer(id));
-            }
-        }
-        Frame::RoomError(byte) => lock(&session.table).end_room(room_reason(byte)),
-        Frame::Nack(peer, reason) if peers.contains(&Fingerprint(peer)) => {
-            lock(&links.nacks).insert(peer, reason);
-            lock(&session.table).remove_peer(peer);
-        }
-        _ => {}
-    }
+    mux.route(frame, peers, on_accept, &|peer, reason| {
+        lock(&links.nacks).insert(peer, reason);
+    });
 }
 
 pub(crate) async fn run_session<S, A>(
@@ -548,11 +160,7 @@ where
             }
         }
     });
-    let (out_tx, mut out) = mpsc::channel(LINK_QUEUE);
-    let session = Session {
-        out: out_tx,
-        table: Arc::default(),
-    };
+    let (session, mut out) = Mux::new(Arc::new(Tokio));
     *lock(&links.session) = Some(session.clone());
     let _cleanup = Cleanup {
         links: &links,
@@ -590,7 +198,7 @@ where
 
 struct Cleanup<'a> {
     links: &'a RelayLinks,
-    session: Session,
+    session: Mux,
     reader: JoinHandle<()>,
 }
 
@@ -598,16 +206,10 @@ impl Drop for Cleanup<'_> {
     fn drop(&mut self) {
         self.reader.abort();
         let mut current = lock(&self.links.session);
-        if current
-            .as_ref()
-            .is_some_and(|c| c.out.same_channel(&self.session.out))
-        {
+        if current.as_ref().is_some_and(|c| c.is(&self.session)) {
             *current = None;
         }
-        let mut t = lock(&self.session.table);
-        t.links.clear();
-        t.accepted.clear();
-        t.room = None;
+        self.session.end();
     }
 }
 
@@ -692,6 +294,10 @@ pub(crate) mod tests {
     use crate::settings::relay_input;
     use crate::transport::tls::Trust;
     use crate::transport::{Config, Identity, Tls};
+    use pastevia_proto::relay::{
+        DUPLEX, HEADER, LINK_QUEUE, MAX_CHUNK, ROLE_ACCEPTOR, ROLE_DIALER,
+    };
+    use pastevia_proto::room::RoomReason;
     use std::net::SocketAddr;
     use std::sync::Arc;
     use std::time::Duration;
@@ -1783,7 +1389,7 @@ pub(crate) mod tests {
             }
         });
         up(&links).await;
-        let out = lock(&links.session).clone().unwrap().out;
+        let out = lock(&links.session).clone().unwrap().queue();
         for _ in 0..8 {
             out.send(Frame::Send(peer.fingerprint().0, vec![0; 10]))
                 .await
@@ -1793,11 +1399,8 @@ pub(crate) mod tests {
         assert!(!session.is_finished());
     }
 
-    fn bare_session() -> Session {
-        Session {
-            out: mpsc::channel(1).0,
-            table: Arc::default(),
-        }
+    fn bare_session() -> Mux {
+        Mux::new(Arc::new(Tokio)).0
     }
 
     #[test]

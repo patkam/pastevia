@@ -3,6 +3,7 @@ pub mod link;
 pub mod mime;
 pub mod pairing;
 pub mod protocol;
+pub mod relay;
 pub mod room;
 pub mod tls;
 
