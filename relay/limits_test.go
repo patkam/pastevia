@@ -157,6 +157,7 @@ func floodUntil(t *testing.T, a *client, to deviceID, want []byte) {
 				return
 			default:
 				a.send(to, big)
+				time.Sleep(time.Millisecond)
 			}
 		}
 	}()

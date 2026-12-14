@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/sha256"
@@ -10,6 +11,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,13 +24,15 @@ var errBadCert = errors.New("client certificate must be one ECDSA P-256 certific
 type session struct {
 	id       deviceID
 	peers    map[deviceID]struct{}
-	conn     net.Conn
+	link     link
 	out      chan []byte
 	done     chan struct{}
 	once     sync.Once
 	why      string
 	maxBytes int
 	queued   atomic.Int64
+	room     *room
+	fails    int
 }
 
 func (s *session) allows(other deviceID) bool {
@@ -40,7 +44,7 @@ func (s *session) close(why string) {
 	s.once.Do(func() {
 		s.why = why
 		close(s.done)
-		_ = s.conn.Close()
+		_ = s.link.close()
 	})
 }
 
@@ -73,9 +77,11 @@ type Server struct {
 	pin    string
 	mu     sync.Mutex
 	routes map[deviceID]*session
+	rooms  map[string]*room
 	conns  map[net.Conn]struct{}
 	perIP  map[string]int
 	ln     net.Listener
+	webs   []*http.Server
 	closed bool
 	wg     sync.WaitGroup
 }
@@ -94,6 +100,7 @@ func NewServer(cert tls.Certificate, lim Limits, log *slog.Logger) *Server {
 		pin:    certPin(cert),
 		log:    log,
 		routes: map[deviceID]*session{},
+		rooms:  map[string]*room{},
 		conns:  map[net.Conn]struct{}{},
 		perIP:  map[string]int{},
 	}
@@ -180,6 +187,12 @@ func (s *Server) reason(err error) string {
 		return "timeout"
 	case errors.Is(err, errBadFrame):
 		return "bad-frame"
+	case errors.Is(err, errRoomAbuse):
+		return "room-abuse"
+	case errors.Is(err, errAuth):
+		return "auth"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
 	}
 	return "gone"
 }
@@ -200,15 +213,25 @@ func (s *Server) untrack(c net.Conn) {
 
 func (s *Server) Close() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed {
+		s.mu.Unlock()
 		return nil
 	}
 	s.closed = true
-	if s.ln != nil {
-		_ = s.ln.Close()
-	}
+	ln := s.ln
+	webs := s.webs
+	conns := make([]net.Conn, 0, len(s.conns))
 	for c := range s.conns {
+		conns = append(conns, c)
+	}
+	s.mu.Unlock()
+	if ln != nil {
+		_ = ln.Close()
+	}
+	for _, w := range webs {
+		_ = w.Close()
+	}
+	for _, c := range conns {
 		_ = c.Close()
 	}
 	return nil
@@ -217,7 +240,8 @@ func (s *Server) Close() error {
 func (s *Server) handle(raw net.Conn) {
 	conn := tls.Server(raw, s.cfg)
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(s.lim.Handshake))
+	deadline := time.Now().Add(s.lim.Handshake)
+	_ = conn.SetDeadline(deadline)
 	if err := conn.Handshake(); err != nil {
 		if why := s.reason(err); why == "gone" {
 			s.log.Info("rejected", "reason", "tls")
@@ -231,13 +255,17 @@ func (s *Server) handle(raw net.Conn) {
 		s.log.Info("rejected", "reason", "tls")
 		return
 	}
-	id := deviceID(sha256.Sum256(state.PeerCertificates[0].Raw))
+	s.serve(deviceID(sha256.Sum256(state.PeerCertificates[0].Raw)), tcpLink{conn: conn}, deadline)
+}
+
+func (s *Server) serve(id deviceID, l link, deadline time.Time) {
+	defer l.close()
 	if _, ok := s.allow[id]; s.allow != nil && !ok {
 		s.log.Info("rejected", "reason", "not-allowed", "device", hex.EncodeToString(id[:]))
 		return
 	}
 	s.log.Info("connected", "peer", short(id))
-	peers, err := s.hello(conn)
+	peers, err := s.hello(l, deadline)
 	if err != nil {
 		s.log.Info("rejected", "peer", short(id), "reason", s.reason(err))
 		return
@@ -246,12 +274,11 @@ func (s *Server) handle(raw net.Conn) {
 	sess := &session{
 		id:       id,
 		peers:    peers,
-		conn:     conn,
+		link:     l,
 		out:      make(chan []byte, s.lim.Queue),
 		maxBytes: s.lim.QueueBytes,
 		done:     make(chan struct{}),
 	}
-	_ = conn.SetDeadline(time.Time{})
 	s.register(sess)
 	go s.write(sess)
 	sess.close(s.reason(s.read(sess)))
@@ -259,8 +286,8 @@ func (s *Server) handle(raw net.Conn) {
 	s.log.Info("closed", "peer", short(id), "reason", sess.why)
 }
 
-func (s *Server) hello(conn net.Conn) (map[deviceID]struct{}, error) {
-	body, err := readFrame(conn, s.lim.MaxFrame)
+func (s *Server) hello(l link, deadline time.Time) (map[deviceID]struct{}, error) {
+	body, err := l.read(s.lim.MaxFrame, deadline)
 	if err != nil {
 		return nil, err
 	}
@@ -279,17 +306,20 @@ func (s *Server) register(sess *session) {
 
 func (s *Server) unregister(sess *session) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.routes[sess.id] == sess {
 		delete(s.routes, sess.id)
+	}
+	r := sess.room
+	s.mu.Unlock()
+	if r != nil {
+		s.endRoom(r)
 	}
 }
 
 func (s *Server) read(sess *session) error {
 	rate := newBucket(s.lim.Burst, s.lim.Refill, s.lim.MinCost)
 	for {
-		_ = sess.conn.SetReadDeadline(time.Now().Add(s.lim.Idle))
-		body, err := readFrame(sess.conn, s.lim.MaxFrame)
+		body, err := sess.link.read(s.lim.MaxFrame, time.Now().Add(s.lim.Idle))
 		if err != nil {
 			return err
 		}
@@ -306,6 +336,20 @@ func (s *Server) read(sess *session) error {
 				return errBadFrame
 			}
 			sess.reply([]byte{kindPong})
+		case kindRoomOpen:
+			code, err := parseRoomCode(body, kindRoomOpen)
+			if err != nil {
+				return err
+			}
+			s.openRoom(sess, code)
+		case kindRoomJoin:
+			code, err := parseRoomCode(body, kindRoomJoin)
+			if err != nil {
+				return err
+			}
+			if err := s.joinRoom(sess, code); err != nil {
+				return err
+			}
 		default:
 			return errBadFrame
 		}
@@ -317,8 +361,10 @@ func (s *Server) route(from *session, to deviceID, payload []byte) {
 	target := s.routes[to]
 	s.mu.Unlock()
 	if target == nil || !target.allows(from.id) || !from.allows(to) {
-		from.reply(nackFrame(to, nackUndeliverable))
-		return
+		if !s.roomRoute(from, target, payload) {
+			from.reply(nackFrame(to, nackUndeliverable))
+			return
+		}
 	}
 	if !target.offer(deliverFrame(from.id, payload)) {
 		from.reply(nackFrame(to, nackBusy))
@@ -332,8 +378,7 @@ func (s *Server) write(sess *session) {
 			return
 		case frame := <-sess.out:
 			sess.queued.Add(-int64(len(frame)))
-			_ = sess.conn.SetWriteDeadline(time.Now().Add(s.lim.Write))
-			if err := writeFrame(sess.conn, frame); err != nil {
+			if err := sess.link.write(frame, time.Now().Add(s.lim.Write)); err != nil {
 				sess.close(s.reason(err))
 				return
 			}

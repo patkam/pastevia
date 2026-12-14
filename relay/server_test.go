@@ -112,7 +112,6 @@ func TestFramesBeforeOrAfterHelloClose(t *testing.T) {
 		"second hello":      func(c *client) { c.hello(id(1)); c.hello(id(1)) },
 		"unknown kind":      func(c *client) { c.hello(id(1)); c.raw([]byte{9}) },
 		"empty payload":     func(c *client) { c.hello(id(1)); c.raw(append([]byte{kindSend}, id(1).bytes()...)) },
-		"empty hello":       func(c *client) { c.hello() },
 		"pong from client":  func(c *client) { c.hello(id(1)); c.raw([]byte{kindPong}) },
 	}
 	for name, act := range cases {
@@ -211,6 +210,7 @@ func TestDefaultLimitsMatchSpec(t *testing.T) {
 		MaxFrame: 512 * 1024, MaxPeers: 64, MaxConns: 1024, MaxPerIP: 16, Queue: 32,
 		Handshake: 10 * time.Second, Idle: 90 * time.Second, Write: 10 * time.Second,
 		Burst: 4 << 20, Refill: 2 << 20, MinCost: 1024, QueueBytes: 1 << 20,
+		MaxRooms: 256, RoomBytes: 64 << 10, RoomFails: 3, RoomTTL: 2 * time.Minute,
 	}
 	if got != want {
 		t.Fatalf("got %+v", got)

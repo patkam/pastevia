@@ -1,6 +1,6 @@
 FROM golang:1.27 AS build
 WORKDIR /src
-COPY go.mod *.go ./
+COPY go.mod go.sum *.go ./
 RUN CGO_ENABLED=0 go build -trimpath -o /relay .
 
 FROM scratch

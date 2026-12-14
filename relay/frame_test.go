@@ -110,8 +110,10 @@ func TestParseHello(t *testing.T) {
 	if set, err := parseHello(helloBody(id(1), id(1)), 64); err != nil || len(set) != 1 {
 		t.Fatalf("duplicates: %d %v", len(set), err)
 	}
+	if set, err := parseHello(helloBody(), 64); err != nil || len(set) != 0 {
+		t.Fatalf("empty: %d %v", len(set), err)
+	}
 	bad := [][]byte{
-		helloBody(),
 		helloBody(append(many, id(99))...),
 		append(helloBody(id(1)), 0),
 		append([]byte{kindSend}, id(1).bytes()...),

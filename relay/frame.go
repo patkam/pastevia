@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"strings"
 )
 
 const (
@@ -13,6 +14,26 @@ const (
 	kindPing    byte = 4
 	kindPong    byte = 5
 	kindNack    byte = 6
+
+	kindRoomOpen  byte = 7
+	kindRoomJoin  byte = 8
+	kindRoomPeer  byte = 9
+	kindRoomError byte = 10
+	kindChallenge byte = 11
+	kindAuth      byte = 12
+)
+
+const (
+	roomUnknown byte = 1
+	roomTaken   byte = 2
+	roomExpired byte = 3
+)
+
+const (
+	roomCodeLen  = 8
+	roomAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+	authSigLen   = 64
+	authLabel    = "pastevia-relay-auth-v1"
 )
 
 const (
@@ -53,7 +74,7 @@ func writeFrame(w io.Writer, body []byte) error {
 
 func parseHello(body []byte, maxPeers int) (map[deviceID]struct{}, error) {
 	ids := body[1:]
-	if body[0] != kindHello || len(ids) == 0 || len(ids)%32 != 0 || len(ids)/32 > maxPeers {
+	if body[0] != kindHello || len(ids)%32 != 0 || len(ids)/32 > maxPeers {
 		return nil, errBadFrame
 	}
 	set := make(map[deviceID]struct{}, len(ids)/32)
@@ -76,4 +97,45 @@ func deliverFrame(from deviceID, payload []byte) []byte {
 
 func nackFrame(to deviceID, reason byte) []byte {
 	return append(append([]byte{kindNack}, to[:]...), reason)
+}
+
+func parseRoomCode(body []byte, kind byte) (string, error) {
+	code := body[1:]
+	if body[0] != kind || len(code) != roomCodeLen {
+		return "", errBadFrame
+	}
+	for _, c := range code {
+		if !strings.ContainsRune(roomAlphabet, rune(c)) {
+			return "", errBadFrame
+		}
+	}
+	return string(code), nil
+}
+
+func roomPeerFrame(id deviceID) []byte {
+	return append([]byte{kindRoomPeer}, id[:]...)
+}
+
+func roomErrorFrame(reason byte) []byte {
+	return []byte{kindRoomError, reason}
+}
+
+func challengeFrame(nonce [32]byte) []byte {
+	return append([]byte{kindChallenge}, nonce[:]...)
+}
+
+func parseAuth(body []byte) ([]byte, [authSigLen]byte, error) {
+	var sig [authSigLen]byte
+	if body[0] != kindAuth || len(body) < 1+1+authSigLen {
+		return nil, sig, errBadFrame
+	}
+	split := len(body) - authSigLen
+	copy(sig[:], body[split:])
+	return body[1:split], sig, nil
+}
+
+func authMessage(nonce [32]byte, origin string) []byte {
+	out := append([]byte(authLabel), 0)
+	out = append(out, nonce[:]...)
+	return append(out, origin...)
 }

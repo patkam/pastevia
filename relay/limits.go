@@ -6,6 +6,8 @@ type Limits struct {
 	MaxFrame, MaxPeers, MaxConns, MaxPerIP, Queue int
 	Handshake, Idle, Write                        time.Duration
 	Burst, Refill, MinCost, QueueBytes            int
+	MaxRooms, RoomBytes, RoomFails                int
+	RoomTTL                                       time.Duration
 }
 
 func DefaultLimits() Limits {
@@ -22,6 +24,10 @@ func DefaultLimits() Limits {
 		Refill:     2 << 20,
 		MinCost:    1024,
 		QueueBytes: 1 << 20,
+		MaxRooms:   256,
+		RoomBytes:  64 << 10,
+		RoomFails:  3,
+		RoomTTL:    2 * time.Minute,
 	}
 }
 
