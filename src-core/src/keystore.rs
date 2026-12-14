@@ -1,5 +1,3 @@
-use std::fmt;
-
 use crate::transport::Identity;
 
 #[cfg(target_os = "android")]
@@ -11,22 +9,7 @@ pub mod keychain;
 #[cfg(target_os = "linux")]
 pub mod secret_service;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StoreError {
-    Io,
-    Corrupt,
-}
-
-impl fmt::Display for StoreError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Io => "key store unavailable",
-            Self::Corrupt => "stored identity is corrupt",
-        })
-    }
-}
-
-impl std::error::Error for StoreError {}
+pub use pastevia_proto::StoreError;
 
 pub fn store_error(label: &str) -> StoreError {
     match label {

@@ -35,7 +35,11 @@ func (s *Server) openRoom(sess *session, code string) {
 	}
 	var ended []*session
 	if old != nil {
-		ended = s.dropRoom(old)
+		for _, m := range s.dropRoom(old) {
+			if m != sess {
+				ended = append(ended, m)
+			}
+		}
 	}
 	r := &room{code: code, opener: sess}
 	r.timer = time.AfterFunc(s.lim.RoomTTL, func() { s.endRoom(r) })

@@ -9,17 +9,16 @@ use rustls::server::NoServerSessionStorage;
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::sign::CertifiedKey;
 
-use super::Peers;
-use crate::keystore::StoreError;
+use crate::StoreError;
 use rustls::{
     CertificateError, ClientConfig, DigitallySignedStruct, DistinguishedName, Error, ServerConfig,
     SignatureScheme,
 };
 
-pub(crate) const SERVER_NAME: &str = "pastevia";
+pub const SERVER_NAME: &str = "pastevia";
 
 pub struct Identity {
-    pub(crate) cert: CertificateDer<'static>,
+    pub cert: CertificateDer<'static>,
     key: PrivatePkcs8KeyDer<'static>,
 }
 
@@ -78,7 +77,7 @@ impl Identity {
         Ok(Self { cert, key })
     }
 
-    pub(crate) fn key(&self) -> PrivateKeyDer<'static> {
+    pub fn key(&self) -> PrivateKeyDer<'static> {
         PrivateKeyDer::Pkcs8(self.key.clone_key())
     }
 }
@@ -103,9 +102,15 @@ impl fmt::Debug for Fingerprint {
     }
 }
 
+pub trait PinSet: Send + Sync + fmt::Debug + 'static {
+    fn contains(&self, fp: &Fingerprint) -> bool;
+}
+
+pub type Pins = Arc<dyn PinSet>;
+
 #[derive(Clone, Debug)]
-pub(crate) enum Trust {
-    Pinned(Peers),
+pub enum Trust {
+    Pinned(Pins),
     Pairing,
     Exact(Fingerprint),
 }
@@ -113,15 +118,15 @@ pub(crate) enum Trust {
 pub struct Tls {
     client: Arc<ClientConfig>,
     server: Arc<ServerConfig>,
-    pub(crate) peers: Option<Peers>,
+    peers: Option<Pins>,
 }
 
 impl Tls {
-    pub fn pinned(identity: &Identity, peers: Peers) -> Self {
-        Self::new(identity, Trust::Pinned(peers))
+    pub fn pinned(identity: &Identity, peers: impl PinSet) -> Self {
+        Self::new(identity, Trust::Pinned(Arc::new(peers)))
     }
 
-    pub(crate) fn new(identity: &Identity, trust: Trust) -> Self {
+    pub fn new(identity: &Identity, trust: Trust) -> Self {
         let peers = match &trust {
             Trust::Pinned(p) => Some(p.clone()),
             Trust::Pairing | Trust::Exact(_) => None,
@@ -152,20 +157,20 @@ impl Tls {
         }
     }
 
-    pub(crate) fn client(&self) -> Arc<ClientConfig> {
+    pub fn peers(&self) -> Option<Pins> {
+        self.peers.clone()
+    }
+
+    pub fn client(&self) -> Arc<ClientConfig> {
         self.client.clone()
     }
 
-    pub(crate) fn server(&self) -> Arc<ServerConfig> {
+    pub fn server(&self) -> Arc<ServerConfig> {
         self.server.clone()
     }
 }
 
-pub(crate) fn relay_client(
-    identity: &Identity,
-    pin: Fingerprint,
-    alpn: &[u8],
-) -> Arc<ClientConfig> {
+pub fn relay_client(identity: &Identity, pin: Fingerprint, alpn: &[u8]) -> Arc<ClientConfig> {
     let mut client = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
         .with_protocol_versions(&[&rustls::version::TLS13])
         .expect("ring supports TLS 1.3")
@@ -178,18 +183,18 @@ pub(crate) fn relay_client(
     Arc::new(client)
 }
 
-pub(crate) fn peer_fingerprint(certs: Option<&[CertificateDer<'_>]>) -> Option<Fingerprint> {
+pub fn peer_fingerprint(certs: Option<&[CertificateDer<'_>]>) -> Option<Fingerprint> {
     certs?.first().map(|c| Fingerprint::of(c))
 }
 
 #[derive(Debug)]
-pub(crate) struct Verifier {
+pub struct Verifier {
     trust: Trust,
     algs: WebPkiSupportedAlgorithms,
 }
 
 impl Verifier {
-    pub(crate) fn new(trust: Trust) -> Self {
+    pub fn new(trust: Trust) -> Self {
         Self {
             trust,
             algs: ring::default_provider().signature_verification_algorithms,
@@ -313,7 +318,19 @@ impl ClientCertVerifier for Verifier {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::peers::pins;
+
+    #[derive(Debug)]
+    struct Listed(Vec<Fingerprint>);
+
+    impl PinSet for Listed {
+        fn contains(&self, fp: &Fingerprint) -> bool {
+            self.0.contains(fp)
+        }
+    }
+
+    fn pins(fps: &[Fingerprint]) -> Listed {
+        Listed(fps.to_vec())
+    }
     use rustls::pki_types::UnixTime;
 
     #[test]
@@ -328,7 +345,7 @@ mod tests {
     #[test]
     fn device_id_is_32_hex_and_differs() {
         let (a, b) = (Identity::generate(), Identity::generate());
-        assert!(crate::discovery::is_device_id(&a.device_id()));
+        assert!(crate::is_device_id(&a.device_id()));
         assert_ne!(a.device_id(), b.device_id());
         assert_eq!(a.device_id(), a.fingerprint().device_id());
     }
@@ -336,7 +353,7 @@ mod tests {
     #[test]
     fn pinned_verifier_accepts_only_listed() {
         let (a, b) = (Identity::generate(), Identity::generate());
-        let pinned = Verifier::new(Trust::Pinned(pins(&[a.fingerprint()])));
+        let pinned = Verifier::new(Trust::Pinned(Arc::new(pins(&[a.fingerprint()]))));
         let now = UnixTime::now();
         assert!(pinned.verify_client_cert(&a.cert, &[], now).is_ok());
         assert!(pinned.verify_client_cert(&b.cert, &[], now).is_err());
@@ -364,6 +381,14 @@ mod tests {
             v.verify_client_cert(&a.cert, &chain, UnixTime::now())
                 .is_err()
         );
+    }
+
+    #[test]
+    fn pinned_tls_lends_its_pin_set() {
+        let a = Identity::generate();
+        let pinned = Tls::pinned(&a, pins(&[a.fingerprint()]));
+        assert!(pinned.peers().unwrap().contains(&a.fingerprint()));
+        assert!(Tls::new(&a, Trust::Pairing).peers().is_none());
     }
 
     #[test]

@@ -14,12 +14,14 @@ use crate::protocol::{Body, Envelope, MAX_TEXT_BYTES, Reason};
 pub mod pairing;
 mod peers;
 pub mod relay;
-mod tls;
+pub mod room;
+pub(crate) use pastevia_proto::tls;
 mod ws;
+pub use pastevia_proto::link::{Link, TransportError};
 pub(crate) use peers::valid_name;
-pub use peers::{Peer, Peers, PeersError};
-pub use relay::{RelayControl, RelayLinks, run_relay};
-pub use tls::{Fingerprint, Identity, Tls};
+pub use peers::{Kind, Peer, Peers, PeersError};
+pub use relay::{RelayControl, RelayLinks, Room, run_relay};
+pub use tls::{Fingerprint, Identity, PinSet, Pins, Tls};
 pub use ws::{
     Listener, PairingLink, PairingListener, WsLink, accept_stream, dial, dial_pairing, dial_stream,
 };
@@ -73,33 +75,6 @@ impl Backoff {
         Some(self.base.saturating_mul(factor).min(self.cap))
     }
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TransportError {
-    Untrusted,
-    Timeout,
-    Closed,
-    Io,
-    Rejected(Reason),
-    Unexpected,
-    GaveUp,
-}
-
-impl fmt::Display for TransportError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Untrusted => "untrusted peer",
-            Self::Timeout => "timed out",
-            Self::Closed => "closed",
-            Self::Io => "i/o error",
-            Self::Rejected(_) => "rejected",
-            Self::Unexpected => "unexpected message",
-            Self::GaveUp => "gave up",
-        })
-    }
-}
-
-impl std::error::Error for TransportError {}
 
 pub struct Outbox {
     cap: usize,
@@ -159,12 +134,6 @@ impl Outbox {
     fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<(Uuid, String)>> {
         self.queue.lock().unwrap_or_else(PoisonError::into_inner)
     }
-}
-
-#[allow(async_fn_in_trait)]
-pub trait Link {
-    async fn send(&mut self, e: &Envelope) -> Result<(), TransportError>;
-    async fn recv(&mut self) -> Result<Envelope, TransportError>;
 }
 
 fn next(own_id: &str, seq: &mut u64, message_id: Uuid, body: Body) -> Envelope {

@@ -1,108 +1,17 @@
-use std::io::{self, ErrorKind};
 use std::net::SocketAddr;
 
-use futures_util::{SinkExt, StreamExt};
-use rustls::AlertDescription;
-use rustls::pki_types::ServerName;
+use pastevia_proto::link::{self, io_err, tls_client, ws_client, ws_server};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
-use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
-use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::error::{Error as WsError, ProtocolError};
-use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
-use tokio_tungstenite::{WebSocketStream, accept_async_with_config, client_async_with_config};
+use tokio_rustls::{TlsAcceptor, TlsStream};
 
-use super::tls::{Fingerprint, Identity, SERVER_NAME, Tls, Trust, peer_fingerprint};
-use super::{Config, Link, Peers, TransportError};
-use crate::protocol::{Envelope, MAX_FRAME, decode, encode};
+use super::tls::{Identity, Tls, Trust};
+use super::{Config, Pins, TransportError};
 
-fn ws_config() -> WebSocketConfig {
-    WebSocketConfig::default()
-        .max_message_size(Some(MAX_FRAME))
-        .max_frame_size(Some(MAX_FRAME))
-}
-
-fn untrusted(io: &io::Error) -> bool {
-    matches!(
-        io.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()),
-        Some(
-            rustls::Error::InvalidCertificate(_)
-                | rustls::Error::NoCertificatesPresented
-                | rustls::Error::AlertReceived(
-                    AlertDescription::BadCertificate
-                        | AlertDescription::CertificateRequired
-                        | AlertDescription::UnknownCA
-                )
-        )
-    )
-}
-
-pub(crate) fn io_err(io: io::Error) -> TransportError {
-    if untrusted(&io) {
-        TransportError::Untrusted
-    } else {
-        TransportError::Io
-    }
-}
-
-fn map_err(e: WsError) -> TransportError {
-    match e {
-        WsError::ConnectionClosed
-        | WsError::AlreadyClosed
-        | WsError::Protocol(ProtocolError::ResetWithoutClosingHandshake) => TransportError::Closed,
-        WsError::Io(io) if untrusted(&io) => TransportError::Untrusted,
-        WsError::Io(io)
-            if matches!(
-                io.kind(),
-                ErrorKind::ConnectionReset
-                    | ErrorKind::ConnectionAborted
-                    | ErrorKind::UnexpectedEof
-                    | ErrorKind::BrokenPipe
-            ) =>
-        {
-            TransportError::Closed
-        }
-        _ => TransportError::Io,
-    }
-}
-
-pub struct WsLink<S = TcpStream> {
-    ws: WebSocketStream<TlsStream<S>>,
-    own_id: String,
-    peer: Fingerprint,
-    peers: Peers,
-}
-
-impl<S: AsyncRead + AsyncWrite + Unpin> WsLink<S> {
-    fn new(
-        ws: WebSocketStream<TlsStream<S>>,
-        own_id: &str,
-        peers: Option<Peers>,
-    ) -> Result<Self, TransportError> {
-        let peer = peer_fingerprint(ws.get_ref().get_ref().1.peer_certificates())
-            .ok_or(TransportError::Untrusted)?;
-        Ok(Self {
-            ws,
-            own_id: own_id.to_owned(),
-            peer,
-            peers: peers.ok_or(TransportError::Untrusted)?,
-        })
-    }
-
-    pub fn peer_fingerprint(&self) -> Fingerprint {
-        self.peer
-    }
-
-    async fn still_trusted(&mut self) -> Result<(), TransportError> {
-        if self.peers.contains(&self.peer) {
-            return Ok(());
-        }
-        let _ = self.ws.close(None).await;
-        Err(TransportError::Untrusted)
-    }
-}
+pub type WsLink<S = TcpStream> = link::WsLink<S>;
+pub type PairingLink<S = TcpStream> = link::PairingLink<S>;
 
 pub(crate) async fn tls_connect(
     addr: SocketAddr,
@@ -112,40 +21,6 @@ pub(crate) async fn tls_connect(
         .await
         .map_err(|_| TransportError::Io)?;
     tls_client(tcp, tls).await
-}
-
-async fn tls_client<S: AsyncRead + AsyncWrite + Unpin>(
-    io: S,
-    tls: &Tls,
-) -> Result<tokio_rustls::client::TlsStream<S>, TransportError> {
-    let name = ServerName::try_from(SERVER_NAME).expect("fixed name is valid");
-    TlsConnector::from(tls.client())
-        .connect(name, io)
-        .await
-        .map_err(io_err)
-}
-
-async fn ws_client<S: AsyncRead + AsyncWrite + Unpin>(
-    stream: TlsStream<S>,
-    own_id: &str,
-    tls: &Tls,
-) -> Result<WsLink<S>, TransportError> {
-    let (ws, _) =
-        client_async_with_config(format!("wss://{SERVER_NAME}/"), stream, Some(ws_config()))
-            .await
-            .map_err(map_err)?;
-    WsLink::new(ws, own_id, tls.peers.clone())
-}
-
-async fn ws_server<S: AsyncRead + AsyncWrite + Unpin>(
-    stream: TlsStream<S>,
-    own_id: &str,
-    peers: Option<Peers>,
-) -> Result<WsLink<S>, TransportError> {
-    let ws = accept_async_with_config(stream, Some(ws_config()))
-        .await
-        .map_err(map_err)?;
-    WsLink::new(ws, own_id, peers)
 }
 
 pub async fn dial(
@@ -169,11 +44,7 @@ pub async fn dial_stream<S: AsyncRead + AsyncWrite + Unpin>(
     tls: &Tls,
     cfg: &Config,
 ) -> Result<WsLink<S>, TransportError> {
-    let connect = async {
-        let stream = TlsStream::Client(tls_client(io, tls).await?);
-        ws_client(stream, own_id, tls).await
-    };
-    timeout(cfg.connect_timeout, connect)
+    timeout(cfg.connect_timeout, link::client(io, own_id, tls))
         .await
         .map_err(|_| TransportError::Timeout)?
 }
@@ -184,64 +55,9 @@ pub async fn accept_stream<S: AsyncRead + AsyncWrite + Unpin>(
     tls: &Tls,
     cfg: &Config,
 ) -> Result<WsLink<S>, TransportError> {
-    let accept = async {
-        let stream = TlsAcceptor::from(tls.server())
-            .accept(io)
-            .await
-            .map_err(io_err)?;
-        ws_server(TlsStream::Server(stream), own_id, tls.peers.clone()).await
-    };
-    timeout(cfg.connect_timeout, accept)
+    timeout(cfg.connect_timeout, link::server(io, own_id, tls))
         .await
         .map_err(|_| TransportError::Timeout)?
-}
-
-const PAIR_LABEL: &[u8] = b"EXPORTER-pastevia-pair-v1";
-
-pub struct PairingLink {
-    pub(crate) stream: TlsStream<TcpStream>,
-    binding: [u8; 32],
-    peer: Fingerprint,
-}
-
-impl PairingLink {
-    pub(crate) fn new(stream: TlsStream<TcpStream>) -> Result<Self, TransportError> {
-        let mut exporter = [0; 32];
-        let (peer, exported) = match &stream {
-            TlsStream::Client(s) => {
-                let c = s.get_ref().1;
-                (
-                    peer_fingerprint(c.peer_certificates()),
-                    c.export_keying_material(&mut exporter, PAIR_LABEL, None)
-                        .is_ok(),
-                )
-            }
-            TlsStream::Server(s) => {
-                let c = s.get_ref().1;
-                (
-                    peer_fingerprint(c.peer_certificates()),
-                    c.export_keying_material(&mut exporter, PAIR_LABEL, None)
-                        .is_ok(),
-                )
-            }
-        };
-        if !exported {
-            return Err(TransportError::Io);
-        }
-        Ok(Self {
-            stream,
-            binding: exporter,
-            peer: peer.ok_or(TransportError::Untrusted)?,
-        })
-    }
-
-    pub fn channel_binding(&self) -> [u8; 32] {
-        self.binding
-    }
-
-    pub fn peer_fingerprint(&self) -> Fingerprint {
-        self.peer
-    }
 }
 
 pub async fn dial_pairing(
@@ -282,7 +98,7 @@ pub struct Listener {
     tcp: TcpListener,
     addr: SocketAddr,
     acceptor: TlsAcceptor,
-    peers: Option<Peers>,
+    peers: Option<Pins>,
     pending: tokio::sync::Mutex<JoinSet<Handshake>>,
 }
 
@@ -296,7 +112,7 @@ impl Listener {
             tcp,
             addr,
             acceptor: TlsAcceptor::from(tls.server()),
-            peers: tls.peers.clone(),
+            peers: tls.peers(),
             pending: tokio::sync::Mutex::new(JoinSet::new()),
         })
     }
@@ -337,51 +153,18 @@ impl Listener {
     }
 }
 
-impl<S: AsyncRead + AsyncWrite + Unpin + Send> Link for WsLink<S> {
-    async fn send(&mut self, e: &Envelope) -> Result<(), TransportError> {
-        self.still_trusted().await?;
-        let json = String::from_utf8(encode(e)).expect("serde_json writes UTF-8");
-        self.ws.send(Message::text(json)).await.map_err(map_err)
-    }
-
-    async fn recv(&mut self) -> Result<Envelope, TransportError> {
-        loop {
-            let msg = match self.ws.next().await {
-                None => return Err(TransportError::Closed),
-                Some(m) => m.map_err(map_err)?,
-            };
-            let decoded = match &msg {
-                Message::Text(t) => decode(t.as_bytes()),
-                Message::Binary(b) => decode(b),
-                Message::Close(_) => return Err(TransportError::Closed),
-                _ => continue,
-            };
-            self.still_trusted().await?;
-            return match decoded {
-                Ok(e) if e.origin_device_id != self.peer.device_id() => {
-                    Err(TransportError::Untrusted)
-                }
-                Ok(e) => Ok(e),
-                Err(r) => {
-                    self.send(&r.reply(&self.own_id, 0)).await?;
-                    Err(TransportError::Rejected(r.reason))
-                }
-            };
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::{Body, Reason, decode};
+    use crate::protocol::{Body, Envelope, Reason, decode, encode};
     use crate::transport::peers::pins;
-    use crate::transport::tls::{Identity, Tls, Trust, Verifier};
+    use crate::transport::tls::{Fingerprint, Identity, SERVER_NAME, Tls, Trust, Verifier};
     use crate::transport::{Config, Link, Outbox, run_receiver, run_sender};
     use crate::transport::{PairingListener, dial_pairing};
     use crate::transport::{Peer, Peers};
     use futures_util::{SinkExt, StreamExt};
     use rustls::client::ResolvesClientCert;
+    use rustls::pki_types::ServerName;
     use rustls::sign::CertifiedKey;
     use std::sync::Arc;
     use std::time::Duration;
@@ -497,6 +280,7 @@ mod tests {
         Peer {
             fingerprint: fp,
             name: "test".to_owned(),
+            kind: crate::transport::Kind::App,
         }
     }
 
@@ -1345,7 +1129,7 @@ mod tests {
         la.send(&text_from(&ida, "before")).await.unwrap();
         assert_eq!(text_of(&lb.recv().await.unwrap()), "before");
         let per_envelope = sent(&relay) - start;
-        match la.ws.get_mut() {
+        match la.tls_mut() {
             TlsStream::Client(s) => s.get_mut().1.refresh_traffic_keys().unwrap(),
             TlsStream::Server(_) => panic!("dialer is the TLS client"),
         }

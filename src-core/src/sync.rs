@@ -681,6 +681,7 @@ mod net_tests {
                 .add(Peer {
                     fingerprint: id.fingerprint(),
                     name: (*name).to_owned(),
+                    kind: crate::transport::Kind::App,
                 })
                 .unwrap();
         }
@@ -1300,8 +1301,7 @@ mod net_tests {
     #[tokio::test]
     async fn closed_port_is_offline() {
         let (a, b) = (Identity::generate(), Identity::generate());
-        let tb = Tls::pinned(&b, peers_with(&[(&a, "PC-A")]));
-        let addr = Listener::bind(local(), &tb).await.unwrap().local_addr();
+        let addr: SocketAddr = "127.0.0.1:1".parse().unwrap();
         let ta = Tls::pinned(&a, peers_with(&[(&b, "PC-B")]));
         let r = send_to(
             addr,
@@ -2101,6 +2101,7 @@ mod image_tests {
             .add(Peer {
                 fingerprint: id.fingerprint(),
                 name: name.to_owned(),
+                kind: crate::transport::Kind::App,
             })
             .unwrap();
         peers

@@ -16,9 +16,10 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
 use super::tls::relay_client;
-use super::ws::io_err;
 use super::{Config, Fingerprint, Identity, Peers, Tls, TransportError, WsLink, dial_stream};
 use crate::settings::Relay;
+use pastevia_proto::link::io_err;
+use pastevia_proto::room::{RoomCode, RoomReason};
 
 pub(crate) const ALPN: &[u8] = b"pastevia-relay/1";
 pub(crate) const MAX_FRAME: usize = 512 * 1024;
@@ -38,6 +39,10 @@ const DELIVER: u8 = 0x03;
 const PING: u8 = 0x04;
 const PONG: u8 = 0x05;
 const NACK: u8 = 0x06;
+const ROOM_OPEN: u8 = 0x07;
+const ROOM_JOIN: u8 = 0x08;
+const ROOM_PEER: u8 = 0x09;
+const ROOM_ERROR: u8 = 0x0a;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Frame {
@@ -47,6 +52,10 @@ pub(crate) enum Frame {
     Ping,
     Pong,
     Nack([u8; 32], u8),
+    RoomOpen([u8; 8]),
+    RoomJoin([u8; 8]),
+    RoomPeer([u8; 32]),
+    RoomError(u8),
 }
 
 fn bad() -> io::Error {
@@ -55,6 +64,10 @@ fn bad() -> io::Error {
 
 fn id(b: &[u8]) -> [u8; 32] {
     b[..32].try_into().expect("caller checked length")
+}
+
+fn code(b: &[u8]) -> [u8; 8] {
+    b[..8].try_into().expect("caller checked length")
 }
 
 pub(crate) async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, f: &Frame) -> io::Result<()> {
@@ -80,6 +93,19 @@ pub(crate) async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, f: &Frame) -> 
             body.extend_from_slice(to);
             body.push(*reason);
         }
+        Frame::RoomOpen(code) | Frame::RoomJoin(code) => {
+            body.push(if matches!(f, Frame::RoomOpen(_)) {
+                ROOM_OPEN
+            } else {
+                ROOM_JOIN
+            });
+            body.extend_from_slice(code);
+        }
+        Frame::RoomPeer(id) => {
+            body.push(ROOM_PEER);
+            body.extend_from_slice(id);
+        }
+        Frame::RoomError(reason) => body.extend_from_slice(&[ROOM_ERROR, *reason]),
     }
     let len = u32::try_from(body.len()).map_err(|_| bad())?;
     w.write_all(&len.to_be_bytes()).await?;
@@ -98,7 +124,7 @@ pub(crate) async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<Fr
     r.read_exact(&mut body).await?;
     let rest = &body[1..];
     match (body[0], rest.len()) {
-        (HELLO, n) if n > 0 && n % 32 == 0 && n / 32 <= MAX_HELLO => {
+        (HELLO, n) if n % 32 == 0 && n / 32 <= MAX_HELLO => {
             Ok(Frame::Hello(rest.chunks(32).map(id).collect()))
         }
         (SEND, n) if n > 32 => Ok(Frame::Send(id(rest), rest[32..].to_vec())),
@@ -106,6 +132,10 @@ pub(crate) async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<Fr
         (PING, 0) => Ok(Frame::Ping),
         (PONG, 0) => Ok(Frame::Pong),
         (NACK, 33) => Ok(Frame::Nack(id(rest), rest[32])),
+        (ROOM_OPEN, 8) => Ok(Frame::RoomOpen(code(rest))),
+        (ROOM_JOIN, 8) => Ok(Frame::RoomJoin(code(rest))),
+        (ROOM_PEER, 32) => Ok(Frame::RoomPeer(id(rest))),
+        (ROOM_ERROR, 1) => Ok(Frame::RoomError(rest[0])),
         _ => Err(bad()),
     }
 }
@@ -147,11 +177,32 @@ type Key = ([u8; 32], u8, u32);
 
 const ENDED_CAP: usize = 64;
 
+enum RoomEvent {
+    Peer([u8; 32]),
+    Link(DuplexStream),
+    Failed(RoomReason),
+}
+
+struct RoomState {
+    token: u64,
+    events: mpsc::UnboundedSender<RoomEvent>,
+    peer: Option<[u8; 32]>,
+    accepted: bool,
+}
+
+impl RoomState {
+    fn fail(self, reason: RoomReason) {
+        let _ = self.events.send(RoomEvent::Failed(reason));
+    }
+}
+
 #[derive(Default)]
 struct Table {
     links: HashMap<Key, mpsc::Sender<Vec<u8>>>,
     accepted: HashMap<[u8; 32], VecDeque<u32>>,
     ended: VecDeque<Key>,
+    room: Option<RoomState>,
+    rooms: u64,
 }
 
 impl Table {
@@ -171,11 +222,20 @@ impl Table {
         self.links.retain(|k, _| k.0 != peer);
         self.accepted.remove(&peer);
     }
+
+    fn end_room(&mut self, reason: RoomReason) {
+        if let Some(room) = self.room.take() {
+            if let Some(peer) = room.peer {
+                self.remove_peer(peer);
+            }
+            room.fail(reason);
+        }
+    }
 }
 
 #[derive(Clone)]
 struct Session {
-    out: mpsc::Sender<([u8; 32], Vec<u8>)>,
+    out: mpsc::Sender<Frame>,
     table: Arc<Mutex<Table>>,
 }
 
@@ -212,6 +272,157 @@ impl RelayLinks {
     pub fn take_nack(&self, peer: &Fingerprint) -> Option<u8> {
         lock(&self.nacks).remove(&peer.0)
     }
+
+    pub fn open_room(&self, code: &RoomCode) -> Result<Room, TransportError> {
+        self.room(Frame::RoomOpen(*code.as_bytes()))
+    }
+
+    pub fn join_room(&self, code: &RoomCode) -> Result<Room, TransportError> {
+        self.room(Frame::RoomJoin(*code.as_bytes()))
+    }
+
+    fn room(&self, frame: Frame) -> Result<Room, TransportError> {
+        let session = lock(&self.session).clone().ok_or(TransportError::Closed)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        let token = {
+            let mut t = lock(&session.table);
+            if t.room.is_some() {
+                return Err(TransportError::Unexpected);
+            }
+            t.rooms += 1;
+            t.room = Some(RoomState {
+                token: t.rooms,
+                events: tx,
+                peer: None,
+                accepted: false,
+            });
+            t.rooms
+        };
+        let room = Room {
+            session: session.clone(),
+            token,
+            events: rx,
+            peer: None,
+            link: None,
+        };
+        session
+            .out
+            .try_send(frame)
+            .map_err(|_| TransportError::Closed)?;
+        Ok(room)
+    }
+}
+
+pub struct Room {
+    session: Session,
+    token: u64,
+    events: mpsc::UnboundedReceiver<RoomEvent>,
+    peer: Option<[u8; 32]>,
+    link: Option<DuplexStream>,
+}
+
+impl Room {
+    async fn next(&mut self) -> Result<(), RoomReason> {
+        match self.events.recv().await {
+            Some(RoomEvent::Peer(id)) => self.peer = Some(id),
+            Some(RoomEvent::Link(s)) => self.link = Some(s),
+            Some(RoomEvent::Failed(r)) => return Err(r),
+            None => return Err(RoomReason::Ended),
+        }
+        Ok(())
+    }
+
+    pub async fn peer(&mut self) -> Result<Fingerprint, RoomReason> {
+        loop {
+            if let Some(id) = self.peer {
+                return Ok(Fingerprint(id));
+            }
+            self.next().await?;
+        }
+    }
+
+    pub async fn accept(&mut self) -> Result<DuplexStream, RoomReason> {
+        loop {
+            if let Some(s) = self.link.take() {
+                return Ok(s);
+            }
+            self.next().await?;
+        }
+    }
+
+    pub async fn dial(&mut self) -> Result<DuplexStream, RoomReason> {
+        let peer = self.peer().await?.0;
+        if lock(&self.session.table)
+            .room
+            .as_ref()
+            .is_none_or(|r| r.token != self.token)
+        {
+            return Err(RoomReason::Ended);
+        }
+        loop {
+            let raw = uuid::Uuid::new_v4().as_u128().to_be_bytes();
+            let id = u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]);
+            let key = (peer, ROLE_DIALER, id);
+            if !lock(&self.session.table).links.contains_key(&key) {
+                return Ok(open(&self.session, key).0);
+            }
+        }
+    }
+}
+
+impl Drop for Room {
+    fn drop(&mut self) {
+        let mut t = lock(&self.session.table);
+        if t.room.as_ref().is_some_and(|r| r.token == self.token) {
+            t.room = None;
+        }
+    }
+}
+
+fn room_reason(byte: u8) -> RoomReason {
+    match byte {
+        1 => RoomReason::Unknown,
+        2 => RoomReason::Taken,
+        3 => RoomReason::Expired,
+        _ => RoomReason::Other,
+    }
+}
+
+fn route_room(from: [u8; 32], payload: &[u8], session: &Session) -> bool {
+    let mut t = lock(&session.table);
+    if t.room.as_ref().and_then(|r| r.peer) != Some(from) {
+        return false;
+    }
+    let id = u32::from_be_bytes([payload[1], payload[2], payload[3], payload[4]]);
+    let local = match payload[0] {
+        ROLE_DIALER => ROLE_ACCEPTOR,
+        ROLE_ACCEPTOR => ROLE_DIALER,
+        _ => return true,
+    };
+    let key = (from, local, id);
+    if let Some(tx) = t.links.get(&key).cloned() {
+        drop(t);
+        if let Err(TrySendError::Full(_)) = tx.try_send(payload[HEADER..].to_vec()) {
+            lock(&session.table).remove(key);
+        }
+        return true;
+    }
+    if local != ROLE_ACCEPTOR {
+        return true;
+    }
+    let room = t.room.as_mut().expect("checked above");
+    if room.accepted {
+        t.end_room(RoomReason::SecondLink);
+        return true;
+    }
+    room.accepted = true;
+    drop(t);
+    let (near, tx) = open(session, key);
+    let _ = tx.try_send(payload[HEADER..].to_vec());
+    if let Some(room) = lock(&session.table).room.as_ref() {
+        let _ = room.events.send(RoomEvent::Link(near));
+    }
+    true
 }
 
 fn open(session: &Session, key: Key) -> (DuplexStream, mpsc::Sender<Vec<u8>>) {
@@ -234,7 +445,7 @@ async fn pump(far: DuplexStream, mut inbound: mpsc::Receiver<Vec<u8>>, session: 
                 payload.push(role);
                 payload.extend_from_slice(&id.to_be_bytes());
                 payload.extend_from_slice(&buf[..n]);
-                if session.out.send((peer, payload)).await.is_err() {
+                if session.out.send(Frame::Send(peer, payload)).await.is_err() {
                     break;
                 }
             }
@@ -260,6 +471,9 @@ fn route<A: Fn(Fingerprint, DuplexStream)>(
         Frame::Deliver(from, payload)
             if (HEADER + 1..=HEADER + MAX_CHUNK).contains(&payload.len()) =>
         {
+            if route_room(from, &payload, session) {
+                return;
+            }
             let local = match payload[0] {
                 ROLE_DIALER => ROLE_ACCEPTOR,
                 ROLE_ACCEPTOR => ROLE_DIALER,
@@ -295,6 +509,17 @@ fn route<A: Fn(Fingerprint, DuplexStream)>(
                 lock(&session.table).remove(key);
             }
         }
+        Frame::RoomPeer(id) => {
+            if let Some(room) = lock(&session.table)
+                .room
+                .as_mut()
+                .filter(|r| r.peer.is_none())
+            {
+                room.peer = Some(id);
+                let _ = room.events.send(RoomEvent::Peer(id));
+            }
+        }
+        Frame::RoomError(byte) => lock(&session.table).end_room(room_reason(byte)),
         Frame::Nack(peer, reason) if peers.contains(&Fingerprint(peer)) => {
             lock(&links.nacks).insert(peer, reason);
             lock(&session.table).remove_peer(peer);
@@ -345,8 +570,8 @@ where
                 last_read = Instant::now();
                 route(f, &session, &links, &peers, &on_accept);
             }
-            Some((peer, payload)) = out.recv() => {
-                if write_frame(&mut wr, &Frame::Send(peer, payload)).await.is_err() {
+            Some(frame) = out.recv() => {
+                if write_frame(&mut wr, &frame).await.is_err() {
                     break TransportError::Io;
                 }
                 last_write = Instant::now();
@@ -382,6 +607,7 @@ impl Drop for Cleanup<'_> {
         let mut t = lock(&self.session.table);
         t.links.clear();
         t.accepted.clear();
+        t.room = None;
     }
 }
 
@@ -426,7 +652,7 @@ pub async fn run_relay<C, F, S, A>(
     loop {
         let relay = rx.borrow_and_update().0.clone();
         let fps: Vec<Fingerprint> = peers.list().into_iter().map(|p| p.fingerprint).collect();
-        let Some(relay) = relay.filter(|_| !fps.is_empty()) else {
+        let Some(relay) = relay else {
             if rx.changed().await.is_err() {
                 return;
             }
@@ -473,6 +699,8 @@ pub(crate) mod tests {
     use tokio_rustls::TlsAcceptor;
     use tokio_rustls::server::TlsStream as ServerTls;
 
+    type OpenRoom = ([u8; 8], [u8; 32]);
+
     pub(crate) struct FakeRelay {
         pub(crate) addr: SocketAddr,
         pub(crate) pin: Fingerprint,
@@ -516,6 +744,10 @@ pub(crate) mod tests {
             Frame::Ping,
             Frame::Pong,
             Frame::Nack([5; 32], 2),
+            Frame::RoomOpen(*b"0123ABCZ"),
+            Frame::RoomJoin(*b"0123ABCZ"),
+            Frame::RoomPeer([6; 32]),
+            Frame::RoomError(3),
         ]
     }
 
@@ -558,13 +790,12 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn unknown_kind_is_rejected() {
-        assert!(invalid(read_raw(&raw(0x07, &[])).await));
+        assert!(invalid(read_raw(&raw(0x0d, &[])).await));
     }
 
     #[tokio::test]
     async fn malformed_bodies_are_rejected() {
         for bad in [
-            raw(0x01, &[]),
             raw(0x01, &[0; 31]),
             raw(0x01, &[0; 32 * 65]),
             raw(0x02, &[0; 32]),
@@ -573,9 +804,25 @@ pub(crate) mod tests {
             raw(0x05, &[1]),
             raw(0x06, &[0; 32]),
             raw(0x06, &[0; 34]),
+            raw(0x07, &[b'0'; 7]),
+            raw(0x07, &[b'0'; 9]),
+            raw(0x08, &[b'0'; 7]),
+            raw(0x08, &[b'0'; 9]),
+            raw(0x09, &[0; 31]),
+            raw(0x09, &[0; 33]),
+            raw(0x0a, &[]),
+            raw(0x0a, &[1, 2]),
         ] {
             assert!(invalid(read_raw(&bad).await), "{bad:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn empty_hello_is_valid() {
+        assert_eq!(
+            read_raw(&raw(0x01, &[])).await.unwrap(),
+            Frame::Hello(vec![])
+        );
     }
 
     #[tokio::test]
@@ -687,6 +934,7 @@ pub(crate) mod tests {
                 .add(Peer {
                     fingerprint: id.fingerprint(),
                     name: "peer".into(),
+                    kind: crate::transport::Kind::App,
                 })
                 .unwrap();
         }
@@ -699,6 +947,7 @@ pub(crate) mod tests {
         pub(crate) pings: Arc<AtomicUsize>,
         pub(crate) nack_a: Arc<StdMutex<Option<u8>>>,
         pub(crate) inject_b: Arc<StdMutex<Option<mpsc::Sender<Frame>>>>,
+        room: Arc<StdMutex<Option<OpenRoom>>>,
         tasks: Arc<StdMutex<Vec<tokio::task::JoinHandle<()>>>>,
     }
 
@@ -747,6 +996,19 @@ pub(crate) mod tests {
                     Frame::Ping => {
                         w.pings.fetch_add(1, Ordering::SeqCst);
                         let _ = back.send(Frame::Pong).await;
+                    }
+                    Frame::RoomOpen(code) => *w.room.lock().unwrap() = Some((code, me)),
+                    Frame::RoomJoin(code) => {
+                        let opened = *w.room.lock().unwrap();
+                        match opened {
+                            Some((c, opener)) if c == code && opener != me => {
+                                let _ = back.send(Frame::RoomPeer(opener)).await;
+                                let _ = to_other.send(Frame::RoomPeer(me)).await;
+                            }
+                            _ => {
+                                let _ = back.send(Frame::RoomError(1)).await;
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -797,6 +1059,7 @@ pub(crate) mod tests {
         pub(crate) got: mpsc::Receiver<Delivery>,
         pub(crate) accepted: Arc<AtomicUsize>,
         pub(crate) session: tokio::task::JoinHandle<TransportError>,
+        pub(crate) peers: Peers,
     }
 
     pub(crate) fn receiving(
@@ -826,14 +1089,18 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn node(me: Identity, other: &Identity, io: DuplexStream, cfg: Config) -> Node {
-        let peers = peers_of(&[other]);
+        node_with(me, peers_of(&[other]), io, cfg)
+    }
+
+    pub(crate) fn node_with(me: Identity, peers: Peers, io: DuplexStream, cfg: Config) -> Node {
         let links = Arc::new(RelayLinks::default());
         let (on_accept, got, accepted) = receiving(&me, Tls::pinned(&me, peers.clone()), cfg);
         let l = Arc::clone(&links);
         let p = peers.clone();
         let session = tokio::spawn(async move { run_session(io, l, p, on_accept, &cfg).await });
         Node {
-            tls: Tls::pinned(&me, peers),
+            tls: Tls::pinned(&me, peers.clone()),
+            peers,
             id: me,
             links,
             got,
@@ -927,6 +1194,192 @@ pub(crate) mod tests {
             .await;
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(b.accepted.load(Ordering::SeqCst), 0);
+    }
+
+    const CODE: [u8; 8] = *b"0123ABCZ";
+
+    fn code() -> pastevia_proto::room::RoomCode {
+        pastevia_proto::room::parse_pairing_string("0123ABCZ0000000000000000")
+            .unwrap()
+            .0
+    }
+
+    pub(crate) async fn room_pair(a_pins_b: bool) -> (Node, Node, Wire) {
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let (ia, ib, w) = wire(&a, &b);
+        let pa = if a_pins_b {
+            peers_of(&[&b])
+        } else {
+            peers_of(&[])
+        };
+        let nb = node_with(b, peers_of(&[]), ib, Config::default());
+        let na = node_with(a, pa, ia, Config::default());
+        up(&na.links).await;
+        up(&nb.links).await;
+        (na, nb, w)
+    }
+
+    #[test]
+    fn test_code_is_the_wire_code() {
+        assert_eq!(code().as_bytes(), &CODE);
+    }
+
+    #[tokio::test]
+    async fn room_peers_learn_each_other() {
+        let (a, b, _w) = room_pair(false).await;
+        let mut ra = a.links.open_room(&code()).unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let mut rb = b.links.join_room(&code()).unwrap();
+        assert_eq!(ra.peer().await.unwrap(), b.id.fingerprint());
+        assert_eq!(rb.peer().await.unwrap(), a.id.fingerprint());
+    }
+
+    async fn joined(a: &Node, b: &Node) -> (Room, Room) {
+        let mut ra = a.links.open_room(&code()).unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let mut rb = b.links.join_room(&code()).unwrap();
+        ra.peer().await.unwrap();
+        rb.peer().await.unwrap();
+        (ra, rb)
+    }
+
+    #[tokio::test]
+    async fn room_link_carries_bytes() {
+        let (a, b, _w) = room_pair(false).await;
+        let (mut ra, mut rb) = joined(&a, &b).await;
+        let mut sb = rb.dial().await.unwrap();
+        sb.write_all(b"hi").await.unwrap();
+        let mut sa = ra.accept().await.unwrap();
+        let mut buf = [0u8; 2];
+        sa.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"hi");
+        sa.write_all(b"yo").await.unwrap();
+        sb.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"yo");
+    }
+
+    #[tokio::test]
+    async fn room_peer_never_reaches_on_accept() {
+        let (a, b, _w) = room_pair(true).await;
+        let (mut ra, mut rb) = joined(&a, &b).await;
+        let mut sb = rb.dial().await.unwrap();
+        sb.write_all(b"hi").await.unwrap();
+        ra.accept().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(a.accepted.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn second_room_link_fails_the_room() {
+        let (a, b, _w) = room_pair(false).await;
+        let (mut ra, mut rb) = joined(&a, &b).await;
+        let mut s1 = rb.dial().await.unwrap();
+        s1.write_all(b"1").await.unwrap();
+        ra.accept().await.unwrap();
+        let mut s2 = rb.dial().await.unwrap();
+        s2.write_all(b"2").await.unwrap();
+        assert_eq!(ra.accept().await.unwrap_err(), RoomReason::SecondLink);
+        assert_eq!(a.accepted.load(Ordering::SeqCst), 0);
+    }
+
+    async fn ends_soon(s: &mut DuplexStream) -> bool {
+        let mut buf = [0u8; 8];
+        matches!(
+            tokio::time::timeout(Duration::from_secs(1), s.read(&mut buf)).await,
+            Ok(Ok(0) | Err(_))
+        )
+    }
+
+    #[tokio::test]
+    async fn second_room_link_ends_the_accepted_link() {
+        let (a, b, _w) = room_pair(false).await;
+        let (mut ra, mut rb) = joined(&a, &b).await;
+        let mut s1 = rb.dial().await.unwrap();
+        s1.write_all(b"1").await.unwrap();
+        let mut sa = ra.accept().await.unwrap();
+        let mut one = [0u8; 1];
+        sa.read_exact(&mut one).await.unwrap();
+        let mut s2 = rb.dial().await.unwrap();
+        s2.write_all(b"2").await.unwrap();
+        assert!(ends_soon(&mut sa).await);
+    }
+
+    #[tokio::test]
+    async fn room_error_ends_the_accepted_link() {
+        let (a, b, w) = room_pair(false).await;
+        let (mut ra, mut rb) = joined(&a, &b).await;
+        let mut sa = ra.dial().await.unwrap();
+        sa.write_all(b"1").await.unwrap();
+        let mut sb = rb.accept().await.unwrap();
+        let mut one = [0u8; 1];
+        sb.read_exact(&mut one).await.unwrap();
+        w.inject_b(Frame::RoomError(3)).await;
+        assert!(ends_soon(&mut sb).await);
+        assert_eq!(rb.accept().await.unwrap_err(), RoomReason::Expired);
+    }
+
+    #[tokio::test]
+    async fn room_error_reasons_map() {
+        let (_a, b, w) = room_pair(false).await;
+        for (byte, reason) in [
+            (1, RoomReason::Unknown),
+            (2, RoomReason::Taken),
+            (3, RoomReason::Expired),
+            (9, RoomReason::Other),
+        ] {
+            let mut room = b.links.open_room(&code()).unwrap();
+            w.inject_b(Frame::RoomError(byte)).await;
+            assert_eq!(room.peer().await.unwrap_err(), reason);
+        }
+    }
+
+    #[tokio::test]
+    async fn ended_session_ends_room() {
+        let (_a, b, _w) = room_pair(false).await;
+        let mut room = b.links.open_room(&code()).unwrap();
+        b.session.abort();
+        assert_eq!(room.peer().await.unwrap_err(), RoomReason::Ended);
+        assert_eq!(room.accept().await.unwrap_err(), RoomReason::Ended);
+    }
+
+    #[tokio::test]
+    async fn route_drops_pending_peer() {
+        let (a, b, w) = room_pair(false).await;
+        b.peers
+            .add_pending(Peer {
+                fingerprint: a.id.fingerprint(),
+                name: "tab".into(),
+                kind: crate::transport::Kind::Web,
+            })
+            .unwrap();
+        w.inject_b(Frame::Deliver(
+            a.id.fingerprint().0,
+            header(ROLE_DIALER, 1, b"x"),
+        ))
+        .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(b.accepted.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn one_room_at_a_time() {
+        let (_a, b, _w) = room_pair(false).await;
+        let first = b.links.open_room(&code()).unwrap();
+        assert!(matches!(
+            b.links.open_room(&code()),
+            Err(TransportError::Unexpected)
+        ));
+        drop(first);
+        assert!(b.links.join_room(&code()).is_ok());
+    }
+
+    #[test]
+    fn room_without_session_is_closed() {
+        let links = RelayLinks::default();
+        assert!(matches!(
+            links.open_room(&code()),
+            Err(TransportError::Closed)
+        ));
     }
 
     #[tokio::test]
@@ -1203,12 +1656,14 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn no_peers_makes_no_connection() {
+    async fn relay_session_starts_without_peers() {
         let (calls, connect) = counting(|| Err(TransportError::Io));
         let control = Arc::new(RelayControl::new(Some(other_relay())));
         let _h = spawn_relay(control, peers_of(&[]), connect);
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        assert!(calls.lock().unwrap().is_empty());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let calls = calls.lock().unwrap();
+        assert!(!calls.is_empty());
+        assert!(calls.iter().all(|c| c.2.is_empty()));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1330,7 +1785,9 @@ pub(crate) mod tests {
         up(&links).await;
         let out = lock(&links.session).clone().unwrap().out;
         for _ in 0..8 {
-            out.send((peer.fingerprint().0, vec![0; 10])).await.unwrap();
+            out.send(Frame::Send(peer.fingerprint().0, vec![0; 10]))
+                .await
+                .unwrap();
             tokio::time::sleep(Duration::from_secs(10)).await;
         }
         assert!(!session.is_finished());

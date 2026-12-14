@@ -79,6 +79,29 @@ to the core command `pairing_link`. Registering the URL scheme and receiving
 the link on iOS is later work: iOS CI is blocked by GitHub billing, so no
 iOS change can be built now. The core command and its tests ship first.
 
+## Amendment (PV-30): pairing a web browser through a relay room
+
+A web browser pairs with the desktop through a relay room
+(`docs/superpowers/specs/2026-12-14-pv-30-web-client-design.md`). That path
+does not reuse the PV-09 or QR exchange above:
+
+- The desktop runs a separate room responder. Its first and only acceptable
+  message is `roomProof`. A `hello`, a QR `proof`, or any other message ends
+  the pairing as a failure before the desktop sends any byte. The room path
+  never shows a six-digit code, so the `hello` fallback allowed on the QR
+  path above is not available there.
+- Both sides prove the secret. The browser sends
+  `proof_I = HMAC-SHA256(s, "pastevia-pair-relay-v1-I" || B || fp_I || fp_R || R)`,
+  and the desktop answers only after it checks that proof, with
+  `proof_R` under the label `pastevia-pair-relay-v1-R`.
+- The inputs are fixed-length. `s` is the 10-byte room secret. `B` is
+  `export_keying_material(32, "EXPORTER-pastevia-pair-v1", no context)` of
+  the pairing-mode TLS connection carried in the room link. `fp_I` and
+  `fp_R` are the raw 32-byte SHA-256 of each certificate's DER. `R` is the
+  8 upper-case ASCII bytes of the room code.
+- The desktop keeps the browser's pin pending until both sides confirm, and
+  has a hard 2-minute deadline of its own.
+
 ## Not decided here
 
 - Keeping a scanned address across restarts (PV-34).

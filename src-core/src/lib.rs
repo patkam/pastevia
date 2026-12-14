@@ -1410,6 +1410,10 @@ mod no_print_tests {
             Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")),
             &mut files,
         );
+        rust_files(
+            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/proto/src")),
+            &mut files,
+        );
         assert!(files.len() >= 10, "scanned only {} files", files.len());
         let hits: Vec<_> = files
             .iter()

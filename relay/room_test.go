@@ -129,6 +129,9 @@ func TestRoomReopenEndsOldRoom(t *testing.T) {
 	a, b := roomPair(t, addr, pin, "AAAAAAAA")
 	a.open("CCCCCCCC")
 	expect(t, b, roomErrorFrame(roomExpired), "old room ended")
+	if !a.quiet(t, 200*time.Millisecond) {
+		t.Fatal("reopening opener was told its new room ended")
+	}
 	c := joined(t, addr, pin)
 	c.join("AAAAAAAA")
 	expect(t, c, roomErrorFrame(roomUnknown), "old code gone")

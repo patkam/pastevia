@@ -216,6 +216,7 @@ mod tests {
                 .add(Peer {
                     fingerprint: id.fingerprint(),
                     name: format!("PC-{n}"),
+                    kind: crate::transport::Kind::App,
                 })
                 .unwrap();
         }

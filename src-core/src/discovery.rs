@@ -31,11 +31,7 @@ impl fmt::Display for DiscoveryError {
 
 impl std::error::Error for DiscoveryError {}
 
-pub fn is_device_id(s: &str) -> bool {
-    s.len() == 32
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
+pub use pastevia_proto::is_device_id;
 
 pub fn parse_manual(input: &str) -> Result<SocketAddr, DiscoveryError> {
     let input = input.trim();

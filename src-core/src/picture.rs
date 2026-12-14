@@ -1,53 +1,16 @@
 use std::io::Cursor;
 
 use image::{ImageFormat, ImageReader, RgbaImage};
-use serde::{Serialize, Serializer};
 
 use crate::protocol::Reason;
 
-pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+pub use pastevia_proto::{MAX_IMAGE_BYTES, Mime};
 pub const MAX_PIXELS: u64 = 40_000_000;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mime {
-    Png,
-    Jpeg,
-}
-
-impl Mime {
-    pub fn parse(s: &str) -> Option<Mime> {
-        match s {
-            "image/png" => Some(Mime::Png),
-            "image/jpeg" => Some(Mime::Jpeg),
-            _ => None,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Mime::Png => "image/png",
-            Mime::Jpeg => "image/jpeg",
-        }
-    }
-
-    fn format(self) -> ImageFormat {
-        match self {
-            Mime::Png => ImageFormat::Png,
-            Mime::Jpeg => ImageFormat::Jpeg,
-        }
-    }
-
-    fn magic(self) -> &'static [u8] {
-        match self {
-            Mime::Png => b"\x89PNG\r\n\x1a\n",
-            Mime::Jpeg => &[0xFF, 0xD8, 0xFF],
-        }
-    }
-}
-
-impl Serialize for Mime {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(self.as_str())
+fn image_format(mime: Mime) -> ImageFormat {
+    match mime {
+        Mime::Png => ImageFormat::Png,
+        Mime::Jpeg => ImageFormat::Jpeg,
     }
 }
 
@@ -82,7 +45,7 @@ impl Picture {
         if !bytes.starts_with(mime.magic()) {
             return Err(Reason::UnsupportedMime);
         }
-        let (width, height) = ImageReader::with_format(Cursor::new(&bytes), mime.format())
+        let (width, height) = ImageReader::with_format(Cursor::new(&bytes), image_format(mime))
             .into_dimensions()
             .map_err(|_| Reason::Malformed)?;
         if u64::from(width) * u64::from(height) > MAX_PIXELS {
@@ -97,7 +60,7 @@ impl Picture {
     }
 
     pub fn rgba(&self) -> Result<(u32, u32, Vec<u8>), Reason> {
-        let img = ImageReader::with_format(Cursor::new(&self.bytes), self.mime.format())
+        let img = ImageReader::with_format(Cursor::new(&self.bytes), image_format(self.mime))
             .decode()
             .map_err(|_| Reason::Malformed)?
             .to_rgba8();

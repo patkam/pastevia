@@ -299,11 +299,14 @@ mod tests {
     use std::time::Duration;
 
     fn free_port() -> u16 {
-        TcpListener::bind("0.0.0.0:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
+        static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(31000);
+        loop {
+            let port = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            assert!(port < 32000, "no free test port");
+            if TcpListener::bind(("0.0.0.0", port)).is_ok() {
+                return port;
+            }
+        }
     }
 
     fn store() -> Peers {
@@ -717,6 +720,7 @@ mod tests {
         let peer = || Peer {
             fingerprint: Identity::generate().fingerprint(),
             name: "PC".into(),
+            kind: crate::transport::Kind::App,
         };
         let g = s.begin(Status::Connecting).unwrap();
         s.finish(g, Err(PairError::Rejected));
@@ -742,6 +746,7 @@ mod tests {
         let peer = Peer {
             fingerprint: Identity::generate().fingerprint(),
             name: "PC".into(),
+            kind: crate::transport::Kind::App,
         };
         std::thread::spawn(move || s.finish(g, Ok(peer)));
         let status = rx

@@ -7,17 +7,23 @@ use serde::{Deserialize, Serialize};
 
 use super::Fingerprint;
 
-const MAX_NAME_CHARS: usize = 64;
-
-pub(crate) fn valid_name(name: &str) -> bool {
-    (1..=MAX_NAME_CHARS).contains(&name.chars().count())
-}
+pub(crate) use pastevia_proto::valid_name;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Peer {
     pub fingerprint: Fingerprint,
     pub name: String,
+    #[serde(default)]
+    pub kind: Kind,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    #[default]
+    App,
+    Web,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +46,7 @@ impl std::error::Error for PeersError {}
 #[derive(Clone, Debug)]
 pub struct Peers {
     list: Arc<RwLock<Vec<Peer>>>,
+    pending: Arc<RwLock<Vec<Peer>>>,
     path: Option<PathBuf>,
 }
 
@@ -59,6 +66,7 @@ impl Peers {
         };
         Ok(Self {
             list: Arc::new(RwLock::new(list)),
+            pending: Arc::default(),
             path: Some(path),
         })
     }
@@ -79,6 +87,38 @@ impl Peers {
             list.retain(|p| p.fingerprint != *fp);
             list.len() != before
         })
+    }
+
+    pub fn add_pending(&self, peer: Peer) -> Result<(), PeersError> {
+        if !valid_name(&peer.name) {
+            return Err(PeersError::Invalid);
+        }
+        let mut pending = self.pending.write().unwrap_or_else(PoisonError::into_inner);
+        pending.retain(|p| p.fingerprint != peer.fingerprint);
+        pending.push(peer);
+        Ok(())
+    }
+
+    pub fn promote(&self, fp: &Fingerprint) -> Result<(), PeersError> {
+        let peer = {
+            let mut pending = self.pending.write().unwrap_or_else(PoisonError::into_inner);
+            let at = pending
+                .iter()
+                .position(|p| p.fingerprint == *fp)
+                .ok_or(PeersError::Invalid)?;
+            pending.remove(at)
+        };
+        if self.contains(fp) {
+            return Ok(());
+        }
+        self.change(|list| list.push(peer))
+    }
+
+    pub fn drop_pending(&self, fp: &Fingerprint) {
+        self.pending
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|p| p.fingerprint != *fp);
     }
 
     pub fn contains(&self, fp: &Fingerprint) -> bool {
@@ -109,6 +149,12 @@ impl Peers {
     }
 }
 
+impl super::PinSet for Peers {
+    fn contains(&self, fp: &Fingerprint) -> bool {
+        Peers::contains(self, fp)
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn pins(fps: &[Fingerprint]) -> Peers {
     let list = fps
@@ -116,10 +162,12 @@ pub(crate) fn pins(fps: &[Fingerprint]) -> Peers {
         .map(|&fingerprint| Peer {
             fingerprint,
             name: "test".to_owned(),
+            kind: Kind::App,
         })
         .collect();
     Peers {
         list: Arc::new(RwLock::new(list)),
+        pending: Arc::default(),
         path: None,
     }
 }
@@ -128,6 +176,17 @@ pub(crate) fn pins(fps: &[Fingerprint]) -> Peers {
 mod tests {
     use super::*;
     use crate::transport::Identity;
+    use crate::transport::Pins;
+
+    #[test]
+    fn peers_are_a_shared_pin_set() {
+        let a = Identity::generate().fingerprint();
+        let peers = pins(&[a]);
+        let set: Pins = Arc::new(peers.clone());
+        assert!(set.contains(&a));
+        peers.revoke(&a).unwrap();
+        assert!(!set.contains(&a));
+    }
 
     fn temp_dir() -> PathBuf {
         let d = std::env::temp_dir().join(format!("pastevia-peers-{}", uuid::Uuid::new_v4()));
@@ -139,7 +198,100 @@ mod tests {
         Peer {
             fingerprint: Identity::generate().fingerprint(),
             name: name.to_owned(),
+            kind: Kind::App,
         }
+    }
+
+    fn web(fp: Fingerprint, name: &str) -> Peer {
+        Peer {
+            fingerprint: fp,
+            name: name.to_owned(),
+            kind: Kind::Web,
+        }
+    }
+
+    #[test]
+    fn peer_without_kind_reads_as_app() {
+        let path = temp_dir().join("peers.json");
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let json = format!(
+            r#"[{{"fingerprint":{},"name":"a"}},{{"fingerprint":{},"name":"b","kind":"web"}}]"#,
+            serde_json::to_string(&a.fingerprint()).unwrap(),
+            serde_json::to_string(&b.fingerprint()).unwrap(),
+        );
+        std::fs::write(&path, json).unwrap();
+        let kinds: Vec<Kind> = Peers::load(path)
+            .unwrap()
+            .list()
+            .iter()
+            .map(|p| p.kind)
+            .collect();
+        assert_eq!(kinds, vec![Kind::App, Kind::Web]);
+    }
+
+    #[test]
+    fn pending_pin_is_invisible() {
+        use rustls::server::danger::ClientCertVerifier;
+        let peers = Peers::load(temp_dir().join("peers.json")).unwrap();
+        let id = Identity::generate();
+        peers.add_pending(web(id.fingerprint(), "tab")).unwrap();
+        assert!(!peers.contains(&id.fingerprint()));
+        assert!(peers.list().is_empty());
+        let v = crate::transport::tls::Verifier::new(crate::transport::tls::Trust::Pinned(
+            Arc::new(peers),
+        ));
+        let now = rustls::pki_types::UnixTime::now();
+        assert!(v.verify_client_cert(&id.cert, &[], now).is_err());
+    }
+
+    #[test]
+    fn promote_makes_pending_trusted_and_persists() {
+        let path = temp_dir().join("peers.json");
+        let peers = Peers::load(path.clone()).unwrap();
+        let fp = Identity::generate().fingerprint();
+        peers.add_pending(web(fp, "tab")).unwrap();
+        peers.promote(&fp).unwrap();
+        assert!(peers.contains(&fp));
+        assert_eq!(Peers::load(path).unwrap().list(), vec![web(fp, "tab")]);
+    }
+
+    #[test]
+    fn promote_keeps_existing_trusted_pin() {
+        let peers = Peers::load(temp_dir().join("peers.json")).unwrap();
+        let old = peer("old");
+        peers.add(old.clone()).unwrap();
+        peers.add_pending(web(old.fingerprint, "new")).unwrap();
+        peers.promote(&old.fingerprint).unwrap();
+        assert_eq!(peers.list(), vec![old.clone()]);
+        assert_eq!(peers.promote(&old.fingerprint), Err(PeersError::Invalid));
+    }
+
+    #[test]
+    fn fresh_load_has_no_pending() {
+        let path = temp_dir().join("peers.json");
+        let fp = Identity::generate().fingerprint();
+        Peers::load(path.clone())
+            .unwrap()
+            .add_pending(web(fp, "tab"))
+            .unwrap();
+        let again = Peers::load(path).unwrap();
+        assert_eq!(again.promote(&fp), Err(PeersError::Invalid));
+    }
+
+    #[test]
+    fn drop_pending_forgets_it() {
+        let peers = Peers::load(temp_dir().join("peers.json")).unwrap();
+        let fp = Identity::generate().fingerprint();
+        peers.add_pending(web(fp, "tab")).unwrap();
+        peers.drop_pending(&fp);
+        assert_eq!(peers.promote(&fp), Err(PeersError::Invalid));
+    }
+
+    #[test]
+    fn pending_with_bad_name_is_invalid() {
+        let peers = Peers::load(temp_dir().join("peers.json")).unwrap();
+        let fp = Identity::generate().fingerprint();
+        assert_eq!(peers.add_pending(web(fp, "")), Err(PeersError::Invalid));
     }
 
     #[test]

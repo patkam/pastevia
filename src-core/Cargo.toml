@@ -5,6 +5,10 @@ description = "Pastevia — clipboard sync between devices"
 authors = ["Weerapat Phupiam"]
 edition = "2024"
 
+[workspace]
+members = ["proto"]
+default-members = [".", "proto"]
+exclude = ["plugins"]
 
 [lib]
 name = "pastevia_lib"
@@ -14,6 +18,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+pastevia-proto = { path = "proto" }
 tauri = { version = "2", features = [] }
 mdns-sd = "0.22"
 serde = { version = "1", features = ["derive"] }

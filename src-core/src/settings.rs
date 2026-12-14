@@ -455,6 +455,7 @@ mod tests {
             .add(Peer {
                 fingerprint: a.fingerprint(),
                 name: "PC-A".into(),
+                kind: crate::transport::Kind::App,
             })
             .unwrap();
         let a_id = a.device_id();

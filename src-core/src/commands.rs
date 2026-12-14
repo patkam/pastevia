@@ -410,6 +410,7 @@ mod tests {
         let p = Peer {
             fingerprint: Identity::generate().fingerprint(),
             name: "PC-2".to_owned(),
+            kind: crate::transport::Kind::App,
         };
         peers.add(p.clone()).unwrap();
         p

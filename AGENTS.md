@@ -25,6 +25,8 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 cargo cov      # coverage ≥ 95% lines (cargo-llvm-cov)
+cargo build -p pastevia-proto --target wasm32-unknown-unknown
+cargo clippy -p pastevia-proto --target wasm32-unknown-unknown -- -D warnings
 cd ../relay
 gofmt -l .     # ต้องไม่พิมพ์อะไร
 go vet ./...
