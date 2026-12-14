@@ -7,15 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 )
 
 var (
-	logKeys    = map[string]bool{"time": true, "level": true, "msg": true, "addr": true, "peer": true, "peers": true, "reason": true}
+	logKeys    = map[string]bool{"time": true, "level": true, "msg": true, "addr": true, "peer": true, "peers": true, "reason": true, "device": true, "pin": true}
 	logMsgs    = map[string]bool{"listening": true, "connected": true, "hello": true, "closed": true, "rejected": true}
-	logReasons = map[string]bool{"bad-frame": true, "timeout": true, "replaced": true, "capacity": true, "ip-limit": true, "tls": true, "gone": true, "shutdown": true, "busy": true}
+	logReasons = map[string]bool{"bad-frame": true, "timeout": true, "replaced": true, "capacity": true, "ip-limit": true, "tls": true, "gone": true, "shutdown": true, "busy": true, "not-allowed": true}
 	peerShape  = regexp.MustCompile(`^[0-9a-f]{8}$`)
+	fullShape  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 func checkLogLine(line []byte) error {
@@ -39,6 +41,16 @@ func checkLogLine(line []byte) error {
 	if p, ok := rec["peer"]; ok {
 		if s, _ := p.(string); !peerShape.MatchString(s) {
 			return fmt.Errorf("peer %q has the wrong shape", p)
+		}
+	}
+	if d, ok := rec["device"]; ok {
+		if s, _ := d.(string); !fullShape.MatchString(s) || rec["msg"] != "rejected" || rec["reason"] != "not-allowed" {
+			return fmt.Errorf("device %q outside a not-allowed rejection", d)
+		}
+	}
+	if p, ok := rec["pin"]; ok {
+		if s, _ := p.(string); !fullShape.MatchString(s) || rec["msg"] != "listening" {
+			return fmt.Errorf("pin %q outside listening", p)
 		}
 	}
 	if _, ok := rec["addr"]; ok && rec["msg"] != "listening" {
@@ -115,13 +127,15 @@ func TestLogCheckerBites(t *testing.T) {
 		t.Fatalf("good line refused: %v", err)
 	}
 	bad := map[string]string{
-		"payload key":     `{"time":"t","level":"INFO","msg":"hello","payload":"x"}`,
-		"remote key":      `{"time":"t","level":"INFO","msg":"connected","remote":"1.2.3.4:5"}`,
-		"unknown msg":     `{"time":"t","level":"INFO","msg":"frame"}`,
-		"not json":        `msg=hello`,
-		"unknown reason":  `{"time":"t","level":"INFO","msg":"closed","reason":"PV26-MARKER"}`,
-		"long peer":       `{"time":"t","level":"INFO","msg":"hello","peer":"0a0b0c0d0e0f"}`,
-		"addr on connect": `{"time":"t","level":"INFO","msg":"connected","addr":"1.2.3.4:5"}`,
+		"payload key":      `{"time":"t","level":"INFO","msg":"hello","payload":"x"}`,
+		"remote key":       `{"time":"t","level":"INFO","msg":"connected","remote":"1.2.3.4:5"}`,
+		"unknown msg":      `{"time":"t","level":"INFO","msg":"frame"}`,
+		"not json":         `msg=hello`,
+		"unknown reason":   `{"time":"t","level":"INFO","msg":"closed","reason":"PV26-MARKER"}`,
+		"long peer":        `{"time":"t","level":"INFO","msg":"hello","peer":"0a0b0c0d0e0f"}`,
+		"addr on connect":  `{"time":"t","level":"INFO","msg":"connected","addr":"1.2.3.4:5"}`,
+		"device on closed": `{"time":"t","level":"INFO","msg":"closed","reason":"gone","device":"` + strings.Repeat("ab", 32) + `"}`,
+		"short pin":        `{"time":"t","level":"INFO","msg":"listening","pin":"` + strings.Repeat("a", 63) + `"}`,
 	}
 	for name, line := range bad {
 		if checkLogLine([]byte(line)) == nil {

@@ -69,6 +69,8 @@ type Server struct {
 	cfg    *tls.Config
 	lim    Limits
 	log    *slog.Logger
+	allow  map[deviceID]struct{}
+	pin    string
 	mu     sync.Mutex
 	routes map[deviceID]*session
 	conns  map[net.Conn]struct{}
@@ -89,6 +91,7 @@ func NewServer(cert tls.Certificate, lim Limits, log *slog.Logger) *Server {
 			VerifyPeerCertificate:  verifyDeviceCert,
 		},
 		lim:    lim,
+		pin:    certPin(cert),
 		log:    log,
 		routes: map[deviceID]*session{},
 		conns:  map[net.Conn]struct{}{},
@@ -119,7 +122,7 @@ func (s *Server) Serve(ln net.Listener) error {
 	}
 	s.ln = ln
 	s.mu.Unlock()
-	s.log.Info("listening", "addr", ln.Addr().String())
+	s.log.Info("listening", "addr", ln.Addr().String(), "pin", s.pin)
 	for {
 		raw, err := ln.Accept()
 		if err != nil {
@@ -229,6 +232,10 @@ func (s *Server) handle(raw net.Conn) {
 		return
 	}
 	id := deviceID(sha256.Sum256(state.PeerCertificates[0].Raw))
+	if _, ok := s.allow[id]; s.allow != nil && !ok {
+		s.log.Info("rejected", "reason", "not-allowed", "device", hex.EncodeToString(id[:]))
+		return
+	}
 	s.log.Info("connected", "peer", short(id))
 	peers, err := s.hello(conn)
 	if err != nil {
@@ -332,4 +339,9 @@ func (s *Server) write(sess *session) {
 			}
 		}
 	}
+}
+
+func certPin(cert tls.Certificate) string {
+	sum := sha256.Sum256(cert.Certificate[0])
+	return hex.EncodeToString(sum[:])
 }

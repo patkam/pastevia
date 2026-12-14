@@ -79,9 +79,15 @@ func p384Cert(t *testing.T) tls.Certificate {
 
 func startServer(t *testing.T, lim Limits) (string, [32]byte, *syncBuffer) {
 	t.Helper()
+	return startServerAllow(t, lim, nil)
+}
+
+func startServerAllow(t *testing.T, lim Limits, allow map[deviceID]struct{}) (string, [32]byte, *syncBuffer) {
+	t.Helper()
 	cert := p256Cert(t)
 	logs := &syncBuffer{}
 	s := NewServer(cert, lim, slog.New(slog.NewJSONHandler(logs, nil)))
+	s.allow = allow
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

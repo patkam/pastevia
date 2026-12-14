@@ -44,6 +44,7 @@ winget install --id Microsoft.VisualStudio.2022.BuildTools -e --override "--quie
 
 - `src-app/` — ส่วนหน้า React + TypeScript ที่รันใน webview
 - `src-core/` — ส่วนหลัง Rust ของ Tauri (หน้าต่าง, API ระบบ เช่นคลิปบอร์ด, config และสิทธิ์ IPC)
+- `relay/` — relay ภาษา Go สำหรับส่งข้ามเครือข่าย วิธี deploy เอง: [relay/README.md](relay/README.md)
 
 ## เริ่มพัฒนา
 
