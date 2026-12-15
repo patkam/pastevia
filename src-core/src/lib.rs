@@ -334,14 +334,14 @@ async fn send_image(
     links: State<'_, Arc<RelayLinks>>,
     id: String,
 ) -> Result<(), String> {
+    let t = trusted(&trust)?;
+    commands::image_target(&t.peers, &id)?;
     let reader = app.clone();
     let picture = tauri::async_runtime::spawn_blocking(move || {
         commands::read_image_from(&mut image_clipboard(&reader)?)
     })
     .await
     .map_err(|e| e.to_string())??;
-    let t = trusted(&trust)?;
-    commands::image_target(&t.peers, &id)?;
     let devices = commands::list_from(&discovery.list);
     let relay_on = relay.current().is_some();
     let (fp, addrs) =

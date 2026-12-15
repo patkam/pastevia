@@ -157,6 +157,7 @@ const th = {
     "paired-device list unavailable": "ใช้การจับคู่ไม่ได้: เปิดรายการอุปกรณ์ที่จับคู่ไม่ได้",
     "paired-device list is invalid": "ใช้การจับคู่ไม่ได้: รายการอุปกรณ์ที่จับคู่เสียหาย",
     "pairing already running": "กำลังจับคู่อยู่",
+    "web pairing unavailable": "จับคู่เว็บเบราว์เซอร์ไม่ได้บนอุปกรณ์นี้",
     "pairing port in use": "พอร์ต 47322 ถูกใช้อยู่ เปิดรอไม่ได้",
     "invalid address": "ที่อยู่ IP ไม่ถูกต้อง",
     "device not paired": "อุปกรณ์นี้ไม่ได้จับคู่แล้ว",
@@ -348,6 +349,8 @@ const en: Messages = {
     "paired-device list is invalid":
       "Pairing unavailable: the paired-device list is damaged",
     "pairing already running": "Pairing is already running",
+    "web pairing unavailable":
+      "Web browser pairing isn't available on this device",
     "pairing port in use": "Port 47322 is in use. Can't wait for a device",
     "invalid address": "Invalid IP address",
     "device not paired": "This device is no longer paired",

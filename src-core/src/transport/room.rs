@@ -25,6 +25,19 @@ fn store(_: PeersError) -> PairError {
     PairError::Store
 }
 
+struct PendingPin<'a> {
+    peers: &'a Peers,
+    fingerprint: Option<Fingerprint>,
+}
+
+impl Drop for PendingPin<'_> {
+    fn drop(&mut self) {
+        if let Some(fp) = self.fingerprint.take() {
+            self.peers.drop_pending(&fp);
+        }
+    }
+}
+
 pub(crate) async fn pair_web_within(
     links: &RelayLinks,
     identity: &Identity,
@@ -36,7 +49,6 @@ pub(crate) async fn pair_web_within(
     let (code, secret) = draw()?;
     let mut room = links.open_room(&code).map_err(|_| PairError::Offline)?;
     show(pairing_string(&code, &secret));
-    let mut pending: Option<Fingerprint> = None;
     let run = async {
         let peer = room.peer().await.map_err(PairError::Room)?;
         let stream = room.accept().await.map_err(PairError::Room)?;
@@ -59,18 +71,18 @@ pub(crate) async fn pair_web_within(
             kind: Kind::Web,
         };
         peers.add_pending(paired.clone()).map_err(store)?;
-        pending = Some(peer);
+        let mut pending = PendingPin {
+            peers,
+            fingerprint: Some(peer),
+        };
         confirm_room(&mut link).await?;
         peers.promote(&peer).map_err(store)?;
+        pending.fingerprint = None;
         Ok(paired)
     };
-    let got = tokio::time::timeout(limit, run)
+    tokio::time::timeout(limit, run)
         .await
-        .unwrap_or(Err(PairError::Timeout));
-    if let (Err(_), Some(fp)) = (&got, pending) {
-        peers.drop_pending(&fp);
-    }
-    got
+        .unwrap_or(Err(PairError::Timeout))
 }
 
 #[cfg(test)]
@@ -181,6 +193,32 @@ pub(crate) mod tests {
             }
         );
         assert!(b.peers.contains(&a.id.fingerprint()));
+    }
+
+    #[tokio::test]
+    async fn dropped_exchange_forgets_the_pending_pin() {
+        let (a, b, _w) = room_pair(false).await;
+        let (show, rx) = shown();
+        let mut run = Box::pin(desk(&b, show, ROOM_DEADLINE));
+        let browser = async {
+            let (mut end, arming) = reach(&a, rx, same).await;
+            initiate_room(&mut end.link, arming, "browser")
+                .await
+                .unwrap();
+            end
+        };
+        let _end = tokio::select! {
+            _ = &mut run => panic!("desk ended before the browser confirmed"),
+            end = browser => end,
+        };
+        let waited = tokio::time::timeout(Duration::from_millis(200), &mut run).await;
+        assert!(waited.is_err());
+        drop(run);
+        assert_eq!(
+            b.peers.promote(&a.id.fingerprint()),
+            Err(PeersError::Invalid)
+        );
+        assert!(!b.peers.contains(&a.id.fingerprint()));
     }
 
     #[tokio::test]

@@ -114,16 +114,17 @@ impl PairingSession {
         reason: fn(&PairError) -> String,
     ) {
         let mut inner = self.lock();
-        if inner.generation != generation {
-            return;
-        }
         let paired = result.is_ok();
-        inner.status = match result {
-            Ok(peer) => Status::Paired { peer: peer.name },
-            Err(e) => Status::Failed { reason: reason(&e) },
-        };
-        inner.answer = None;
-        inner.qr = None;
+        let cancelled_just_now = inner.generation == generation + 1
+            && matches!(&inner.status, Status::Failed { reason } if reason == CANCELLED);
+        if inner.generation == generation || (paired && cancelled_just_now) {
+            inner.status = match result {
+                Ok(peer) => Status::Paired { peer: peer.name },
+                Err(e) => Status::Failed { reason: reason(&e) },
+            };
+            inner.answer = None;
+            inner.qr = None;
+        }
         drop(inner);
         if let (true, Some(run)) = (paired, &self.on_paired) {
             run();
@@ -178,7 +179,7 @@ impl PairingSession {
             }
         }
         let me = self.clone();
-        let task = tokio::spawn(async move {
+        let task = spawn(async move {
             let mut confirm = UiConfirm(me.clone(), generation);
             let cfg = Config::default();
             let r = pairing::wait_qr(listener, &name, &secret, &mut confirm, &peers, &cfg).await;
@@ -198,7 +199,7 @@ impl PairingSession {
         let generation = self.begin(Status::Connecting)?;
         let addr = SocketAddr::V4(SocketAddrV4::new(ip, self.port));
         let me = self.clone();
-        let task = tokio::spawn(async move {
+        let task = spawn(async move {
             let mut confirm = UiConfirm(me.clone(), generation);
             let cfg = Config::default();
             let r = pairing::connect(addr, &identity, &name, &mut confirm, &peers, &cfg).await;
@@ -217,8 +218,7 @@ impl PairingSession {
     ) -> Result<(), String> {
         let generation = self.begin(Status::Connecting)?;
         let me = self.clone();
-        let tauri::async_runtime::RuntimeHandle::Tokio(runtime) = tauri::async_runtime::handle();
-        let task = runtime.spawn(async move {
+        let task = spawn(async move {
             let shown = me.clone();
             let show = move |string| shown.show_web(generation, string);
             let r = pair_web(&links, &identity, &name, &peers, show).await;
@@ -260,7 +260,7 @@ impl PairingSession {
     ) -> Result<(), String> {
         let generation = self.begin(Status::Connecting)?;
         let me = self.clone();
-        let task = tokio::spawn(async move {
+        let task = spawn(async move {
             let mut confirm = UiConfirm(me.clone(), generation);
             let cfg = Config::default();
             let mut r = Err(PairError::Transport(TransportError::Io));
@@ -343,6 +343,11 @@ impl Confirm for UiConfirm {
     }
 }
 
+fn spawn(task: impl Future<Output = ()> + Send + 'static) -> JoinHandle<()> {
+    let tauri::async_runtime::RuntimeHandle::Tokio(runtime) = tauri::async_runtime::handle();
+    runtime.spawn(task)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -397,6 +402,42 @@ mod tests {
 
     fn is_final(s: &Status) -> bool {
         matches!(s, Status::Paired { .. } | Status::Failed { .. })
+    }
+
+    fn settle(s: &PairingSession) -> Status {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !is_final(&s.status()) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        s.status()
+    }
+
+    fn off_runtime(start: impl FnOnce() -> Result<(), String> + Send + 'static) {
+        std::thread::spawn(start).join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn qr_link_starts_from_a_thread_without_runtime() {
+        let b = side(free_port());
+        let session = b.session.clone();
+        let link = PairLink {
+            hosts: vec![],
+            port: free_port(),
+            fingerprint: Identity::generate().fingerprint(),
+            secret: crate::transport::pairing::QrSecret::from_bytes([7; 32]),
+        };
+        off_runtime(move || session.start_link(link, b.identity, b.peers, "B".into()));
+        assert!(matches!(settle(&b.session), Status::Failed { .. }));
+    }
+
+    #[test]
+    fn connect_starts_from_a_thread_without_runtime() {
+        let b = side(free_port());
+        let session = b.session.clone();
+        off_runtime(move || {
+            session.start_connect(Ipv4Addr::LOCALHOST, b.identity, b.peers, "B".into())
+        });
+        assert!(matches!(settle(&b.session), Status::Failed { .. }));
     }
 
     async fn armed_pair() -> (Side, Side) {
@@ -778,9 +819,10 @@ mod tests {
         assert_eq!(count.load(Ordering::SeqCst), 0);
         let g = s.begin(Status::Connecting).unwrap();
         s.finish(g - 1, Ok(peer()));
-        assert_eq!(count.load(Ordering::SeqCst), 0);
-        s.finish(g, Ok(peer()));
+        assert_eq!(s.status(), Status::Connecting);
         assert_eq!(count.load(Ordering::SeqCst), 1);
+        s.finish(g, Ok(peer()));
+        assert_eq!(count.load(Ordering::SeqCst), 2);
     }
 
     #[test]
@@ -978,6 +1020,45 @@ mod tests {
             start(&s, &links, &Identity::generate(), &store());
             assert_eq!(until(&s, is_final).await, failed("relay offline"));
             assert!(started.elapsed() < Duration::from_secs(1));
+        }
+
+        fn browser_peer() -> Peer {
+            Peer {
+                fingerprint: Identity::generate().fingerprint(),
+                name: "tab".into(),
+                kind: Kind::Web,
+            }
+        }
+
+        #[test]
+        fn pairing_that_lands_after_cancel_still_counts() {
+            let (s, count) = desk_session();
+            let generation = s.begin(Status::Connecting).unwrap();
+            s.cancel().unwrap();
+            s.finish_with(generation, Ok(browser_peer()), web_reason);
+            assert_eq!(s.status(), Status::Paired { peer: "tab".into() });
+            assert_eq!(count.load(Ordering::SeqCst), 1);
+        }
+
+        #[test]
+        fn late_pairing_leaves_a_newer_attempt_alone() {
+            let (s, count) = desk_session();
+            let generation = s.begin(Status::Connecting).unwrap();
+            s.cancel().unwrap();
+            s.begin(Status::Connecting).unwrap();
+            s.finish_with(generation, Ok(browser_peer()), web_reason);
+            assert_eq!(s.status(), Status::Connecting);
+            assert_eq!(count.load(Ordering::SeqCst), 1);
+        }
+
+        #[test]
+        fn late_failure_after_cancel_changes_nothing() {
+            let (s, count) = desk_session();
+            let generation = s.begin(Status::Connecting).unwrap();
+            s.cancel().unwrap();
+            s.finish_with(generation, Err(PairError::Timeout), web_reason);
+            assert_eq!(s.status(), failed(CANCELLED));
+            assert_eq!(count.load(Ordering::SeqCst), 0);
         }
 
         #[test]

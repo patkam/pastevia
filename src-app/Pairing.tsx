@@ -34,6 +34,7 @@ export function usePairing() {
   const [paired, setPaired] = useState<PairedDevice[]>([]);
   const [unavailable, setUnavailable] = useState<Problem | null>(null);
   const [qr, setQr] = useState<QrImage | null>(null);
+  const [web, setWeb] = useState(false);
   const waiting = status.state === "waiting";
 
   useEffect(() => {
@@ -85,6 +86,7 @@ export function usePairing() {
 
   async function start(cmd: string, next: PairingStatus, args?: object) {
     if (await call(cmd, args as Record<string, unknown>)) {
+      setWeb(cmd === "pairing_web");
       setStatus(next);
       setPolling(true);
     }
@@ -98,6 +100,7 @@ export function usePairing() {
     error,
     paired,
     qr,
+    web,
     wait: () => start("pairing_wait", { state: "waiting" }),
     pairWeb: () => start("pairing_web", { state: "connecting" }),
     connect: (addr: string) =>
@@ -268,7 +271,7 @@ export function PairingPanel({
           <p role="status" className="text-sm">
             {m.pairedWith(status.peer)}
           </p>
-          {offerAuto && (
+          {offerAuto && !pairing.web && (
             <Button size="sm" onClick={offerAuto}>
               {m.turnOnAuto}
             </Button>

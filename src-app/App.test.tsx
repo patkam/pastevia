@@ -630,6 +630,24 @@ describe("web pairing", () => {
     expect(invokeMock).toHaveBeenCalledWith("pairing_cancel");
   });
 
+  it("does not offer auto sync after pairing a browser", async () => {
+    await setup();
+    await click(webButton());
+    status = { state: "paired", peer: "tab" };
+    await tick();
+    expect(screen.getByText(/tab/)).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "เปิด Auto Sync" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("names a platform without web pairing", async () => {
+    handlers.pairing_web = reject("web pairing unavailable");
+    await setup();
+    await click(webButton());
+    expect(screen.getByText("จับคู่เว็บเบราว์เซอร์ไม่ได้บนอุปกรณ์นี้")).toBeInTheDocument();
+  });
+
   it("needs a relay", async () => {
     handlers.relay_config = () => null;
     await setup();
