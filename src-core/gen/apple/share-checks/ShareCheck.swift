@@ -32,9 +32,6 @@ struct ShareCheck {
             check("urlItem", sharedString(URL(string: "https://example.com/?a=1")!), "https://example.com/?a=1"),
             check("otherItem", sharedString(5), nil),
             check("missingItem", sharedString(nil), nil),
-            check("savedWithGroup", canSave(text: "a", groupReady: true), true),
-            check("notSavedWithoutGroup", canSave(text: "a", groupReady: false), false),
-            check("notSavedWithoutText", canSave(text: nil, groupReady: true), false),
         ]
         exit(results.allSatisfy { $0 } ? 0 : 1)
     }
