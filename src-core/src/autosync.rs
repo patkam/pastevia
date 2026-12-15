@@ -7,7 +7,7 @@ use tokio::sync::watch;
 
 use crate::commands::{LastGood, send_candidates};
 use crate::discovery::Device;
-use crate::transport::{Fingerprint, Peers};
+use crate::transport::{Fingerprint, Kind, Peers};
 
 pub struct AutoSync(Mutex<State>);
 
@@ -113,6 +113,7 @@ impl AutoSync {
         peers
             .list()
             .into_iter()
+            .filter(|p| p.kind == Kind::App)
             .filter_map(|p| {
                 let id = p.fingerprint.device_id();
                 if paused.contains(&id) {
@@ -359,6 +360,24 @@ mod tests {
         assert_eq!(
             on().targets(&peers, &[], &last, true),
             [(b.fingerprint(), vec![])]
+        );
+    }
+
+    #[test]
+    fn targets_skip_web_peers() {
+        let (app, web) = (Identity::generate(), Identity::generate());
+        let peers = peers_with(&[&app]);
+        peers
+            .add(Peer {
+                fingerprint: web.fingerprint(),
+                name: "browser".into(),
+                kind: crate::transport::Kind::Web,
+            })
+            .unwrap();
+        let last = LastGood::default();
+        assert_eq!(
+            on().targets(&peers, &[], &last, true),
+            [(app.fingerprint(), vec![])]
         );
     }
 

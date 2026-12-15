@@ -222,6 +222,29 @@ async fn pairing_connect(
     session.start_connect(ip, t.identity.clone(), t.peers.clone(), current_name(&name))
 }
 
+#[cfg(desktop)]
+#[tauri::command]
+fn pairing_web(
+    trust: State<'_, TrustState>,
+    session: State<'_, PairingSession>,
+    name: State<'_, DeviceName>,
+    links: State<'_, Arc<RelayLinks>>,
+) -> Result<(), String> {
+    let t = trusted(&trust)?;
+    session.start_web(
+        Arc::clone(&links),
+        t.identity.clone(),
+        t.peers.clone(),
+        current_name(&name),
+    )
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+fn pairing_web() -> Result<(), String> {
+    Err("web pairing unavailable".to_owned())
+}
+
 #[tauri::command]
 fn pairing_status(session: State<PairingSession>) -> Status {
     session.status()
@@ -318,6 +341,7 @@ async fn send_image(
     .await
     .map_err(|e| e.to_string())??;
     let t = trusted(&trust)?;
+    commands::image_target(&t.peers, &id)?;
     let devices = commands::list_from(&discovery.list);
     let relay_on = relay.current().is_some();
     let (fp, addrs) =
@@ -1042,6 +1066,7 @@ pub fn run() {
             pairing_cancel,
             pairing_qr,
             pairing_link,
+            pairing_web,
             list_paired,
             revoke_device,
             send_text,

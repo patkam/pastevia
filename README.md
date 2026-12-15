@@ -30,6 +30,8 @@ Pastevia ซิงก์ข้อความในคลิปบอร์ด�
 - Visual Studio Build Tools พร้อมชุดงาน "Desktop development with C++"
 - WebView2 (มีมากับ Windows 11)
 - cargo-llvm-cov สำหรับวัด coverage ฝั่ง Rust (`rustup component add llvm-tools-preview` แล้ว `cargo install cargo-llvm-cov --locked`)
+- สำหรับ web client (`pnpm build:web`): LLVM clang ที่ `C:/Program Files/LLVM/bin/clang.exe` (`winget install --id LLVM.LLVM -e`) ตามที่ `src-core/.cargo/config.toml` ชี้ไว้, target `wasm32-unknown-unknown` (`rustup target add wasm32-unknown-unknown`) และ `wasm-bindgen-cli` เวอร์ชันเดียวกับ crate `wasm-bindgen` (ตอนนี้ 0.2.130: `cargo install wasm-bindgen-cli --version 0.2.130 --locked`)
+- ChromeDriver รุ่นตรงกับ Chrome สำหรับ test ของ WASM ในเบราว์เซอร์ (ตั้ง `CHROMEDRIVER` เป็น path ของ `chromedriver.exe`)
 
 ติดตั้งด้วย winget ได้ดังนี้:
 

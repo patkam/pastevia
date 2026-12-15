@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pairing-web"
+description = "Enables the pairing_web command without any pre-configured scope."
+commands.allow = ["pairing_web"]
+
+[[permission]]
+identifier = "deny-pairing-web"
+description = "Denies the pairing_web command without any pre-configured scope."
+commands.deny = ["pairing_web"]

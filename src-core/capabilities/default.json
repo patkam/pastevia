@@ -15,6 +15,7 @@
     "allow-pairing-cancel",
     "allow-pairing-qr",
     "allow-pairing-link",
+    "allow-pairing-web",
     "allow-list-paired",
     "allow-revoke-device",
     "allow-send-text",

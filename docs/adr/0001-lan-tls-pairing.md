@@ -1,6 +1,7 @@
 # ADR 0001 — Authenticated TLS and pairing channel binding for LAN links
 
-- Status: accepted (PV-08 spike), 2026-11-27; amended for PV-09, 2026-11-27
+- Status: accepted (PV-08 spike), 2026-11-27; amended for PV-09, 2026-11-27;
+  amended for PV-27, PV-28 and PV-30 (sections below)
 - Requirement: NFR-01 (authenticated encryption, keys in the OS credential
   store, no content in logs); FR-03 (pairing confirmed on both devices)
 
@@ -218,3 +219,44 @@ Accepted risks:
 - No flow control: a slow receiver can make a large image fail (NACK 2
   ends the link, the sender retries up to 3 times).
 - HELLO lists at most 64 paired devices.
+
+## PV-30 browser path (amendment)
+
+- Status: accepted, 2026-12-15. Requirement: FR-10, NFR-01.
+
+A web browser is a device like the apps. It holds a P-256 identity and runs
+the PV-27 link end to end through the relay: rustls with ring, compiled to
+WebAssembly, with the same TLS configuration, pinned verifier and envelope
+codec as the apps (shared crate `pastevia-proto`). No new cryptography.
+
+- Login: the relay's web listener sends a 32-byte nonce; the browser signs
+  `"pastevia-relay-auth-v1" || 0x00 || nonce || origin` with its device key
+  (ECDSA P-256, SHA-256). The relay builds the message with its configured
+  `-web-origin`, never with a value from the request. A TLS 1.3
+  CertificateVerify signs a message that starts with 64 bytes of `0x20`, so
+  this login cannot be turned into a handshake signature.
+- Pairing: through a one-time relay room with a 24-character pairing
+  string and HMAC proofs from both sides, as in the ADR 0002 amendment. The
+  desktop is always the responder; a browser is stored as a `web` peer.
+- A `web` peer never gets auto sync or images; manual text works as with
+  any device. One pairing runs at a time on the desktop: LAN and QR arming
+  are refused during a web pairing, and the web pairing fails when the
+  relay session it opened the room on ends or is replaced.
+- The relay session now connects whenever a relay is set, even with no
+  paired device, so a desktop can open a room (this replaces "and a device
+  is paired" in the PV-28 amendment).
+
+Accepted risks:
+
+- Whoever controls the files the relay serves controls the web client and
+  can read every text and the browser's device key. End-to-end encryption
+  protects against a relay that only forwards bytes, not against one whose
+  web root was changed. The relay serves the files with a strict Content
+  Security Policy, so a change must be made on the relay host itself.
+- The browser's device key is plain bytes in WebAssembly memory while the
+  page runs and is stored in the browser profile (IndexedDB), not in an OS
+  credential store: rustls signs synchronously and WebCrypto only
+  asynchronously.
+- The login is not bound to the WebSocket's TLS session (browsers expose no
+  exporter). A proxy that terminates TLS in front of the web listener has
+  every power of the relay, so the web listener must never sit behind one.

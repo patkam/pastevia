@@ -4,7 +4,7 @@ use crate::discovery::{Device, DeviceList, is_device_id, parse_manual};
 use crate::keystore::{SecretStore, load_or_create};
 use crate::picture::Picture;
 use crate::sync::Images;
-use crate::transport::{Config, Fingerprint, Identity, Peer, Peers};
+use crate::transport::{Config, Fingerprint, Identity, Kind, Peer, Peers};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -90,6 +90,7 @@ pub fn pairing_ip(input: &str) -> Result<Ipv4Addr, String> {
 pub struct PairedDevice {
     pub id: String,
     pub name: String,
+    pub kind: Kind,
 }
 
 pub fn list_paired_from(peers: &Peers) -> Vec<PairedDevice> {
@@ -99,6 +100,7 @@ pub fn list_paired_from(peers: &Peers) -> Vec<PairedDevice> {
         .map(|p| PairedDevice {
             id: p.fingerprint.device_id(),
             name: p.name,
+            kind: p.kind,
         })
         .collect()
 }
@@ -112,6 +114,13 @@ fn find_paired(peers: &Peers, id: &str) -> Result<Peer, String> {
         .into_iter()
         .find(|p| p.fingerprint.device_id() == id)
         .ok_or_else(|| "device not paired".to_owned())
+}
+
+pub fn image_target(peers: &Peers, id: &str) -> Result<(), String> {
+    match find_paired(peers, id)?.kind {
+        Kind::Web => Err("images are not sent to a web browser".to_owned()),
+        Kind::App => Ok(()),
+    }
 }
 
 pub fn paired_id(peers: &Peers, id: &str) -> Result<(), String> {
@@ -467,11 +476,12 @@ mod tests {
             list,
             vec![PairedDevice {
                 id: p.fingerprint.device_id(),
-                name: "PC-2".to_owned()
+                name: "PC-2".to_owned(),
+                kind: Kind::App,
             }]
         );
         let json = serde_json::to_value(&list[0]).unwrap();
-        assert_eq!(json.as_object().unwrap().len(), 2);
+        assert_eq!(json.as_object().unwrap().len(), 3);
     }
 
     #[test]
@@ -935,6 +945,50 @@ b"
         );
     }
 
+    fn web_paired(peers: &Peers) -> Peer {
+        let p = Peer {
+            fingerprint: Identity::generate().fingerprint(),
+            name: "browser".to_owned(),
+            kind: crate::transport::Kind::Web,
+        };
+        peers.add(p.clone()).unwrap();
+        p
+    }
+
+    #[test]
+    fn list_paired_reports_kind() {
+        let peers = Peers::load(temp_peers()).unwrap();
+        let app = paired(&peers);
+        let web = web_paired(&peers);
+        let json = serde_json::to_value(list_paired_from(&peers)).unwrap();
+        let kind_of = |fp: Fingerprint| {
+            json.as_array()
+                .unwrap()
+                .iter()
+                .find(|d| d["id"] == fp.device_id())
+                .unwrap()["kind"]
+                .clone()
+        };
+        assert_eq!(kind_of(app.fingerprint), "app");
+        assert_eq!(kind_of(web.fingerprint), "web");
+    }
+
+    #[test]
+    fn image_to_web_peer_is_refused() {
+        let peers = Peers::load(temp_peers()).unwrap();
+        let app = paired(&peers);
+        let web = web_paired(&peers);
+        assert_eq!(image_target(&peers, &app.fingerprint.device_id()), Ok(()));
+        assert_eq!(
+            image_target(&peers, &web.fingerprint.device_id()),
+            Err("images are not sent to a web browser".to_owned())
+        );
+        assert_eq!(
+            image_target(&peers, "xyz"),
+            Err("invalid device id".to_owned())
+        );
+    }
+
     #[test]
     fn display_name_rules() {
         assert_eq!(display_name(None), "Pastevia");
@@ -958,6 +1012,7 @@ b"
             "pairing-cancel",
             "pairing-qr",
             "pairing-link",
+            "pairing-web",
             "list-paired",
             "revoke-device",
             "send-text",

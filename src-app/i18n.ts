@@ -54,6 +54,10 @@ const th = {
   pairing: "จับคู่อุปกรณ์",
   wait: "รออุปกรณ์",
   pairHint: "กดรออุปกรณ์ที่เครื่องหนึ่ง แล้วกดจับคู่ที่อีกเครื่อง",
+  pairWeb: "จับคู่เว็บเบราว์เซอร์",
+  pairingString: "รหัสจับคู่เบราว์เซอร์",
+  pairWebHint: "พิมพ์รหัสนี้ในหน้าเว็บ Pastevia ใช้ได้ครั้งเดียว ภายใน 2 นาที",
+  webKind: "เว็บเบราว์เซอร์",
   waiting: "กำลังรออุปกรณ์อีกเครื่อง",
   connecting: "กำลังเชื่อมต่อ",
   cancel: "ยกเลิก",
@@ -145,6 +149,7 @@ const th = {
     "item not found": "ไม่พบรายการนี้แล้ว",
     "favorite limit": "รายการโปรดเต็ม 50 รายการ",
     "invalid language": "ภาษาไม่ถูกต้อง",
+    "images are not sent to a web browser": "ส่งภาพไปยังเว็บเบราว์เซอร์ไม่ได้",
   } as Record<string, string>,
   pairErrors: {
     "key store unavailable": "ใช้การจับคู่ไม่ได้: เข้าถึงที่เก็บกุญแจไม่ได้",
@@ -158,6 +163,10 @@ const th = {
   } as Record<string, string>,
   pairFailures: {
     "pairing wait expired": "หมดเวลารออุปกรณ์ จับคู่ไม่สำเร็จ",
+    "relay offline": "ต่อ relay ไม่ได้ ลองใหม่เมื่อ relay ออนไลน์",
+    "relay session ended": "การเชื่อมต่อ relay หลุด จับคู่ไม่สำเร็จ",
+    "pairing room failed": "relay ปฏิเสธห้องจับคู่ จับคู่ไม่สำเร็จ",
+    "pairing device mismatch": "อุปกรณ์ที่ตอบไม่ใช่เครื่องที่คาดไว้ จับคู่ไม่สำเร็จ",
     "pairing protocol error": "การจับคู่ถูกขัดจังหวะ อาจมีการรบกวนในเครือข่าย",
     "pairing connection failed": "การจับคู่ถูกขัดจังหวะ อาจมีการรบกวนในเครือข่าย",
     "pairing timed out": "หมดเวลายืนยัน จับคู่ไม่สำเร็จ",
@@ -227,6 +236,11 @@ const en: Messages = {
   pairing: "Pair a device",
   wait: "Wait for device",
   pairHint: "Press Wait for device on one computer, then Pair on the other",
+  pairWeb: "Pair a web browser",
+  pairingString: "Browser pairing code",
+  pairWebHint:
+    "Type this on the Pastevia web page. It works once, within 2 minutes.",
+  webKind: "Web browser",
   waiting: "Waiting for the other device",
   connecting: "Connecting",
   cancel: "Cancel",
@@ -322,6 +336,8 @@ const en: Messages = {
     "item not found": "This item is gone",
     "favorite limit": "50 favorites is the limit",
     "invalid language": "Unsupported language",
+    "images are not sent to a web browser":
+      "Images can't be sent to a web browser",
   },
   pairErrors: {
     "key store unavailable": "Pairing unavailable: can't open the key store",
@@ -338,6 +354,11 @@ const en: Messages = {
   },
   pairFailures: {
     "pairing wait expired": "No device arrived in time. Pairing failed",
+    "relay offline": "Can't reach the relay. Try again when it's online",
+    "relay session ended": "The relay connection dropped. Pairing failed",
+    "pairing room failed": "The relay refused the pairing room. Pairing failed",
+    "pairing device mismatch":
+      "The device that answered was not the expected one. Pairing failed",
     "pairing protocol error":
       "Pairing was interrupted. Something on the network may be interfering",
     "pairing connection failed":

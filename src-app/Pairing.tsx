@@ -6,18 +6,20 @@ import { explain, type Problem, useMessages } from "./i18n";
 
 export type PairingStatus =
   | { state: "idle" | "waiting" | "connecting" | "confirming" }
+  | { state: "web"; string: string }
   | { state: "code"; code: string; peer: string }
   | { state: "approve"; peer: string }
   | { state: "paired"; peer: string }
   | { state: "failed"; reason: string };
 
-type PairedDevice = { id: string; name: string };
+type PairedDevice = { id: string; name: string; kind?: "app" | "web" };
 
 const POLL_MS = 300;
 
 const RUNNING = new Set([
   "waiting",
   "connecting",
+  "web",
   "code",
   "approve",
   "confirming",
@@ -97,6 +99,7 @@ export function usePairing() {
     paired,
     qr,
     wait: () => start("pairing_wait", { state: "waiting" }),
+    pairWeb: () => start("pairing_web", { state: "connecting" }),
     connect: (addr: string) =>
       start("pairing_connect", { state: "connecting" }, { addr }),
     answer: (accept: boolean) => call("pairing_answer", { accept }),
@@ -161,9 +164,13 @@ function CodeSlot({ code }: { code: string }) {
 export function PairingPanel({
   pairing,
   offerAuto,
+  webPairing,
+  relayOn,
 }: {
   pairing: Pairing;
   offerAuto?: () => void;
+  webPairing: boolean;
+  relayOn: boolean;
 }) {
   const { status } = pairing;
   const m = useMessages();
@@ -173,6 +180,16 @@ export function PairingPanel({
         <h2 id="pairing-heading" className="flex-1">
           {m.pairing}
         </h2>
+        {webPairing && (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={pairing.pairWeb}
+            disabled={pairing.blocked || !relayOn}
+          >
+            {m.pairWeb}
+          </Button>
+        )}
         <Button size="sm" onClick={pairing.wait} disabled={pairing.blocked}>
           {m.wait}
         </Button>
@@ -192,6 +209,22 @@ export function PairingPanel({
           <Button variant="outline" size="sm" onClick={pairing.cancel}>
             {m.cancel}
           </Button>
+        </div>
+      )}
+      {status.state === "web" && (
+        <div className="flex flex-col gap-3">
+          <output
+            aria-label={m.pairingString}
+            className="self-start rounded-lg border border-primary/30 bg-code px-4 py-3 font-mono text-2xl font-semibold tracking-wider text-accent-foreground"
+          >
+            {status.string}
+          </output>
+          <div className="flex items-center gap-3 text-sm">
+            <p className="flex-1 text-muted-foreground">{m.pairWebHint}</p>
+            <Button variant="outline" size="sm" onClick={pairing.cancel}>
+              {m.cancel}
+            </Button>
+          </div>
         </div>
       )}
       {status.state === "code" && (
@@ -314,6 +347,11 @@ function PairedRows({
                   )}
                 />
                 <span className="flex-1 truncate font-medium">{d.name}</span>
+                {d.kind === "web" && (
+                  <span className="text-xs text-muted-foreground">
+                    {m.webKind}
+                  </span>
+                )}
                 <span className="text-xs text-muted-foreground">
                   {isPaused
                     ? m.isPaused
@@ -376,7 +414,7 @@ export function PairedList({
             variant="outline"
             size="sm"
             aria-label={m.sendImageTo(d.name)}
-            disabled={!canSendImage || !reachable}
+            disabled={!canSendImage || !reachable || d.kind === "web"}
             onClick={() => onSendImage(d.id)}
           >
             {m.sendImage}

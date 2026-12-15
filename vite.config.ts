@@ -5,6 +5,8 @@ import process from "node:process";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
+import { configDefaults } from "vitest/config";
+import { webPairingFor } from "./src-app/platform";
 
 const host = process.env.TAURI_DEV_HOST;
 const tauriConf = JSON.parse(
@@ -13,7 +15,12 @@ const tauriConf = JSON.parse(
 
 export default defineConfig(() => ({
   plugins: [react(), tailwindcss()],
-  define: { __APP_VERSION__: JSON.stringify(tauriConf.version) },
+  define: {
+    __APP_VERSION__: JSON.stringify(tauriConf.version),
+    __WEB_PAIRING__: JSON.stringify(
+      webPairingFor(process.env.TAURI_ENV_PLATFORM),
+    ),
+  },
   resolve: {
     alias: { "@": path.resolve(__dirname, "./src-app") },
   },
@@ -39,6 +46,7 @@ export default defineConfig(() => ({
     environment: "jsdom",
     globals: true,
     setupFiles: ["./src-app/test/setup.ts"],
+    exclude: [...configDefaults.exclude, ".claude/**"],
     coverage: {
       provider: "v8",
       include: ["src-app/**/*.{ts,tsx}", "src-web-client/**/*.{ts,tsx}"],

@@ -19,6 +19,7 @@ pub enum PairError {
     Store,
     Mismatch,
     Room(RoomReason),
+    Offline,
 }
 
 impl fmt::Display for PairError {
@@ -32,6 +33,7 @@ impl fmt::Display for PairError {
             Self::Store => "could not save the paired device",
             Self::Mismatch => "pairing device mismatch",
             Self::Room(_) => "pairing room failed",
+            Self::Offline => "relay offline",
         })
     }
 }

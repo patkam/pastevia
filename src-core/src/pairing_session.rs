@@ -7,13 +7,27 @@ use tokio::task::JoinHandle;
 
 use crate::pair_link::PairLink;
 use crate::transport::pairing::{self, Code, Confirm, PairError};
-use crate::transport::{Config, Identity, PairingListener, Peer, Peers, TransportError};
+use crate::transport::room::pair_web;
+use crate::transport::{
+    Config, Identity, PairingListener, Peer, Peers, RelayLinks, TransportError,
+};
+use pastevia_proto::room::RoomReason;
 
 pub const PAIR_PORT: u16 = 47322;
 
 const ALREADY_RUNNING: &str = "pairing already running";
 const PORT_IN_USE: &str = "pairing port in use";
 const CANCELLED: &str = "cancelled";
+const SESSION_ENDED: &str = "relay session ended";
+const WAIT_EXPIRED: &str = "pairing wait expired";
+
+fn web_reason(e: &PairError) -> String {
+    match e {
+        PairError::Room(RoomReason::Ended) => SESSION_ENDED.to_owned(),
+        PairError::Room(RoomReason::Expired) | PairError::Timeout => WAIT_EXPIRED.to_owned(),
+        other => other.to_string(),
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
@@ -22,6 +36,9 @@ pub enum Status {
     Idle,
     Waiting,
     Connecting,
+    Web {
+        string: String,
+    },
     Code {
         code: String,
         peer: String,
@@ -87,6 +104,15 @@ impl PairingSession {
     }
 
     fn finish(&self, generation: u64, result: Result<Peer, PairError>) {
+        self.finish_with(generation, result, PairError::to_string);
+    }
+
+    fn finish_with(
+        &self,
+        generation: u64,
+        result: Result<Peer, PairError>,
+        reason: fn(&PairError) -> String,
+    ) {
         let mut inner = self.lock();
         if inner.generation != generation {
             return;
@@ -94,9 +120,7 @@ impl PairingSession {
         let paired = result.is_ok();
         inner.status = match result {
             Ok(peer) => Status::Paired { peer: peer.name },
-            Err(e) => Status::Failed {
-                reason: e.to_string(),
-            },
+            Err(e) => Status::Failed { reason: reason(&e) },
         };
         inner.answer = None;
         inner.qr = None;
@@ -184,6 +208,33 @@ impl PairingSession {
         Ok(())
     }
 
+    pub fn start_web(
+        &self,
+        links: Arc<RelayLinks>,
+        identity: Arc<Identity>,
+        peers: Peers,
+        name: String,
+    ) -> Result<(), String> {
+        let generation = self.begin(Status::Connecting)?;
+        let me = self.clone();
+        let tauri::async_runtime::RuntimeHandle::Tokio(runtime) = tauri::async_runtime::handle();
+        let task = runtime.spawn(async move {
+            let shown = me.clone();
+            let show = move |string| shown.show_web(generation, string);
+            let r = pair_web(&links, &identity, &name, &peers, show).await;
+            me.finish_with(generation, r, web_reason);
+        });
+        self.keep(generation, task);
+        Ok(())
+    }
+
+    fn show_web(&self, generation: u64, string: String) {
+        let mut inner = self.lock();
+        if inner.generation == generation {
+            inner.status = Status::Web { string };
+        }
+    }
+
     fn keep(&self, generation: u64, task: JoinHandle<()>) {
         let mut inner = self.lock();
         if inner.generation != generation {
@@ -254,7 +305,7 @@ impl PairingSession {
     pub fn cancel(&self) -> Result<(), String> {
         let mut inner = self.lock();
         match inner.status {
-            Status::Waiting | Status::Connecting => {
+            Status::Waiting | Status::Connecting | Status::Web { .. } => {
                 if let Some(task) = &inner.task {
                     task.abort();
                 }
@@ -770,5 +821,294 @@ mod tests {
             serde_json::json!({"state": "idle"})
         );
         assert_eq!(PAIR_PORT, 47322);
+    }
+
+    mod web {
+        use super::*;
+        use crate::transport::relay::tests::room_pair;
+        use crate::transport::room::tests::join_with;
+        use crate::transport::{Kind, RelayControl, RelayLinks, run_relay};
+        use pastevia_proto::room::{confirm_room, initiate_room};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        fn desk_session() -> (PairingSession, Arc<AtomicUsize>) {
+            let count = Arc::new(AtomicUsize::new(0));
+            let c = Arc::clone(&count);
+            let s = PairingSession::new(free_port()).on_paired(move || {
+                c.fetch_add(1, Ordering::SeqCst);
+            });
+            (s, count)
+        }
+
+        fn same_identity(id: &Identity) -> Arc<Identity> {
+            Arc::new(Identity::from_bytes(&id.to_bytes()).unwrap())
+        }
+
+        fn start(s: &PairingSession, links: &Arc<RelayLinks>, id: &Identity, peers: &Peers) {
+            s.start_web(
+                Arc::clone(links),
+                same_identity(id),
+                peers.clone(),
+                "desk".into(),
+            )
+            .unwrap();
+        }
+
+        fn is_web(s: &Status) -> bool {
+            matches!(s, Status::Web { .. })
+        }
+
+        async fn shown(s: &PairingSession) -> String {
+            match until(s, is_web).await {
+                Status::Web { string } => string,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        fn is_pairing_string(s: &str) -> bool {
+            let parts: Vec<&str> = s.split('-').collect();
+            parts.len() == 6
+                && parts.iter().all(|p| {
+                    p.len() == 4
+                        && p.chars()
+                            .all(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
+                })
+        }
+
+        fn failed(reason: &str) -> Status {
+            Status::Failed {
+                reason: reason.into(),
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn web_pairing_shows_string_then_pairs() {
+            let (a, b, _w) = room_pair(false).await;
+            let (s, paired) = desk_session();
+            start(&s, &b.links, &b.id, &b.peers);
+            let string = shown(&s).await;
+            assert!(is_pairing_string(&string), "{string}");
+            let (mut end, arming) = join_with(&a, &string).await;
+            let name = initiate_room(&mut end.link, arming, "browser")
+                .await
+                .unwrap();
+            confirm_room(&mut end.link).await.unwrap();
+            assert_eq!(name, "desk");
+            assert_eq!(
+                until(&s, is_final).await,
+                Status::Paired {
+                    peer: "browser".into()
+                }
+            );
+            assert_eq!(paired.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                b.peers.list(),
+                vec![Peer {
+                    fingerprint: a.id.fingerprint(),
+                    name: "browser".into(),
+                    kind: Kind::Web,
+                }]
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn lan_and_qr_refused_during_web_pairing() {
+            let (_a, b, _w) = room_pair(false).await;
+            let (s, _) = desk_session();
+            start(&s, &b.links, &b.id, &b.peers);
+            shown(&s).await;
+            let busy = Err(ALREADY_RUNNING.to_owned());
+            let id = same_identity(&b.id);
+            assert_eq!(
+                s.start_connect(
+                    Ipv4Addr::LOCALHOST,
+                    Arc::clone(&id),
+                    b.peers.clone(),
+                    "d".into()
+                ),
+                busy
+            );
+            let link = PairLink {
+                hosts: vec![Ipv4Addr::LOCALHOST],
+                port: 1,
+                fingerprint: Identity::generate().fingerprint(),
+                secret: pairing::QrSecret::generate().unwrap(),
+            };
+            assert_eq!(
+                s.start_link(link, Arc::clone(&id), b.peers.clone(), "d".into()),
+                busy
+            );
+            assert_eq!(
+                s.start_wait(Arc::clone(&id), b.peers.clone(), "d".into(), vec![])
+                    .await,
+                busy
+            );
+            assert_eq!(
+                s.start_web(Arc::clone(&b.links), id, b.peers.clone(), "d".into()),
+                busy
+            );
+            assert!(is_web(&s.status()));
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn web_pairing_refused_during_lan_wait() {
+            let (_a, b, _w) = room_pair(false).await;
+            let (s, _) = desk_session();
+            s.start_wait(same_identity(&b.id), b.peers.clone(), "d".into(), vec![])
+                .await
+                .unwrap();
+            assert_eq!(
+                s.start_web(
+                    Arc::clone(&b.links),
+                    same_identity(&b.id),
+                    b.peers.clone(),
+                    "d".into()
+                ),
+                Err(ALREADY_RUNNING.to_owned())
+            );
+            assert_eq!(s.status(), Status::Waiting);
+            s.cancel().unwrap();
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn web_pairing_without_session_fails_at_once() {
+            let (s, _) = desk_session();
+            let links = Arc::new(RelayLinks::default());
+            let started = std::time::Instant::now();
+            start(&s, &links, &Identity::generate(), &store());
+            assert_eq!(until(&s, is_final).await, failed("relay offline"));
+            assert!(started.elapsed() < Duration::from_secs(1));
+        }
+
+        #[test]
+        fn web_pairing_starts_from_a_thread_without_runtime() {
+            let (s, _) = desk_session();
+            let links = Arc::new(RelayLinks::default());
+            let id = Identity::generate();
+            std::thread::spawn({
+                let s = s.clone();
+                move || start(&s, &links, &id, &store())
+            })
+            .join()
+            .unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !is_final(&s.status()) && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(s.status(), failed("relay offline"));
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn ended_relay_session_fails_web_pairing() {
+            let (_a, b, _w) = room_pair(false).await;
+            let (s, _) = desk_session();
+            start(&s, &b.links, &b.id, &b.peers);
+            let string = shown(&s).await;
+            b.session.abort();
+            assert_eq!(until(&s, is_final).await, failed("relay session ended"));
+            assert!(
+                !serde_json::to_string(&s.status())
+                    .unwrap()
+                    .contains(&string)
+            );
+            assert!(b.peers.list().is_empty());
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn session_end_mid_exchange_is_not_relay_offline() {
+            let (a, b, _w) = room_pair(false).await;
+            let (s, _) = desk_session();
+            start(&s, &b.links, &b.id, &b.peers);
+            let string = shown(&s).await;
+            let (_end, _arming) = join_with(&a, &string).await;
+            b.session.abort();
+            assert_eq!(
+                until(&s, is_final).await,
+                failed("pairing connection failed")
+            );
+            assert!(b.peers.list().is_empty());
+        }
+
+        #[test]
+        fn web_reasons_are_fixed_strings() {
+            let cases = [
+                (PairError::Offline, "relay offline"),
+                (PairError::Room(RoomReason::Ended), "relay session ended"),
+                (PairError::Room(RoomReason::Expired), "pairing wait expired"),
+                (PairError::Timeout, "pairing wait expired"),
+                (
+                    PairError::Transport(TransportError::Closed),
+                    "pairing connection failed",
+                ),
+                (PairError::Room(RoomReason::Other), "pairing room failed"),
+                (PairError::Protocol, "pairing protocol error"),
+                (PairError::Store, "could not save the paired device"),
+            ];
+            for (e, want) in cases {
+                assert_eq!(web_reason(&e), want, "{e:?}");
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn relay_restart_fails_web_pairing() {
+            let id = Identity::generate();
+            let peers = store();
+            let links = Arc::new(RelayLinks::default());
+            let relay =
+                crate::settings::relay_input("relay.example.com:47400", &"1".repeat(64)).unwrap();
+            let control = Arc::new(RelayControl::new(Some(relay)));
+            let far_ends = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let (c, l, p, f) = (
+                Arc::clone(&control),
+                Arc::clone(&links),
+                peers.clone(),
+                Arc::clone(&far_ends),
+            );
+            tokio::spawn(async move {
+                let connect = move |_, _| {
+                    let (near, far) = tokio::io::duplex(1 << 16);
+                    f.lock().unwrap().push(far);
+                    std::future::ready(Ok::<_, crate::transport::TransportError>(near))
+                };
+                run_relay(&c, p, connect, l, |_, _| {}, Config::default()).await;
+            });
+            crate::transport::relay::tests::up(&links).await;
+            let (s, _) = desk_session();
+            start(&s, &links, &id, &peers);
+            shown(&s).await;
+            control.restart();
+            assert_eq!(until(&s, is_final).await, failed("relay session ended"));
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn cancel_ends_web_pairing() {
+            let (a, b, _w) = room_pair(false).await;
+            let (s, paired) = desk_session();
+            start(&s, &b.links, &b.id, &b.peers);
+            let string = shown(&s).await;
+            s.cancel().unwrap();
+            assert_eq!(s.status(), failed(CANCELLED));
+            assert!(
+                !serde_json::to_string(&s.status())
+                    .unwrap()
+                    .contains(&string)
+            );
+            let (code, _) = pastevia_proto::room::parse_pairing_string(&string).unwrap();
+            let attempt = async {
+                let mut room = a.links.join_room(&code).ok()?;
+                room.peer().await.ok()?;
+                let stream = room.dial().await.ok()?;
+                pastevia_proto::link::tls_client(
+                    stream,
+                    &crate::transport::Tls::new(&a.id, crate::transport::tls::Trust::Pairing),
+                )
+                .await
+                .ok()
+            };
+            let got = tokio::time::timeout(Duration::from_secs(1), attempt).await;
+            assert!(!matches!(got, Ok(Some(_))));
+            assert!(b.peers.list().is_empty());
+            assert_eq!(paired.load(Ordering::SeqCst), 0);
+        }
     }
 }

@@ -371,6 +371,8 @@ function App() {
               <PairingPanel
                 pairing={pairing}
                 offerAuto={autoOn ? undefined : () => toggleAuto(true)}
+                webPairing={__WEB_PAIRING__}
+                relayOn={relayOn}
               />
               <PairedManager
                 pairing={pairing}

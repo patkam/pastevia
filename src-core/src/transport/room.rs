@@ -34,7 +34,7 @@ pub(crate) async fn pair_web_within(
     limit: Duration,
 ) -> Result<Peer, PairError> {
     let (code, secret) = draw()?;
-    let mut room = links.open_room(&code).map_err(PairError::Transport)?;
+    let mut room = links.open_room(&code).map_err(|_| PairError::Offline)?;
     show(pairing_string(&code, &secret));
     let mut pending: Option<Fingerprint> = None;
     let run = async {
@@ -74,9 +74,8 @@ pub(crate) async fn pair_web_within(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::transport::TransportError;
     use crate::transport::relay::Frame;
     use crate::transport::relay::Room;
     use crate::transport::relay::tests::{Node, room_pair};
@@ -90,8 +89,8 @@ mod tests {
     use tokio::sync::oneshot;
     use tokio_rustls::TlsStream;
 
-    struct Browser {
-        link: PairingLink<DuplexStream>,
+    pub(crate) struct Browser {
+        pub(crate) link: PairingLink<DuplexStream>,
         _room: Room,
     }
 
@@ -110,8 +109,11 @@ mod tests {
         shown: oneshot::Receiver<String>,
         edit: fn(String) -> String,
     ) -> (Browser, RoomArming) {
-        let s = edit(shown.await.unwrap());
-        let (code, secret) = parse_pairing_string(&s).unwrap();
+        join_with(a, &edit(shown.await.unwrap())).await
+    }
+
+    pub(crate) async fn join_with(a: &Node, s: &str) -> (Browser, RoomArming) {
+        let (code, secret) = parse_pairing_string(s).unwrap();
         tokio::time::sleep(Duration::from_millis(20)).await;
         let mut room = a.links.join_room(&code).unwrap();
         let peer = room.peer().await.unwrap();
@@ -263,16 +265,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn no_session_is_transport_error() {
+    async fn no_session_is_offline() {
         let links = RelayLinks::default();
         let id = Identity::generate();
         let peers = crate::transport::relay::tests::peers_of(&[]);
         let mut called = false;
         let got = pair_web(&links, &id, "desk", &peers, |_| called = true).await;
-        assert_eq!(
-            got.unwrap_err(),
-            PairError::Transport(TransportError::Closed)
-        );
+        assert_eq!(got.unwrap_err(), PairError::Offline);
         assert!(!called);
     }
 }

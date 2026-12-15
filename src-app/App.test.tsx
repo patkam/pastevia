@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "./App";
+import { PairingPanel, usePairing } from "./Pairing";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 const invokeMock = vi.mocked(invoke);
@@ -570,6 +571,136 @@ describe("pairing", () => {
       "ใช้การจับคู่ไม่ได้: เข้าถึงที่เก็บกุญแจไม่ได้",
     );
     expect(statusCalls()).toBe(0);
+  });
+});
+
+function PanelWithoutWebPairing() {
+  const pairing = usePairing();
+  return <PairingPanel pairing={pairing} webPairing={false} relayOn />;
+}
+
+describe("web pairing", () => {
+  type Status = Record<string, unknown>;
+  let status: Status;
+  const STRING = "ABCD-EFGH-JKMN-PQRS-TVWX-YZ01";
+  const tick = (ms = 300) => act(async () => vi.advanceTimersByTime(ms));
+  const click = (el: HTMLElement) =>
+    act(async () => {
+      fireEvent.click(el);
+    });
+  const webButton = () =>
+    screen.getByRole("button", { name: "จับคู่เว็บเบราว์เซอร์" });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    status = { state: "idle" };
+    handlers.pairing_status = () => status;
+    handlers.relay_config = () => ({ addr: "relay.example:47400", pin: PIN });
+    handlers.pairing_web = () => {
+      status = { state: "web", string: STRING };
+    };
+    handlers.pairing_cancel = () => {
+      status = { state: "failed", reason: "cancelled" };
+    };
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const setup = async () => {
+    render(<App />);
+    await go("อุปกรณ์");
+    await tick(0);
+  };
+
+  it("shows the pairing string and cancel", async () => {
+    await setup();
+    await click(webButton());
+    expect(invokeMock).toHaveBeenCalledWith("pairing_web");
+    await tick();
+    expect(screen.getByLabelText("รหัสจับคู่เบราว์เซอร์")).toHaveTextContent(STRING);
+    expect(
+      screen.getByText("พิมพ์รหัสนี้ในหน้าเว็บ Pastevia ใช้ได้ครั้งเดียว ภายใน 2 นาที"),
+    ).toBeInTheDocument();
+    const section = screen.getByRole("region", { name: "จับคู่อุปกรณ์" });
+    expect(
+      within(section).queryByRole("button", { name: /คัดลอก|copy/i }),
+    ).not.toBeInTheDocument();
+    await click(within(section).getByRole("button", { name: "ยกเลิก" }));
+    expect(invokeMock).toHaveBeenCalledWith("pairing_cancel");
+  });
+
+  it("needs a relay", async () => {
+    handlers.relay_config = () => null;
+    await setup();
+    expect(webButton()).toBeDisabled();
+  });
+
+  it("blocks LAN pairing while running", async () => {
+    await setup();
+    await click(webButton());
+    await tick();
+    expect(screen.getByRole("button", { name: "รออุปกรณ์" })).toBeDisabled();
+    expect(webButton()).toBeDisabled();
+  });
+
+  it("pairing string is gone after failure", async () => {
+    await setup();
+    await click(webButton());
+    await tick();
+    status = { state: "failed", reason: "relay session ended" };
+    await tick();
+    expect(screen.queryByText(STRING)).not.toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "การเชื่อมต่อ relay หลุด จับคู่ไม่สำเร็จ",
+    );
+  });
+
+  it.each([
+    ["relay offline", "ต่อ relay ไม่ได้ ลองใหม่เมื่อ relay ออนไลน์"],
+    ["relay session ended", "การเชื่อมต่อ relay หลุด จับคู่ไม่สำเร็จ"],
+    ["pairing room failed", "relay ปฏิเสธห้องจับคู่ จับคู่ไม่สำเร็จ"],
+    ["pairing device mismatch", "อุปกรณ์ที่ตอบไม่ใช่เครื่องที่คาดไว้ จับคู่ไม่สำเร็จ"],
+    ["something new", "จับคู่ไม่สำเร็จ"],
+  ])("maps the failure %s", async (reason, text) => {
+    handlers.pairing_web = () => {
+      status = { state: "failed", reason };
+    };
+    await setup();
+    await click(webButton());
+    await tick();
+    expect(screen.getByRole("alert")).toHaveTextContent(text);
+  });
+
+  it("is absent without webPairing", async () => {
+    render(<PanelWithoutWebPairing />);
+    await tick(0);
+    expect(
+      screen.queryByRole("button", { name: "จับคู่เว็บเบราว์เซอร์" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "รออุปกรณ์" })).toBeEnabled();
+  });
+
+  it("web peer shows its kind and gets no image button", async () => {
+    const WEB = "fedcba9876543210fedcba9876543210";
+    handlers.list_paired = () => [
+      { id: ID, name: "PC-2", kind: "app" },
+      { id: WEB, name: "Laptop Chrome", kind: "web" },
+    ];
+    handlers.list_devices = () => [];
+    render(<App />);
+    await tick(0);
+    const paired = screen.getByRole("region", { name: "อุปกรณ์ที่จับคู่แล้ว" });
+    const row = within(paired).getByText("Laptop Chrome").closest("li");
+    expect(row).not.toBeNull();
+    const web = within(row as HTMLElement);
+    expect(web.getByText("เว็บเบราว์เซอร์")).toBeInTheDocument();
+    expect(
+      web.getByRole("button", { name: "ส่งภาพจากคลิปบอร์ดไปยัง Laptop Chrome" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "ส่งภาพจากคลิปบอร์ดไปยัง PC-2" }),
+    ).toBeEnabled();
   });
 });
 
