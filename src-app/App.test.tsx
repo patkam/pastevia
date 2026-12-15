@@ -1239,7 +1239,7 @@ describe("language", () => {
     expect(
       screen.getByRole("button", { name: "Paste from clipboard" }),
     ).toBeInTheDocument();
-    expect(document.documentElement.lang).toBe("en");
+    await waitFor(() => expect(document.documentElement.lang).toBe("en"));
   });
 
   it("keeps the system language when the app gives none", async () => {
@@ -1248,7 +1248,7 @@ describe("language", () => {
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("language"));
     await act(async () => {});
     expect(screen.getByLabelText("ข้อความ")).toBeInTheDocument();
-    expect(document.documentElement.lang).toBe("th");
+    await waitFor(() => expect(document.documentElement.lang).toBe("th"));
   });
 
   it("ignores an unknown language code", async () => {
