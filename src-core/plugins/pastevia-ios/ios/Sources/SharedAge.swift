@@ -7,3 +7,11 @@ func freshShared(text: String?, at: Double?, now: Double) -> String? {
     let age = now - at
     return age >= 0 && age <= 600 ? text : nil
 }
+
+func saveSharedFile(_ text: String, at: Double, in dir: URL) -> Bool {
+    return false
+}
+
+func takeSharedFile(from dir: URL, now: Double) -> String? {
+    return nil
+}
