@@ -313,7 +313,7 @@ headings, bold, italic, links, lists, tables) and nothing it dropped
   `U+200E` are saved under their sanitized form; a name header over 255
   bytes, past the transfer or not UTF-8 is refused; a 25 MiB transfer's
   buffer capacity equals its size; a peer that stalls its handshake does not
-  delay another peer's link; a new connection past a full LAN or relay quota evicts that quota's oldest pending handshake;
+  delay another peer's link; a new connection past a full LAN or relay quota evicts a random pending handshake of that quota;
   an item with an open dialog is not evicted and Clear waits for the dialog;
   `CLOCK$` and a name whose extension is over 20 bytes are sanitized; `cargo audit` passes; `desktop.ini` and the
   listed extensions are saved with
