@@ -201,4 +201,23 @@ mod tests {
         assert!(s.contains("70"));
         assert!(!s.contains("[0, 1, 2"));
     }
+
+    fn nested_raw_values(layers: usize) -> String {
+        let mut nested = "1".to_owned();
+        for _ in 0..layers {
+            let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120))
+                .replace('\\', "\\u005c")
+                .replace('"', "\\u0022");
+            nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+        }
+        nested
+    }
+
+    #[test]
+    fn nested_raw_values_do_not_overflow_the_stack() {
+        let frame = nested_raw_values(186);
+        assert!(frame.len() <= MAX_FRAME);
+        let rejection = decode(frame.as_bytes()).unwrap_err();
+        assert_eq!(rejection.reason, Reason::Malformed);
+    }
 }
