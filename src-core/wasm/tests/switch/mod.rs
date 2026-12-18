@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use pastevia_lib::budget::Budget;
 use pastevia_lib::commands::RelayTry;
 use pastevia_lib::settings::relay_input;
 use pastevia_lib::sync::send_relay;
@@ -316,11 +317,16 @@ impl Switch {
             async move { Ok::<_, TransportError>(near) }
         };
         let (own, accept_tls) = (id.device_id(), tls.clone());
-        let on_accept = move |_: Fingerprint, stream: DuplexStream| {
+        let budget = Arc::new(Budget::default());
+        let on_accept = move |from: Fingerprint, stream: DuplexStream| {
             let (own, tls, tx) = (own.clone(), accept_tls.clone(), got_tx.clone());
+            let budget = budget.clone();
             tokio::task::spawn_local(async move {
-                if let Ok(link) = accept_stream(stream, &own, &tls, &cfg).await {
-                    run_receiver(link, &own, &cfg, tx).await;
+                if let Ok(link) = accept_stream(stream, &own, &tls).await {
+                    let Some(_slot) = budget.link(from) else {
+                        return;
+                    };
+                    run_receiver(link, &own, &cfg, |_, n| budget.charge(from, n).into(), tx).await;
                 }
             });
         };

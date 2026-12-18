@@ -52,6 +52,7 @@ it("explains a known code and falls back for an unknown one", () => {
 it("explains every image error in English", () => {
   const codes = [
     "image exceeds 10 MiB",
+    "device has no room for the image",
     "unsupported image",
     "device does not support images",
     "images not supported on this device",

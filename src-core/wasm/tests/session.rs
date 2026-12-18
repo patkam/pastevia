@@ -95,6 +95,25 @@ async fn text_reaches_a_desktop_and_is_acked() {
 }
 
 #[tokio::test]
+async fn finished_sends_free_their_slots() {
+    local(async {
+        let sw = Switch::default();
+        let web_id = Identity::generate();
+        let mut desk = sw
+            .desktop(&[(web_id.fingerprint(), "browser", Kind::Web)])
+            .await;
+        let web = sw.web(web_id, &[(desk.fp, "desk")]);
+        web.login().await;
+        for n in 0..4 {
+            let sent = web.session.send_text(desk.fp, n.to_string()).await;
+            assert_eq!(sent, Ok(()), "text {n}");
+            desk.next().await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn desktop_text_reaches_the_page_once() {
     local(async {
         let sw = Switch::default();

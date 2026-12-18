@@ -1809,6 +1809,10 @@ describe("images", () => {
 
   it.each([
     ["image exceeds 10 MiB", "ภาพใหญ่เกิน 10 MiB"],
+    [
+      "device has no room for the image",
+      "อุปกรณ์ปลายทางไม่มีที่ว่างสำหรับภาพนี้ ให้ลบภาพที่ปลายทางก่อน",
+    ],
     ["unsupported image", "รองรับเฉพาะภาพ PNG หรือ JPEG"],
     ["device does not support images", "อุปกรณ์ปลายทางยังรับภาพไม่ได้"],
     ["images not supported on this device", "อุปกรณ์นี้ยังไม่รองรับภาพ"],

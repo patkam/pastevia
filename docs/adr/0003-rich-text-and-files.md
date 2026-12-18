@@ -179,7 +179,9 @@ headings, bold, italic, links, lists, tables) and nothing it dropped
   fails returns only the part not held: a delivered item stays charged until
   Clear, its timeout, or eviction. Eviction drops the oldest item of the same
   peer only, never an item whose save dialog is open, so one peer cannot
-  push out another peer's items. Clear while a save dialog is open drops
+  push out another peer's items. A transfer past the peer's share first
+  evicts that peer's own oldest items when that is enough to make room;
+  otherwise it evicts nothing and is refused. Clear while a save dialog is open drops
   that item when the dialog closes. Links are
   counted per fingerprint from the inner TLS session, with one counter for
   LAN and relay, never from what the relay claims. Each incoming link's TLS

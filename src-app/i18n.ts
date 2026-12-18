@@ -128,6 +128,8 @@ const th = {
       "ระบบไม่อนุญาตให้วาง วางข้อความลงในช่องด้วยตัวเอง",
     "text exceeds 64 KiB": "ข้อความยาวเกิน 64 KiB",
     "image exceeds 10 MiB": "ภาพใหญ่เกิน 10 MiB",
+    "device has no room for the image":
+      "อุปกรณ์ปลายทางไม่มีที่ว่างสำหรับภาพนี้ ให้ลบภาพที่ปลายทางก่อน",
     "unsupported image": "รองรับเฉพาะภาพ PNG หรือ JPEG",
     "device does not support images": "อุปกรณ์ปลายทางยังรับภาพไม่ได้",
     "images not supported on this device": "อุปกรณ์นี้ยังไม่รองรับภาพ",
@@ -312,6 +314,8 @@ const en: Messages = {
       "Paste was not allowed. Paste into the text field by hand.",
     "text exceeds 64 KiB": "Text is longer than 64 KiB",
     "image exceeds 10 MiB": "The image is larger than 10 MiB",
+    "device has no room for the image":
+      "The other device has no room for this image. Remove images there first.",
     "unsupported image": "Only PNG or JPEG images are supported",
     "device does not support images":
       "The other device cannot receive images yet",

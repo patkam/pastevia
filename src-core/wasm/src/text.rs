@@ -10,6 +10,7 @@ use crate::runtime::{Runtime, within};
 
 pub(crate) const CONNECT: Duration = Duration::from_secs(5);
 pub(crate) const REPLY: Duration = Duration::from_secs(5);
+pub(crate) const CLOSE: Duration = Duration::from_secs(1);
 pub(crate) const HEARTBEAT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -65,8 +66,19 @@ pub(crate) async fn send<R: Runtime>(
         .await
         .ok_or(Fail::Other)?
         .map_err(fail)?;
+    let sent = exchange(rt, &mut link, own, text).await;
+    within(rt, CLOSE, link.close()).await;
+    sent
+}
+
+async fn exchange<R: Runtime, L: Link>(
+    rt: &R,
+    link: &mut L,
+    own: &str,
+    text: String,
+) -> Result<(), Fail> {
     let mut seq = 0;
-    greet(rt, &mut link, own, &mut seq).await.map_err(fail)?;
+    greet(rt, link, own, &mut seq).await.map_err(fail)?;
     let id = Uuid::new_v4();
     let sync = envelope(own, &mut seq, id, Body::ClipboardSync { text });
     link.send(&sync).await.map_err(fail)?;

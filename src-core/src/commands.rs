@@ -206,7 +206,7 @@ pub fn lan_config(relay_on: bool) -> Config {
 }
 pub const FINAL: [&str; 4] = [
     "text exceeds 64 KiB",
-    "image exceeds 10 MiB",
+    "device has no room for the image",
     "unsupported image",
     "device does not support images",
 ];
@@ -1109,7 +1109,8 @@ b"
     #[test]
     fn write_image_to_writes_stored_picture() {
         let images = Images::new(IMAGE_CAP);
-        images.push("PC".into(), pic());
+        let charge = crate::budget::fresh(1).unwrap();
+        images.push(Fingerprint([1; 32]), "PC".into(), pic(), charge);
         let mut cb = MemoryClipboard::default();
         assert_eq!(
             write_image_to(&mut cb, &images, 9),
@@ -1123,7 +1124,8 @@ b"
     fn preview_is_a_data_url() {
         use base64::Engine;
         let images = Images::new(IMAGE_CAP);
-        images.push("PC".into(), pic());
+        let charge = crate::budget::fresh(1).unwrap();
+        images.push(Fingerprint([1; 32]), "PC".into(), pic(), charge);
         let url = preview_of(&images, 1).unwrap();
         let data = url.strip_prefix("data:image/png;base64,").unwrap();
         let bytes = base64::engine::general_purpose::STANDARD

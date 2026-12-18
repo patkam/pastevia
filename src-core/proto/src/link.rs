@@ -128,11 +128,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WsLink<S> {
         self.ws.get_mut()
     }
 
+    pub async fn close(&mut self) {
+        let _ = self.ws.close(None).await;
+    }
+
     async fn still_trusted(&mut self) -> Result<(), TransportError> {
         if self.peers.contains(&self.peer) {
             return Ok(());
         }
-        let _ = self.ws.close(None).await;
+        self.close().await;
         Err(TransportError::Untrusted)
     }
 }

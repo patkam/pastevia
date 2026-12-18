@@ -6,7 +6,6 @@ use ring::digest::{SHA256, digest};
 use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
 use tokio::time::timeout;
-use tokio_rustls::TlsStream;
 
 use super::{
     Config, Fingerprint, Identity, PairingLink, PairingListener, Peer, Peers, TransportError,
@@ -234,15 +233,12 @@ async fn accept_one(
 ) -> Result<PairingLink, PairError> {
     let first = async {
         loop {
-            if let Ok(stream) = listener.0.tls_accept(cfg).await {
-                return PairingLink::new(TlsStream::Server(stream));
+            if let Ok(link) = listener.accept(cfg).await {
+                return link;
             }
         }
     };
-    timeout(arm, first)
-        .await
-        .map_err(|_| PairError::Expired)?
-        .map_err(PairError::Transport)
+    timeout(arm, first).await.map_err(|_| PairError::Expired)
 }
 
 async fn guarded(
@@ -871,6 +867,38 @@ mod tests {
             commit: [0; 32],
         };
         assert!(!served(addr, &hello).await);
+    }
+
+    struct Slow(Mock);
+
+    impl Confirm for Slow {
+        async fn confirm(&mut self, code: Option<Code>, peer_name: &str) -> bool {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            self.0.confirm(code, peer_name).await
+        }
+    }
+
+    #[tokio::test]
+    async fn slow_confirmation_outlives_the_tls_deadline() {
+        let (_, l, addr) = armed().await;
+        let (pa, pb) = (store(), store());
+        let (mut ma, mut mb) = (Mock::new(true), Slow(Mock::new(true)));
+        let cfg = Config {
+            accept_timeout: Duration::from_millis(100),
+            ..Config::default()
+        };
+        let id = Identity::generate();
+        let (ra, rb) = tokio::join!(
+            connect(addr, &id, "laptop", &mut ma, &pa, &cfg),
+            wait(l, "desktop", &mut mb, &pb, &cfg)
+        );
+        assert!(ra.is_ok() && rb.is_ok());
+    }
+
+    #[test]
+    fn default_deadlines_match_the_adr() {
+        assert_eq!(Config::default().accept_timeout, Duration::from_secs(2));
+        assert_eq!(PAIR_TIMEOUT, Duration::from_secs(60));
     }
 
     #[test]
