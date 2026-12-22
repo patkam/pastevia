@@ -70,7 +70,7 @@ const AUTO_SYNC_UNAVAILABLE: &str = "auto sync unavailable";
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 struct Watcher(Mutex<Option<watcher::PlatformWatcher>>);
 
-struct Outgoing(Arc<watch::Sender<Option<String>>>);
+type Outgoing = Arc<watch::Sender<Option<String>>>;
 
 #[cfg(target_os = "linux")]
 struct ClipboardOwner {
@@ -519,7 +519,7 @@ fn switch_auto_sync(app: &AppHandle, on: bool) -> Result<(), String> {
     if started {
         let (a, tx) = (
             Arc::clone(&autosync),
-            Arc::clone(&app.state::<Outgoing>().0),
+            Arc::clone(app.state::<Outgoing>().inner()),
         );
         match watcher::PlatformWatcher::start(move |text| {
             if a.outgoing(&text) {
@@ -674,7 +674,7 @@ async fn sync_clipboard_now(app: AppHandle) -> Result<(), String> {
             .map_err(|e| e.to_string())
     })?;
     if let Some(text) = queued {
-        app.state::<Outgoing>().0.send_replace(Some(text));
+        app.state::<Outgoing>().send_replace(Some(text));
     }
     Ok(())
 }
@@ -1124,7 +1124,7 @@ pub fn run() {
             tauri::async_runtime::spawn(autosync::run_sender(rx, move |text| {
                 send_auto(handle.clone(), text)
             }));
-            app.manage(Outgoing(Arc::new(tx)));
+            app.manage::<Outgoing>(Arc::new(tx));
             app.manage(autosync);
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             app.manage(Watcher(Mutex::new(None)));
