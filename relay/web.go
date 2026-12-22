@@ -66,6 +66,7 @@ func (s *Server) ServeWeb(ln net.Listener, cert tls.Certificate, cfg webConfig) 
 		NextProtos:             []string{"http/1.1"},
 		SessionTicketsDisabled: true,
 	}
+	defer s.Close()
 	return srv.Serve(tls.NewListener(s.limitListener(ln), tlsCfg))
 }
 

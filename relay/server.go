@@ -70,6 +70,11 @@ func (s *session) reply(frame []byte) {
 	}
 }
 
+const (
+	minAcceptDelay = 5 * time.Millisecond
+	maxAcceptDelay = time.Second
+)
+
 type Server struct {
 	cfg    *tls.Config
 	lim    Limits
@@ -131,12 +136,21 @@ func (s *Server) Serve(ln net.Listener) error {
 	s.ln = ln
 	s.mu.Unlock()
 	s.log.Info("listening", "addr", ln.Addr().String(), "pin", s.pin)
+	var delay time.Duration
 	for {
 		raw, err := ln.Accept()
+		if passing(err) {
+			delay = min(max(2*delay, minAcceptDelay), maxAcceptDelay)
+			s.log.Info("rejected", "reason", "accept")
+			time.Sleep(delay)
+			continue
+		}
 		if err != nil {
+			_ = s.Close()
 			s.wg.Wait()
 			return err
 		}
+		delay = 0
 		if why := s.track(raw); why != "" {
 			_ = raw.Close()
 			s.log.Info("rejected", "reason", why)
@@ -149,6 +163,11 @@ func (s *Server) Serve(ln net.Listener) error {
 			s.handle(raw)
 		}()
 	}
+}
+
+func passing(err error) bool {
+	var ne interface{ Temporary() bool }
+	return errors.As(err, &ne) && ne.Temporary()
 }
 
 func sourceIP(c net.Conn) string {
