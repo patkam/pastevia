@@ -263,9 +263,10 @@ headings, bold, italic, links, lists, tables) and nothing it dropped
 - The sender links an HTML parser (html5ever) to convert its own clipboard;
   the receive path links none. Its binary size cost is not measured, and
   `cargo audit` joins the gates of PV-31a.
-- Throughput, not frame size, sets the file limit. The 13 ms per chunk was
-  measured, not explained; raising the file limit needs that cause found
-  first.
+- Throughput does not set the file limit on a LAN: the 13 ms per chunk was a
+  timer wait in the sender, now removed (PV-31c). Through the relay the
+  relay's own rate limit sets the time, and one peer's memory share (25 MiB)
+  keeps the file limit where it is.
 - Received rich text is never rendered, so formatting is visible only after
   pasting elsewhere. Formatting outside the schema (colours, fonts, images,
   superscripts) is lost by design.
@@ -342,7 +343,8 @@ headings, bold, italic, links, lists, tables) and nothing it dropped
   claiming one `from` is closed; a
   stalled transfer returns its charge at `TRANSFER_LIMIT`.
 - **PV-31c — chunk throughput.** Find the cause of about 13 ms per chunk on
-  loopback before any file limit above 25 MiB.
+  loopback before any file limit above 25 MiB. Done on 2026-12-22: see
+  `docs/verification/PV-31c.md`.
 
 ## Not measured
 

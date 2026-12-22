@@ -39,6 +39,7 @@ pub struct Config {
     pub relay_timeout: Duration,
     pub reply_timeout: Duration,
     pub heartbeat: Duration,
+    pub chunk_pause: Duration,
     pub backoff: Backoff,
     pub queue_cap: usize,
 }
@@ -51,6 +52,7 @@ impl Default for Config {
             relay_timeout: Duration::from_secs(10),
             reply_timeout: Duration::from_secs(5),
             heartbeat: Duration::from_secs(15),
+            chunk_pause: Duration::ZERO,
             backoff: Backoff {
                 base: Duration::from_millis(500),
                 cap: Duration::from_secs(30),

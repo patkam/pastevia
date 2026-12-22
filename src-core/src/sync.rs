@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
+use futures_util::FutureExt;
 use pastevia_rich::Doc;
 
 use tokio::time::timeout;
@@ -112,7 +113,12 @@ pub async fn send_content_once<L: Link>(
             failed = Some(error);
             break;
         }
-        if let Ok(r) = timeout(std::time::Duration::ZERO, link.recv()).await {
+        if cfg.chunk_pause.is_zero() {
+            tokio::task::yield_now().await;
+        } else {
+            tokio::time::sleep(cfg.chunk_pause).await;
+        }
+        if let Some(r) = link.recv().now_or_never() {
             early = Some(r);
             sent_all = i + 1 == all.len();
             break;
@@ -1017,6 +1023,15 @@ fn relay_outcome(
     }
 }
 
+const RELAY_PAUSE: std::time::Duration = std::time::Duration::from_millis(5);
+
+fn relay_config(cfg: &Config) -> Config {
+    Config {
+        chunk_pause: RELAY_PAUSE,
+        ..*cfg
+    }
+}
+
 const CLOSE_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 async fn hang_up(mut link: WsLink<DuplexStream>) {
@@ -1077,7 +1092,8 @@ pub async fn send_content_relay(
     let content = content.into();
     let sent = match relay_link(links, peer, own_id, tls, cfg).await {
         Ok(mut link) => {
-            let sent = send_content_once(&mut link, own_id, id, content, cfg).await;
+            let cfg = relay_config(cfg);
+            let sent = send_content_once(&mut link, own_id, id, content, &cfg).await;
             hang_up(link).await;
             sent
         }
@@ -2908,6 +2924,76 @@ mod image_tests {
             r.map_err(image_label),
             Err("device does not support images")
         );
+    }
+
+    async fn accepts_all(peer: &mut crate::transport::tests::Peer) -> u32 {
+        peer.greet().await;
+        loop {
+            let e = peer.next().await;
+            let Body::ClipboardChunk {
+                transfer_id: message_id,
+                index,
+                count,
+                ..
+            } = e.body
+            else {
+                panic!("not a chunk");
+            };
+            if index + 1 == count {
+                peer.reply(Body::Ack { message_id });
+                return count;
+            }
+        }
+    }
+
+    async fn time_to_send(cfg: &Config) -> (u32, std::time::Duration) {
+        let (mut link, mut peer) = pair();
+        let p = png(200, 200);
+        tokio::time::advance(std::time::Duration::from_micros(100)).await;
+        let start = tokio::time::Instant::now();
+        let (sent, count) = tokio::join!(
+            send_content_once(&mut link, ID, Uuid::new_v4(), &p, cfg),
+            accepts_all(&mut peer)
+        );
+        assert_eq!(sent, Ok(()));
+        assert!(count > 2);
+        (count, start.elapsed())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lan_chunks_never_wait_for_a_timer() {
+        let (_, took) = time_to_send(&Config::default()).await;
+        assert_eq!(took, std::time::Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn relay_chunks_are_spaced() {
+        let (count, took) = time_to_send(&relay_config(&Config::default())).await;
+        assert!(took >= RELAY_PAUSE * count, "{count} chunks in {took:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rejected_transfer_stops_early() {
+        let (mut link, mut peer) = pair();
+        let (p, cfg) = (png(400, 400), Config::default());
+        let refuses = async {
+            peer.greet().await;
+            let message_id = Some(peer.next().await.message_id);
+            let reason = Reason::TooLarge;
+            peer.reply(Body::Reject { message_id, reason });
+        };
+        let (sent, ()) = tokio::join!(
+            send_content_once(&mut link, ID, Uuid::new_v4(), &p, &cfg),
+            refuses
+        );
+        let error = TransportError::Rejected(Reason::TooLarge);
+        assert_eq!(sent, Err(SendError { sent: true, error }));
+        let mut late = 0;
+        while peer.next().now_or_never().is_some() {
+            late += 1;
+        }
+        let count = p.bytes.len().div_ceil(crate::protocol::CHUNK_BYTES);
+        assert!(count > 10 && late <= 2, "{late} of {count} chunks");
     }
 
     struct Yielding(MockLink);
