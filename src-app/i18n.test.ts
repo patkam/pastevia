@@ -24,6 +24,7 @@ it("puts the argument into every message that takes one", () => {
       m.sendTo,
       m.copyFrom,
       m.sendImageTo,
+      m.sendRichTo,
       m.imageFrom,
       m.copyImageFrom,
       m.deleteImageFrom,

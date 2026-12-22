@@ -5,6 +5,7 @@ use crate::transport::Fingerprint;
 
 pub const TOTAL_BYTES: u64 = 75 * 1024 * 1024;
 pub const PEER_BYTES: u64 = TOTAL_BYTES / 3;
+pub const RICH_CHARGE: u64 = 3 * 1024 * 1024;
 pub const PEER_LINKS: usize = 2;
 pub const TOTAL_LINKS: usize = 8;
 

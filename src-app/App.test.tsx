@@ -9,7 +9,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "./App";
-import { PairingPanel, usePairing } from "./Pairing";
+import { PairedList, PairingPanel, usePairing } from "./Pairing";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 const invokeMock = vi.mocked(invoke);
@@ -1897,5 +1897,149 @@ describe("images", () => {
     expect(
       screen.queryByRole("heading", { name: "ภาพที่ได้รับ (เฉพาะรอบนี้)" }),
     ).not.toBeInTheDocument();
+  });
+});
+
+function Rows() {
+  return (
+    <PairedList
+      pairing={usePairing()}
+      online={new Set([ID])}
+      viaManual={false}
+      viaRelay={false}
+      paused={new Set()}
+      canSend
+      onSend={() => {}}
+      canSendImage
+      onSendImage={() => {}}
+    />
+  );
+}
+
+describe("formatted text", () => {
+  const WEB = "fedcba9876543210fedcba9876543210";
+  const NAME = "ส่งแบบคงรูปแบบจากคลิปบอร์ดไปยัง PC-2";
+  const RICH = {
+    id: 4,
+    from: "PC-2",
+    text: "bold link",
+    fav: false,
+    links: ["https://example.com/a", "https://example.org/b"],
+  };
+
+  async function online() {
+    handlers.list_paired = () => [
+      { id: ID, name: "PC-2" },
+      { id: WEB, name: "Chrome", kind: "web" },
+    ];
+    handlers.list_devices = () => [
+      { id: ID, addr: "192.168.1.5:47321", manual: false },
+      { id: WEB, addr: "192.168.1.6:47321", manual: false },
+    ];
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findAllByText("ออนไลน์");
+    return user;
+  }
+
+  const button = (name = NAME) => screen.getByRole("button", { name });
+
+  it("sends the clipboard with its format", async () => {
+    let finish = (_: boolean) => {};
+    handlers.send_rich = () =>
+      new Promise<boolean>((resolve) => {
+        finish = resolve;
+      });
+    const user = await online();
+    expect(button()).toHaveTextContent("คงรูปแบบ");
+    await user.click(button());
+    expect(invokeMock).toHaveBeenCalledWith("send_rich", { id: ID });
+    expect(button()).toBeDisabled();
+    await act(async () => finish(true));
+    expect(screen.getByRole("status")).toHaveTextContent(/^ส่งแล้ว$/);
+    expect(button()).toBeEnabled();
+  });
+
+  it("is disabled for a web browser", async () => {
+    await online();
+    expect(button("ส่งแบบคงรูปแบบจากคลิปบอร์ดไปยัง Chrome")).toBeDisabled();
+  });
+
+  it("is absent where formatted text is not offered", async () => {
+    handlers.list_paired = () => [{ id: ID, name: "PC-2" }];
+    render(<Rows />);
+    await screen.findByText("PC-2");
+    expect(screen.getAllByRole("button")).toHaveLength(2);
+  });
+
+  it("says when the format could not be kept", async () => {
+    handlers.send_rich = () => false;
+    const user = await online();
+    await user.click(button());
+    expect(
+      await screen.findByText("ส่งเป็นข้อความล้วน เพราะคงรูปแบบไม่ได้"),
+    ).toHaveRole("status");
+  });
+
+  it.each([
+    [
+      "formatted text is not sent to a web browser",
+      "ส่งแบบคงรูปแบบไปยังเว็บเบราว์เซอร์ไม่ได้",
+    ],
+    [
+      "device does not support formatted text",
+      "อุปกรณ์ปลายทางยังรับแบบคงรูปแบบไม่ได้ กดส่งแทนได้",
+    ],
+    [
+      "device has no room for the text",
+      "อุปกรณ์ปลายทางไม่มีที่ว่างสำหรับข้อความนี้ ให้ลบรายการที่ปลายทางก่อน",
+    ],
+    ["formatted text refused", "อุปกรณ์ปลายทางไม่รับรูปแบบนี้ กดส่งแทนได้"],
+  ])("explains %s", async (label, thai) => {
+    handlers.send_rich = reject(label);
+    const user = await online();
+    await user.click(button());
+    expect(await screen.findByRole("alert")).toHaveTextContent(thai);
+  });
+
+  it("lists every target as text and copies the item", async () => {
+    handlers.list_incoming = () => [RICH];
+    handlers.copy_incoming = () => undefined;
+    const user = userEvent.setup();
+    render(<App />);
+    expect(await screen.findByText("ลิงก์ 2 รายการ")).toBeInTheDocument();
+    for (const target of RICH.links) {
+      expect(screen.getByText(target)).toBeInTheDocument();
+    }
+    expect(screen.queryByRole("link")).toBeNull();
+    await user.click(button("คัดลอกข้อความจาก PC-2"));
+    expect(invokeMock).toHaveBeenCalledWith("copy_incoming", { id: 4 });
+    expect(invokeMock).not.toHaveBeenCalledWith(
+      "write_clipboard",
+      expect.anything(),
+    );
+    expect(await screen.findByText("คัดลอกแล้ว")).toBeInTheDocument();
+  });
+
+  it("copies an item that lost its format as plain text", async () => {
+    handlers.list_incoming = () => [{ ...RICH, links: null }];
+    handlers.write_clipboard = () => undefined;
+    const user = userEvent.setup();
+    render(<App />);
+    const copy = await screen.findByRole("button", {
+      name: "คัดลอกข้อความจาก PC-2",
+    });
+    expect(screen.queryByText(/^ลิงก์/)).toBeNull();
+    await user.click(copy);
+    expect(invokeMock).toHaveBeenCalledWith("write_clipboard", {
+      text: "bold link",
+    });
+  });
+
+  it("shows no link heading for formatted text without links", async () => {
+    handlers.list_incoming = () => [{ ...RICH, links: [] }];
+    render(<App />);
+    await screen.findByText("bold link");
+    expect(screen.queryByText(/^ลิงก์/)).toBeNull();
   });
 });

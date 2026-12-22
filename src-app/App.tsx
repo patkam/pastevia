@@ -164,6 +164,14 @@ function App() {
       await invoke("send_image", { id });
     });
 
+  const sendRich = async (id: string) => {
+    let kept = true;
+    await deliver(async () => {
+      kept = await invoke<boolean>("send_rich", { id });
+    });
+    if (!kept) setStatus("sentPlain");
+  };
+
   const toggleAuto = (on: boolean) =>
     run(
       async () => {
@@ -335,6 +343,7 @@ function App() {
                 onSend={send}
                 canSendImage={!sending}
                 onSendImage={sendImage}
+                onSendRich={__RICH_TEXT__ ? sendRich : undefined}
                 empty={
                   <Button
                     variant="link"

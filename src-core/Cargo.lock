@@ -3081,7 +3081,9 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "base64 0.23.1",
+ "dom_query 0.30.0",
  "futures-util",
+ "html5ever 0.40.1",
  "if-addrs 0.16.0",
  "image",
  "mdns-sd",
@@ -3089,6 +3091,7 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "pastevia-proto",
+ "pastevia-rich",
  "qrcode",
  "rcgen",
  "ring",
@@ -3131,6 +3134,15 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "uuid",
+]
+
+[[package]]
+name = "pastevia-rich"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "url",
 ]
 
 [[package]]

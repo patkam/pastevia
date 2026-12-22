@@ -3,7 +3,7 @@ use crate::clipboard::{Clipboard, ClipboardError};
 use crate::discovery::{Device, DeviceList, is_device_id, parse_manual};
 use crate::keystore::{SecretStore, load_or_create};
 use crate::picture::Picture;
-use crate::sync::Images;
+use crate::sync::{Images, Inbox, NO_ITEM, NO_RICH_TEXT};
 use crate::transport::{Config, Fingerprint, Identity, Kind, Peer, Peers};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -31,6 +31,57 @@ pub fn read_image_from(cb: &mut impl Clipboard) -> Result<Picture, String> {
 pub fn write_image_to(cb: &mut impl Clipboard, images: &Images, id: u64) -> Result<(), String> {
     let picture = images.get(id).map_err(str::to_owned)?;
     cb.write_image(&picture).map_err(|e| e.to_string())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outgoing {
+    Rich(Vec<u8>),
+    Plain(String),
+}
+
+pub const CONVERT_LIMIT: Duration = Duration::from_secs(5);
+
+pub fn outgoing_with(
+    cb: &mut impl Clipboard,
+    limit: Duration,
+    convert: impl FnOnce(&str) -> Option<Vec<u8>> + Send + 'static,
+) -> Result<Outgoing, String> {
+    let plain = read_from(cb);
+    let rich = match cb.read_html() {
+        Ok(html) => {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || tx.send(convert(&html)));
+            rx.recv_timeout(limit).ok().flatten()
+        }
+        Err(ClipboardError::Empty) => None,
+        Err(ClipboardError::NotSupported) => return Err(NO_RICH_TEXT.to_owned()),
+        Err(e) => return Err(e.to_string()),
+    };
+    match rich {
+        Some(bytes) => Ok(Outgoing::Rich(bytes)),
+        None => plain.map(Outgoing::Plain),
+    }
+}
+
+pub fn read_outgoing(cb: &mut impl Clipboard, limit: Duration) -> Result<Outgoing, String> {
+    #[cfg(windows)]
+    let convert = crate::html::convert;
+    #[cfg(not(windows))]
+    let convert = |_: &str| None;
+    outgoing_with(cb, limit, convert)
+}
+
+pub fn copy_item(cb: &mut impl Clipboard, inbox: &Inbox, id: u64) -> Result<(), String> {
+    let Some(rich) = inbox.rich(id).map_err(str::to_owned)? else {
+        let item = inbox.list().into_iter().find(|i| i.id == id);
+        return write_to(cb, &item.ok_or(NO_ITEM)?.text);
+    };
+    let html = rich.html.as_deref().ok_or(ClipboardError::NotSupported);
+    match html.and_then(|html| cb.write_html(html, &rich.text)) {
+        Err(ClipboardError::NotSupported) => cb.write_text(&rich.text),
+        written => written,
+    }
+    .map_err(|e| e.to_string())
 }
 
 pub fn preview_of(images: &Images, id: u64) -> Result<String, String> {
@@ -116,11 +167,19 @@ fn find_paired(peers: &Peers, id: &str) -> Result<Peer, String> {
         .ok_or_else(|| "device not paired".to_owned())
 }
 
-pub fn image_target(peers: &Peers, id: &str) -> Result<(), String> {
+fn app_target(peers: &Peers, id: &str, refusal: &str) -> Result<(), String> {
     match find_paired(peers, id)?.kind {
-        Kind::Web => Err("images are not sent to a web browser".to_owned()),
+        Kind::Web => Err(refusal.to_owned()),
         Kind::App => Ok(()),
     }
+}
+
+pub fn image_target(peers: &Peers, id: &str) -> Result<(), String> {
+    app_target(peers, id, "images are not sent to a web browser")
+}
+
+pub fn rich_target(peers: &Peers, id: &str) -> Result<(), String> {
+    app_target(peers, id, "formatted text is not sent to a web browser")
 }
 
 pub fn paired_id(peers: &Peers, id: &str) -> Result<(), String> {
@@ -204,11 +263,14 @@ pub fn lan_config(relay_on: bool) -> Config {
         Config::default()
     }
 }
-pub const FINAL: [&str; 4] = [
+pub const FINAL: [&str; 7] = [
     "text exceeds 64 KiB",
     "device has no room for the image",
     "unsupported image",
     "device does not support images",
+    "device has no room for the text",
+    NO_RICH_TEXT,
+    "formatted text refused",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1035,6 +1097,8 @@ b"
             "image-preview",
             "copy-image",
             "remove-image",
+            "send-rich",
+            "copy-incoming",
         ] {
             assert!(cap.contains(&format!("\"allow-{cmd}\"")), "{cmd}");
         }
@@ -1089,7 +1153,7 @@ b"
     }
 
     use crate::picture::Picture;
-    use crate::sync::{IMAGE_CAP, Images};
+    use crate::sync::IMAGE_CAP;
 
     fn pic() -> Picture {
         Picture::from_rgba(1, 1, &[1, 2, 3, 255]).unwrap()
@@ -1133,5 +1197,167 @@ b"
             .unwrap();
         assert_eq!(bytes, pic().bytes);
         assert_eq!(preview_of(&images, 2), Err("item not found".to_owned()));
+    }
+
+    #[test]
+    fn web_peers_get_no_rich_text() {
+        let peers = Peers::load(temp_peers()).unwrap();
+        let app = paired(&peers);
+        let web = web_paired(&peers);
+        assert_eq!(rich_target(&peers, &app.fingerprint.device_id()), Ok(()));
+        assert_eq!(
+            rich_target(&peers, &web.fingerprint.device_id()),
+            Err("formatted text is not sent to a web browser".to_owned())
+        );
+    }
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    fn copied(html: &str) -> MemoryClipboard {
+        let mut cb = MemoryClipboard::default();
+        cb.write_html(html, "plain").unwrap();
+        cb
+    }
+
+    #[test]
+    fn outgoing_falls_back_to_plain_text() {
+        let plain = Ok(Outgoing::Plain("plain".into()));
+        let mut cb = MemoryClipboard::default();
+        cb.write_text("plain").unwrap();
+        let never = |_: &str| panic!("converted without html");
+        assert_eq!(outgoing_with(&mut cb, SECOND, never), plain);
+        let mut cb = copied("<b>a</b>");
+        assert_eq!(outgoing_with(&mut cb, SECOND, |_| None), plain);
+        let (_open, wait) = std::sync::mpsc::channel::<()>();
+        let slow = move |_: &str| {
+            let _ = wait.recv();
+            Some(vec![1])
+        };
+        let short = Duration::from_millis(50);
+        assert_eq!(outgoing_with(&mut cb, short, slow), plain);
+        let mut empty = MemoryClipboard::default();
+        assert!(outgoing_with(&mut empty, SECOND, |_| None).is_err());
+    }
+
+    #[test]
+    fn outgoing_carries_the_converted_html() {
+        let mut cb = copied("<b>a</b>");
+        let echo = |html: &str| Some(html.as_bytes().to_vec());
+        let sent = outgoing_with(&mut cb, SECOND, echo);
+        assert_eq!(sent, Ok(Outgoing::Rich(b"<b>a</b>".to_vec())));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn clipboard_html_becomes_the_wire_form() {
+        let mut cb = copied("<p><b>a</b></p>");
+        let Ok(Outgoing::Rich(bytes)) = read_outgoing(&mut cb, CONVERT_LIMIT) else {
+            panic!("not converted");
+        };
+        let doc = pastevia_rich::parse(&bytes).unwrap();
+        assert_eq!(doc.html().as_deref(), Some("<p><b>a</b></p>"));
+        let mut cb = copied(&"a".repeat(1024 * 1024 + 1));
+        let plain = Ok(Outgoing::Plain("plain".into()));
+        assert_eq!(read_outgoing(&mut cb, CONVERT_LIMIT), plain);
+    }
+
+    #[derive(Default)]
+    struct TextOnly(String);
+
+    impl Clipboard for TextOnly {
+        fn read_text(&mut self) -> Result<String, ClipboardError> {
+            Ok(self.0.clone())
+        }
+
+        fn write_text(&mut self, text: &str) -> Result<(), ClipboardError> {
+            self.0 = text.to_owned();
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn sending_needs_html_support() {
+        let none = |_: &str| None;
+        assert_eq!(
+            outgoing_with(&mut TextOnly("a".into()), SECOND, none),
+            Err("device does not support formatted text".to_owned())
+        );
+    }
+
+    fn inbox_with(text: &str) -> crate::sync::Inbox {
+        let run = pastevia_rich::Run {
+            text: text.to_owned(),
+            b: true,
+            ..Default::default()
+        };
+        let kind = pastevia_rich::Kind::P;
+        let block = pastevia_rich::Block {
+            kind,
+            runs: vec![run],
+        };
+        let doc = pastevia_rich::parse(&pastevia_rich::encode(vec![block]).unwrap()).unwrap();
+        let inbox = crate::sync::Inbox::new(5);
+        inbox.push_doc("PC", &doc, crate::budget::fresh(1).unwrap());
+        inbox.push("PC".into(), "plain".into());
+        inbox
+    }
+
+    #[test]
+    fn copy_writes_html_and_text() {
+        let long = "a".repeat(100_000);
+        let mut cb = MemoryClipboard::default();
+        assert_eq!(copy_item(&mut cb, &inbox_with(&long), 1), Ok(()));
+        assert_eq!(cb.read_html(), Ok(format!("<p><b>{long}</b></p>")));
+        assert_eq!(cb.read_text(), Ok(long));
+    }
+
+    #[test]
+    fn copy_without_html_support_writes_text() {
+        let mut cb = TextOnly::default();
+        assert_eq!(copy_item(&mut cb, &inbox_with("a"), 1), Ok(()));
+        assert_eq!(cb.0, "a");
+        let past_html_limit = "'".repeat(250_000);
+        let mut cb = MemoryClipboard::default();
+        assert_eq!(copy_item(&mut cb, &inbox_with(&past_html_limit), 1), Ok(()));
+        assert_eq!(cb.read_text(), Ok(past_html_limit));
+    }
+
+    #[test]
+    fn copy_of_a_plain_item_writes_text() {
+        let mut cb = MemoryClipboard::default();
+        assert_eq!(copy_item(&mut cb, &inbox_with("a"), 2), Ok(()));
+        assert_eq!(cb.read_text(), Ok("plain".to_owned()));
+        assert_eq!(cb.read_html(), Err(ClipboardError::Empty));
+    }
+
+    #[test]
+    fn copy_of_a_missing_item_is_an_error() {
+        let mut cb = MemoryClipboard::default();
+        let missing = copy_item(&mut cb, &inbox_with("a"), 9);
+        assert_eq!(missing, Err("item not found".to_owned()));
+        assert_eq!(cb.read_text(), Err(ClipboardError::Empty));
+    }
+
+    struct CopiedAgain(MemoryClipboard);
+
+    impl Clipboard for CopiedAgain {
+        fn read_text(&mut self) -> Result<String, ClipboardError> {
+            self.0.read_text()
+        }
+        fn write_text(&mut self, text: &str) -> Result<(), ClipboardError> {
+            self.0.write_text(text)
+        }
+        fn read_html(&mut self) -> Result<String, ClipboardError> {
+            let html = self.0.read_html();
+            self.0.write_text("copied later")?;
+            html
+        }
+    }
+
+    #[test]
+    fn fallback_sends_the_text_from_the_press() {
+        let mut cb = CopiedAgain(copied("<b>a</b>"));
+        let sent = outgoing_with(&mut cb, SECOND, |_| None);
+        assert_eq!(sent, Ok(Outgoing::Plain("plain".into())));
     }
 }

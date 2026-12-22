@@ -3,7 +3,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { explain, useMessages } from "./i18n";
 
-type Incoming = { id: number; from: string; text: string; fav: boolean };
+type Incoming = {
+  id: number;
+  from: string;
+  text: string;
+  fav: boolean;
+  links?: string[] | null;
+};
 
 const POLL_MS = 2000;
 
@@ -61,9 +67,11 @@ export function IncomingList() {
     ? items.filter((i) => fold(i.text).includes(q) || fold(i.from).includes(q))
     : items;
 
-  async function copy(text: string) {
+  async function copy({ id, text, links }: Incoming) {
     try {
-      await invoke("write_clipboard", { text });
+      await (links
+        ? invoke("copy_incoming", { id })
+        : invoke("write_clipboard", { text }));
       setFailed(false);
       setCopied(true);
     } catch {
@@ -121,6 +129,16 @@ export function IncomingList() {
                 <p className="line-clamp-6 whitespace-pre-wrap break-words">
                   {msg.text}
                 </p>
+                {msg.links && msg.links.length > 0 && (
+                  <div className="mt-2 text-xs text-muted-foreground">
+                    <p>{m.links(msg.links.length)}</p>
+                    <ul className="max-h-24 overflow-y-auto break-all">
+                      {msg.links.map((target) => (
+                        <li key={target}>{target}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
               <Button
                 variant="ghost"
@@ -137,7 +155,7 @@ export function IncomingList() {
                 variant="outline"
                 size="sm"
                 aria-label={m.copyFrom(msg.from)}
-                onClick={() => copy(msg.text)}
+                onClick={() => copy(msg)}
               >
                 {m.copy}
               </Button>

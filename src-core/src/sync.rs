@@ -1,6 +1,8 @@
 use std::collections::VecDeque;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+
+use pastevia_rich::Doc;
 
 use tokio::time::timeout;
 use uuid::Uuid;
@@ -62,11 +64,35 @@ pub async fn send_once<L: Link>(
     }
 }
 
-pub async fn send_image_once<L: Link>(
+#[derive(Clone, Copy)]
+pub struct Content<'a> {
+    pub mime: Mime,
+    pub bytes: &'a [u8],
+}
+
+impl<'a> From<&'a Picture> for Content<'a> {
+    fn from(p: &'a Picture) -> Self {
+        Self {
+            mime: p.mime,
+            bytes: &p.bytes,
+        }
+    }
+}
+
+impl Content<'_> {
+    fn label(self) -> fn(SendError) -> &'static str {
+        match self.mime {
+            Mime::Rich => rich_label,
+            Mime::Png | Mime::Jpeg => image_label,
+        }
+    }
+}
+
+pub async fn send_content_once<L: Link>(
     link: &mut L,
     own_id: &str,
     id: Uuid,
-    picture: &Picture,
+    content: impl Into<Content<'_>>,
     cfg: &Config,
 ) -> Result<(), SendError> {
     let after = |error| SendError { sent: true, error };
@@ -77,7 +103,8 @@ pub async fn send_image_once<L: Link>(
     let mut failed = None;
     let mut early = None;
     let mut sent_all = true;
-    let all = chunks(own_id, seq, id, picture);
+    let Content { mime, bytes } = content.into();
+    let all = chunks(own_id, seq, id, mime, bytes);
     for (i, e) in all.iter().enumerate() {
         if let Err(error) = link.send(e).await {
             failed = Some(error);
@@ -131,6 +158,15 @@ pub fn image_label(e: SendError) -> &'static str {
     }
 }
 
+pub fn rich_label(e: SendError) -> &'static str {
+    match e.error {
+        TransportError::Rejected(Reason::TooLarge) => "device has no room for the text",
+        TransportError::Rejected(Reason::UnsupportedMime | Reason::UnsupportedType) => NO_RICH_TEXT,
+        TransportError::Rejected(Reason::Malformed) => "formatted text refused",
+        _ => label(e),
+    }
+}
+
 pub fn label(e: SendError) -> &'static str {
     use TransportError::{Closed, Io, Rejected, Timeout, Untrusted};
     match (e.sent, e.error) {
@@ -146,6 +182,7 @@ pub const INBOX_CAP: usize = crate::history::HISTORY_CAP;
 pub const FAV_CAP: usize = 50;
 pub const NO_ITEM: &str = "item not found";
 pub const FAV_FULL: &str = "favorite limit";
+pub const NO_RICH_TEXT: &str = "device does not support formatted text";
 pub const HISTORY_FAILED: &str = "history unavailable";
 
 #[derive(Clone, PartialEq, Eq, serde::Serialize)]
@@ -154,6 +191,7 @@ pub struct Incoming {
     pub from: String,
     pub text: String,
     pub fav: bool,
+    pub links: Option<Vec<String>>,
     #[serde(skip)]
     pub row: Option<i64>,
 }
@@ -168,9 +206,38 @@ impl std::fmt::Debug for Incoming {
     }
 }
 
+pub struct Rich {
+    pub text: String,
+    pub links: Vec<String>,
+    pub html: Option<String>,
+    charge: Charge,
+}
+
+impl Rich {
+    fn new(doc: &Doc, charge: Charge) -> Self {
+        Self {
+            text: doc.text(),
+            links: doc.links(),
+            html: doc.html(),
+            charge,
+        }
+    }
+}
+
+pub(crate) type Slot = Mutex<Option<Arc<Rich>>>;
+
+fn held(slot: &Slot) -> MutexGuard<'_, Option<Arc<Rich>>> {
+    slot.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct Entry {
+    item: Incoming,
+    slot: Arc<Slot>,
+}
+
 pub struct Inbox {
     cap: usize,
-    inner: Mutex<(u64, VecDeque<Incoming>)>,
+    inner: Mutex<(u64, VecDeque<Entry>)>,
     history: Mutex<(Option<History>, bool)>,
 }
 
@@ -205,32 +272,55 @@ impl Inbox {
     }
 
     pub fn push(&self, from: String, text: String) {
+        self.store(from, text, None);
+    }
+
+    pub(crate) fn push_doc(&self, from: &str, doc: &Doc, charge: Charge) -> Weak<Slot> {
+        let rich = Rich::new(doc, charge);
+        let text = &rich.text;
+        let kept = text[..text.floor_char_boundary(MAX_TEXT_BYTES)].to_owned();
+        self.store(from.to_owned(), kept, Some(rich))
+    }
+
+    fn store(&self, from: String, text: String, rich: Option<Rich>) -> Weak<Slot> {
         let row = match &*self.stored() {
             (Some(h), true) => h.push(&from, &text, unix_now()).ok(),
             _ => None,
         };
-        self.remember(from, text, row, false);
+        self.remember(from, text, row, false, rich)
     }
 
-    fn remember(&self, from: String, text: String, row: Option<i64>, fav: bool) {
+    fn remember(
+        &self,
+        from: String,
+        text: String,
+        row: Option<i64>,
+        fav: bool,
+        rich: Option<Rich>,
+    ) -> Weak<Slot> {
+        let slot = Arc::new(Mutex::new(rich.map(Arc::new)));
+        let weak = Arc::downgrade(&slot);
         let mut guard = self.items();
         let (next, q) = &mut *guard;
         *next += 1;
-        while q.iter().filter(|i| !i.fav).count() >= self.cap
-            && let Some(oldest) = q.iter().rposition(|i| !i.fav)
+        while q.iter().filter(|e| !e.item.fav).count() >= self.cap
+            && let Some(oldest) = q.iter().rposition(|e| !e.item.fav)
         {
             q.remove(oldest);
         }
-        q.push_front(Incoming {
+        let item = Incoming {
             id: *next,
             from,
             text,
             fav,
+            links: None,
             row,
-        });
+        };
+        q.push_front(Entry { item, slot });
+        weak
     }
 
-    fn items(&self) -> MutexGuard<'_, (u64, VecDeque<Incoming>)> {
+    fn items(&self) -> MutexGuard<'_, (u64, VecDeque<Entry>)> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -238,8 +328,8 @@ impl Inbox {
         let stored = self.stored();
         let mut guard = self.items();
         let q = &mut guard.1;
-        let at = q.iter().position(|i| i.id == id).ok_or(NO_ITEM)?;
-        write_row(&stored, q[at].row, History::delete)?;
+        let at = q.iter().position(|e| e.item.id == id).ok_or(NO_ITEM)?;
+        write_row(&stored, q[at].item.row, History::delete)?;
         q.remove(at);
         Ok(())
     }
@@ -248,12 +338,12 @@ impl Inbox {
         let stored = self.stored();
         let mut guard = self.items();
         let q = &mut guard.1;
-        let at = q.iter().position(|i| i.id == id).ok_or(NO_ITEM)?;
-        if on && !q[at].fav && q.iter().filter(|i| i.fav).count() >= FAV_CAP {
+        let at = q.iter().position(|e| e.item.id == id).ok_or(NO_ITEM)?;
+        if on && !q[at].item.fav && q.iter().filter(|e| e.item.fav).count() >= FAV_CAP {
             return Err(FAV_FULL);
         }
-        write_row(&stored, q[at].row, |h, row| h.set_fav(row, on))?;
-        q[at].fav = on;
+        write_row(&stored, q[at].item.row, |h, row| h.set_fav(row, on))?;
+        q[at].item.fav = on;
         Ok(())
     }
 
@@ -265,7 +355,7 @@ impl Inbox {
                 .into_iter()
                 .rev()
             {
-                self.remember(row.from, row.text, Some(row.id), row.fav);
+                self.remember(row.from, row.text, Some(row.id), row.fav, None);
             }
         } else {
             let _ = history.clear();
@@ -301,7 +391,25 @@ impl Inbox {
     }
 
     pub fn list(&self) -> Vec<Incoming> {
-        self.items().1.iter().cloned().collect()
+        let items = self.items();
+        let shown = items.1.iter().map(|e| match &*held(&e.slot) {
+            Some(rich) => Incoming {
+                id: e.item.id,
+                from: e.item.from.clone(),
+                text: rich.text.clone(),
+                fav: e.item.fav,
+                links: Some(rich.links.clone()),
+                row: e.item.row,
+            },
+            None => e.item.clone(),
+        });
+        shown.collect()
+    }
+
+    pub fn rich(&self, id: u64) -> Result<Option<Arc<Rich>>, &'static str> {
+        let items = self.items();
+        let entry = items.1.iter().find(|e| e.item.id == id).ok_or(NO_ITEM)?;
+        Ok(held(&entry.slot).clone())
     }
 }
 
@@ -327,11 +435,33 @@ impl std::fmt::Debug for ImageInfo {
     }
 }
 
+enum Kept {
+    Image(ImageInfo, Picture, Charge),
+    Rich(Weak<Slot>),
+}
+
 struct Held {
-    info: ImageInfo,
-    picture: Picture,
     peer: Fingerprint,
-    charge: Charge,
+    kept: Kept,
+}
+
+impl Held {
+    fn image(&self) -> Option<(&ImageInfo, &Picture)> {
+        match &self.kept {
+            Kept::Image(info, picture, _) => Some((info, picture)),
+            Kept::Rich(_) => None,
+        }
+    }
+
+    fn size(&self) -> u64 {
+        match &self.kept {
+            Kept::Image(_, _, charge) => charge.size(),
+            Kept::Rich(slot) => slot
+                .upgrade()
+                .and_then(|s| held(&s).as_ref().map(|r| r.charge.size()))
+                .unwrap_or(0),
+        }
+    }
 }
 
 pub struct Images {
@@ -339,9 +469,17 @@ pub struct Images {
     inner: Mutex<(u64, VecDeque<Held>)>,
 }
 
-fn drop_oldest(items: &mut VecDeque<Held>, peer: Fingerprint) -> bool {
-    let oldest = items.iter().rposition(|h| h.peer == peer);
-    oldest.and_then(|at| items.remove(at)).is_some()
+fn drop_oldest(items: &mut VecDeque<Held>, which: impl Fn(&Held) -> bool) -> bool {
+    let oldest = items.iter().rposition(which);
+    let Some(dropped) = oldest.and_then(|at| items.remove(at)) else {
+        return false;
+    };
+    if let Kept::Rich(slot) = dropped.kept
+        && let Some(slot) = slot.upgrade()
+    {
+        held(&slot).take();
+    }
+    true
 }
 
 impl Images {
@@ -358,14 +496,15 @@ impl Images {
 
     pub fn reserve(&self, budget: &Arc<Budget>, peer: Fingerprint, size: u64) -> Option<Charge> {
         let mut items = self.items();
+        items.1.retain(|h| h.image().is_some() || h.size() > 0);
         let own = items.1.iter().filter(|h| h.peer == peer);
-        let held: u64 = own.map(|h| h.charge.size()).sum();
+        let held: u64 = own.map(Held::size).sum();
         if budget.short(peer, size) > held {
             return None;
         }
         loop {
             let charge = budget.charge(peer, size);
-            if charge.is_some() || !drop_oldest(&mut items.1, peer) {
+            if charge.is_some() || !drop_oldest(&mut items.1, |h| h.peer == peer) {
                 return charge;
             }
         }
@@ -382,34 +521,46 @@ impl Images {
             width: picture.width,
             height: picture.height,
         };
-        items.1.push_front(Held {
-            info,
-            picture,
-            peer,
-            charge,
-        });
-        if items.1.iter().filter(|h| h.peer == peer).count() > self.cap {
-            drop_oldest(&mut items.1, peer);
+        let kept = Kept::Image(info, picture, charge);
+        self.keep(&mut items.1, Held { peer, kept });
+    }
+
+    fn push_rich(&self, peer: Fingerprint, slot: Weak<Slot>) {
+        let kept = Kept::Rich(slot);
+        self.keep(&mut self.items().1, Held { peer, kept });
+    }
+
+    fn keep(&self, items: &mut VecDeque<Held>, new: Held) {
+        let (peer, image) = (new.peer, new.image().is_some());
+        let alike = |h: &Held| h.peer == peer && h.image().is_some() == image;
+        items.push_front(new);
+        if items.iter().filter(|h| alike(h)).count() > self.cap {
+            drop_oldest(items, alike);
         }
     }
 
     pub fn list(&self) -> Vec<ImageInfo> {
-        self.items().1.iter().map(|h| h.info.clone()).collect()
+        let items = self.items();
+        let images = items.1.iter().filter_map(Held::image);
+        images.map(|(info, _)| info.clone()).collect()
     }
 
     pub fn get(&self, id: u64) -> Result<Picture, &'static str> {
         self.items()
             .1
             .iter()
-            .find(|h| h.info.id == id)
-            .map(|h| h.picture.clone())
+            .filter_map(Held::image)
+            .find(|(info, _)| info.id == id)
+            .map(|(_, picture)| picture.clone())
             .ok_or(NO_ITEM)
     }
 
     pub fn remove(&self, id: u64) -> Result<(), &'static str> {
         let mut items = self.items();
         let before = items.1.len();
-        items.1.retain(|h| h.info.id != id);
+        items
+            .1
+            .retain(|h| h.image().is_none_or(|(info, _)| info.id != id));
         if items.1.len() == before {
             return Err(NO_ITEM);
         }
@@ -417,7 +568,7 @@ impl Images {
     }
 
     pub fn clear(&self) {
-        self.items().1.clear();
+        self.items().1.retain(|h| h.image().is_none());
     }
 }
 
@@ -520,6 +671,25 @@ impl Sink {
         }
     }
 
+    pub fn accept_rich(
+        &self,
+        peer: Fingerprint,
+        from_name: &str,
+        id: Uuid,
+        doc: Doc,
+        charge: Charge,
+    ) {
+        let fresh = self
+            .seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id);
+        if fresh {
+            let slot = self.inbox.push_doc(from_name, &doc, charge);
+            self.images.push_rich(peer, slot);
+        }
+    }
+
     pub fn accept(&self, from_name: &str, from_id: &str, id: Uuid, text: String) {
         let fresh = self
             .seen
@@ -602,6 +772,7 @@ pub fn receive<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     picture,
                     charge,
                 } => sink.accept_image(fp, &from, id, picture, charge),
+                Delivery::Rich { id, doc, charge } => sink.accept_rich(fp, &from, id, doc, charge),
             }
         }
     });
@@ -680,24 +851,25 @@ pub async fn send_relay(
     relay_outcome(links, peer, sent, label)
 }
 
-pub async fn send_image_relay(
+pub async fn send_content_relay(
     links: &RelayLinks,
     peer: Fingerprint,
     own_id: &str,
     tls: &Tls,
     id: Uuid,
-    picture: &Picture,
+    content: impl Into<Content<'_>>,
     cfg: &Config,
 ) -> Result<(), RelayTry> {
+    let content = content.into();
     let sent = match relay_link(links, peer, own_id, tls, cfg).await {
         Ok(mut link) => {
-            let sent = send_image_once(&mut link, own_id, id, picture, cfg).await;
+            let sent = send_content_once(&mut link, own_id, id, content, cfg).await;
             hang_up(link).await;
             sent
         }
         Err(e) => Err(e),
     };
-    relay_outcome(links, peer, sent, image_label)
+    relay_outcome(links, peer, sent, content.label())
 }
 
 pub async fn send_to(
@@ -720,13 +892,13 @@ pub async fn send_to(
         .map_err(label)
 }
 
-pub async fn send_image_to(
+pub async fn send_content_to(
     addr: SocketAddr,
     expected: Fingerprint,
     own_id: &str,
     tls: &Tls,
     id: Uuid,
-    picture: &Picture,
+    content: impl Into<Content<'_>>,
     cfg: &Config,
 ) -> Result<(), &'static str> {
     let mut link = dial(addr, own_id, tls, cfg)
@@ -735,9 +907,10 @@ pub async fn send_image_to(
     if link.peer_fingerprint() != expected {
         return Err("device not trusted");
     }
-    send_image_once(&mut link, own_id, id, picture, cfg)
+    let content = content.into();
+    send_content_once(&mut link, own_id, id, content, cfg)
         .await
-        .map_err(image_label)
+        .map_err(content.label())
 }
 
 #[cfg(test)]
@@ -999,7 +1172,7 @@ mod net_tests {
         let send = |p: Picture| {
             let (a, b) = (&a, &b);
             async move {
-                send_image_relay(
+                send_content_relay(
                     &a.links,
                     b.id.fingerprint(),
                     &a.id.device_id(),
@@ -1180,7 +1353,7 @@ mod net_tests {
             "{}",
             picture.bytes.len()
         );
-        let image = send_image_relay(
+        let image = send_content_relay(
             &na.links,
             b.fingerprint(),
             &ida,
@@ -1386,7 +1559,7 @@ mod net_tests {
             let text = send_relay(&na.links, to, &own, &na.tls, id, n.to_string(), &cfg).await;
             assert_eq!(text, Ok(()), "text {n}");
             let id = Uuid::new_v4();
-            let image = send_image_relay(&na.links, to, &own, &na.tls, id, &picture, &cfg).await;
+            let image = send_content_relay(&na.links, to, &own, &na.tls, id, &picture, &cfg).await;
             assert_eq!(image, Ok(()), "image {n}");
         }
     }
@@ -1428,7 +1601,7 @@ mod net_tests {
         let picture = Picture::from_rgba(2, 2, &[9; 16]).unwrap();
         let id = Uuid::new_v4();
         for _ in 0..2 {
-            let r = send_image_to(
+            let r = send_content_to(
                 addr,
                 b.fingerprint(),
                 &a.device_id(),
@@ -2178,10 +2351,11 @@ mod tests {
             from: "PC-2".into(),
             text: "secret-text".into(),
             fav: false,
+            links: Some(vec!["https://secret.example/".into()]),
             row: None,
         };
         let s = format!("{i:?}");
-        assert!(!s.contains("secret-text"));
+        assert!(!s.contains("secret"));
         assert!(!s.contains("PC-2"));
         assert!(s.contains("11"));
     }
@@ -2308,7 +2482,7 @@ mod tests {
 #[cfg(test)]
 mod image_tests {
     use super::*;
-    use crate::budget::{PEER_BYTES, fresh, space};
+    use crate::budget::{PEER_BYTES, RICH_CHARGE, fresh, space};
     use crate::picture::{Mime, Picture};
     use crate::transport::tests::{ID, MockLink, pair};
     use crate::transport::{Delivery, Identity, Peer};
@@ -2375,7 +2549,7 @@ mod image_tests {
         p: &Picture,
     ) -> Result<(), &'static str> {
         let ta = Tls::pinned(a, peers_with(b, "PC-B"));
-        send_image_to(
+        send_content_to(
             addr,
             b.fingerprint(),
             &a.device_id(),
@@ -2472,7 +2646,7 @@ mod image_tests {
         let p = png(200, 200);
         let cfg = Config::default();
         let (r, ()) = tokio::join!(
-            send_image_once(&mut link, ID, Uuid::new_v4(), &p, &cfg),
+            send_content_once(&mut link, ID, Uuid::new_v4(), &p, &cfg),
             old_peer(peer)
         );
         assert_eq!(
@@ -2510,7 +2684,7 @@ mod image_tests {
             peer
         };
         let (r, _peer) = tokio::join!(
-            send_image_once(&mut link, ID, Uuid::new_v4(), &p, &cfg),
+            send_content_once(&mut link, ID, Uuid::new_v4(), &p, &cfg),
             peer_side
         );
         assert_eq!(r.unwrap_err().error, TransportError::Unexpected);
@@ -2544,7 +2718,7 @@ mod image_tests {
         let p = png(200, 200);
         let cfg = Config::default();
         let (r, ()) = tokio::join!(
-            send_image_once(&mut link, ID, Uuid::new_v4(), &p, &cfg),
+            send_content_once(&mut link, ID, Uuid::new_v4(), &p, &cfg),
             old_peer(peer)
         );
         assert_eq!(
@@ -2568,7 +2742,7 @@ mod image_tests {
             peer
         };
         let (r, _peer) = tokio::join!(
-            send_image_once(&mut link, ID, Uuid::new_v4(), &p, &cfg),
+            send_content_once(&mut link, ID, Uuid::new_v4(), &p, &cfg),
             peer_side
         );
         let e = r.unwrap_err();
@@ -2587,7 +2761,7 @@ mod image_tests {
             peer
         };
         let (r, _peer) = tokio::join!(
-            send_image_once(&mut link, ID, Uuid::new_v4(), &p, &cfg),
+            send_content_once(&mut link, ID, Uuid::new_v4(), &p, &cfg),
             peer_side
         );
         assert_eq!(r.map_err(image_label), Err("no reply from device"));
@@ -2607,7 +2781,7 @@ mod image_tests {
             peer
         };
         let (r, _peer) = tokio::join!(
-            send_image_once(&mut link, ID, Uuid::new_v4(), &p, &cfg),
+            send_content_once(&mut link, ID, Uuid::new_v4(), &p, &cfg),
             peer_side
         );
         assert_eq!(r.unwrap_err().error, TransportError::Unexpected);
@@ -2846,5 +3020,323 @@ mod image_tests {
         assert_eq!((list.len(), list[0].from.as_str()), (1, "PC-A"));
         assert!(writes.lock().unwrap().is_empty());
         assert!(sink.inbox.list().is_empty());
+    }
+
+    fn doc(text: &str) -> Doc {
+        let run = |text: &str, href| pastevia_rich::Run {
+            text: text.to_owned(),
+            href,
+            ..Default::default()
+        };
+        let runs = vec![
+            run(text, None),
+            run("", Some("https://example.com/".into())),
+        ];
+        let block = pastevia_rich::Block {
+            kind: pastevia_rich::Kind::P,
+            runs,
+        };
+        pastevia_rich::parse(&pastevia_rich::encode(vec![block]).unwrap()).unwrap()
+    }
+
+    fn give(sink: &Sink, peer: u8, text: &str) {
+        let id = Uuid::new_v4();
+        let Space::Charged(charge) = sink.space(fp(peer), id, RICH_CHARGE) else {
+            panic!("no space");
+        };
+        sink.accept_rich(fp(peer), "PC", id, doc(text), charge);
+    }
+
+    fn formatted(sink: &Sink) -> Vec<u64> {
+        let list = sink.inbox.list();
+        let kept = list.iter().filter(|i| i.links.is_some());
+        kept.map(|i| i.id).collect()
+    }
+
+    fn used(sink: &Sink, peer: u8) -> u64 {
+        sink.budget.short(fp(peer), PEER_BYTES)
+    }
+
+    #[test]
+    fn rich_item_lists_text_and_links() {
+        let (sink, _) = recording(false);
+        let long = "a".repeat(100_000);
+        give(&sink, 1, &long);
+        sink.inbox.push("PC".into(), "plain".into());
+        let list = sink.inbox.list();
+        assert_eq!(list[0].links, None);
+        assert_eq!(list[1].text, long);
+        let links = ["https://example.com/".to_owned()];
+        assert_eq!(list[1].links.as_deref(), Some(&links[..]));
+        let rich = sink.inbox.rich(1).unwrap().unwrap();
+        assert_eq!(rich.html, Some(format!("<p>{long}</p>")));
+        assert!(sink.inbox.rich(2).unwrap().is_none());
+        assert!(matches!(sink.inbox.rich(3), Err(NO_ITEM)));
+    }
+
+    #[test]
+    fn html_past_1_mib_is_held_without_html() {
+        let (sink, _) = recording(false);
+        give(&sink, 1, &"'".repeat(250_000));
+        assert_eq!(sink.inbox.rich(1).unwrap().unwrap().html, None);
+        assert_eq!(formatted(&sink), [1]);
+    }
+
+    #[test]
+    fn sixth_rich_item_turns_the_oldest_into_plain_text() {
+        let (sink, _) = recording(false);
+        give(&sink, 2, "other");
+        for n in 0..5 {
+            give(&sink, 1, &n.to_string());
+        }
+        assert_eq!(formatted(&sink), [6, 5, 4, 3, 2, 1]);
+        give(&sink, 1, "5");
+        assert_eq!(formatted(&sink), [7, 6, 5, 4, 3, 1]);
+        assert_eq!(sink.inbox.list()[5].text, "0");
+        assert_eq!(used(&sink, 1), 5 * RICH_CHARGE);
+    }
+
+    #[test]
+    fn oldest_item_goes_first_across_images_and_rich() {
+        let (sink, _) = recording(false);
+        give(&sink, 1, "old");
+        hold(&sink.images, &sink.budget, 1, 10 * MIB);
+        give(&sink, 1, "new");
+        hold(&sink.images, &sink.budget, 1, 9 * MIB);
+        assert!(sink.images.reserve(&sink.budget, fp(1), 3 * MIB).is_some());
+        assert_eq!(formatted(&sink), [2]);
+        assert_eq!(info_ids(&sink.images), [2, 1]);
+        assert!(sink.images.reserve(&sink.budget, fp(1), 10 * MIB).is_some());
+        assert_eq!(formatted(&sink), [2]);
+        assert_eq!(info_ids(&sink.images), [2]);
+    }
+
+    #[test]
+    fn images_and_rich_items_are_counted_apart() {
+        let (sink, _) = recording(false);
+        for _ in 0..5 {
+            give(&sink, 1, "a");
+            hold(&sink.images, &sink.budget, 1, 1);
+        }
+        hold(&sink.images, &sink.budget, 1, 1);
+        assert_eq!(formatted(&sink).len(), 5);
+        assert_eq!(info_ids(&sink.images), [6, 5, 4, 3, 2]);
+    }
+
+    #[test]
+    fn removing_or_clearing_returns_the_charge() {
+        let (sink, _) = recording(false);
+        give(&sink, 1, "a");
+        assert_eq!(used(&sink, 1), RICH_CHARGE);
+        sink.inbox.remove(1).unwrap();
+        assert_eq!(used(&sink, 1), 0);
+        give(&sink, 1, "b");
+        sink.inbox.clear().unwrap();
+        assert_eq!(used(&sink, 1), 0);
+        for _ in 0..INBOX_CAP + 1 {
+            give(&sink, 1, "c");
+            sink.inbox.clear().unwrap();
+        }
+        assert!(sink.images.items().1.len() <= 1);
+    }
+
+    #[test]
+    fn evicted_item_keeps_64_kib_on_a_character_boundary() {
+        let (sink, _) = recording(false);
+        give(&sink, 1, &format!("a{}", "ก".repeat(30_000)));
+        for _ in 0..5 {
+            give(&sink, 1, "x");
+        }
+        let kept = sink.inbox.list().pop().unwrap();
+        assert_eq!((kept.links, kept.text.len()), (None, 65_536));
+        assert_eq!(kept.text, format!("a{}", "ก".repeat(21_845)));
+        assert!(sink.inbox.rich(1).unwrap().is_none());
+    }
+
+    #[test]
+    fn history_gets_plain_text_cut_to_64_kib() {
+        let dir = std::env::temp_dir().join(format!("pastevia-rich-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let open = || History::open(&dir.join("h.db"), [1; 32], 7).unwrap();
+        let (sink, _) = recording(false);
+        sink.inbox.attach(open(), true);
+        give(&sink, 1, &"a".repeat(70_000));
+        let again = Inbox::new(INBOX_CAP);
+        again.attach(open(), true);
+        let list = again.list();
+        assert_eq!((list[0].text.len(), &list[0].links), (65_536, &None));
+    }
+
+    #[test]
+    fn rich_item_is_not_written_by_auto_sync() {
+        let (sink, writes) = recording(true);
+        give(&sink, 1, "a");
+        assert_eq!(sink.inbox.list().len(), 1);
+        sink.accept("PC", PEER_ID, Uuid::new_v4(), "x".into());
+        assert_eq!(*writes.lock().unwrap(), ["x"]);
+    }
+
+    #[test]
+    fn resent_rich_item_is_acknowledged_once() {
+        let (sink, _) = recording(false);
+        let id = Uuid::new_v4();
+        for _ in 0..2 {
+            let charge = sink.budget.charge(fp(1), RICH_CHARGE).unwrap();
+            sink.accept_rich(fp(1), "PC", id, doc("a"), charge);
+        }
+        assert_eq!(sink.inbox.list().len(), 1);
+        assert_eq!(used(&sink, 1), RICH_CHARGE);
+        assert!(matches!(
+            sink.space(fp(1), id, RICH_CHARGE),
+            Space::Duplicate
+        ));
+    }
+
+    #[test]
+    fn rich_rejections_map_to_fixed_labels() {
+        let refused = |reason| {
+            rich_label(SendError {
+                sent: true,
+                error: TransportError::Rejected(reason),
+            })
+        };
+        let labels = [
+            (Reason::TooLarge, "device has no room for the text"),
+            (Reason::Malformed, "formatted text refused"),
+            (
+                Reason::UnsupportedMime,
+                "device does not support formatted text",
+            ),
+            (
+                Reason::UnsupportedType,
+                "device does not support formatted text",
+            ),
+        ];
+        for (reason, label) in labels {
+            assert_eq!(refused(reason), label);
+            assert!(crate::commands::FINAL.contains(&label));
+        }
+        let offline = SendError {
+            sent: false,
+            error: TransportError::Io,
+        };
+        assert_eq!(rich_label(offline), "device offline");
+    }
+
+    fn sample() -> Vec<u8> {
+        let run = pastevia_rich::Run {
+            text: "a".into(),
+            href: Some("https://example.com/".into()),
+            ..Default::default()
+        };
+        let kind = pastevia_rich::Kind::P;
+        pastevia_rich::encode(vec![pastevia_rich::Block {
+            kind,
+            runs: vec![run],
+        }])
+        .unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn old_peer_answers_unsupported_mime() {
+        let (mut link, mut peer) = pair();
+        let (bytes, cfg) = (sample(), Config::default());
+        let content = Content {
+            mime: Mime::Rich,
+            bytes: &bytes,
+        };
+        let old = async {
+            peer.greet().await;
+            let first = peer.next().await;
+            assert!(matches!(first.body, Body::ClipboardChunk { index: 0, .. }));
+            peer.reply(Body::Reject {
+                message_id: Some(first.message_id),
+                reason: Reason::UnsupportedMime,
+            });
+        };
+        let (r, ()) = tokio::join!(
+            send_content_once(&mut link, ID, Uuid::new_v4(), content, &cfg),
+            old
+        );
+        let label = r.map_err(rich_label).unwrap_err();
+        assert_eq!(label, "device does not support formatted text");
+        let mut tries = 0;
+        let lan = |_| {
+            tries += 1;
+            async move { Err(label) }
+        };
+        let relay = Some(|| async { panic!("retried over the relay") });
+        let addrs = ["10.0.0.1:1".parse().unwrap(), "10.0.0.2:1".parse().unwrap()];
+        let limit = std::time::Duration::from_secs(5);
+        let sent = crate::commands::send_hybrid(&addrs, limit, lan, relay).await;
+        assert_eq!(sent, Err(label.to_owned()));
+        assert_eq!(tries, 1);
+    }
+
+    #[tokio::test]
+    async fn rich_text_crosses_lan_and_relay() {
+        let (bytes, cfg) = (sample(), Config::default());
+        let content = Content {
+            mime: Mime::Rich,
+            bytes: &bytes,
+        };
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let (addr, sink) = serving(&a, &b).await;
+        let tls = Tls::pinned(&a, peers_with(&b, "PC-B"));
+        let (own, id) = (a.device_id(), Uuid::new_v4());
+        let sent = send_content_to(addr, b.fingerprint(), &own, &tls, id, content, &cfg).await;
+        assert_eq!(sent, Ok(()));
+        for _ in 0..200 {
+            if !sink.inbox.list().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let links = ["https://example.com/".to_owned()];
+        assert_eq!(sink.inbox.list()[0].links.as_deref(), Some(&links[..]));
+
+        use crate::transport::relay::tests::pair_nodes;
+        let (a, mut b, _w) = pair_nodes(cfg).await;
+        let (own, to) = (a.id.device_id(), b.id.fingerprint());
+        let sent = send_content_relay(&a.links, to, &own, &a.tls, id, content, &cfg).await;
+        assert_eq!(sent, Ok(()));
+        let Some(Delivery::Rich { doc, .. }) = b.got.recv().await else {
+            panic!("no rich text");
+        };
+        assert_eq!(doc.links(), links);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "reads and overwrites the real clipboard; copy formatted text first"]
+    async fn clipboard_round_trip() {
+        use crate::clipboard::Clipboard;
+        use crate::commands::{CONVERT_LIMIT, Outgoing, copy_item, read_outgoing};
+        let mut cb = crate::clipboard::SystemClipboard::new().unwrap();
+        let start = std::time::Instant::now();
+        let Ok(Outgoing::Rich(bytes)) = read_outgoing(&mut cb, CONVERT_LIMIT) else {
+            panic!("the clipboard holds no formatted text that can be kept");
+        };
+        println!("converted {} bytes in {:?}", bytes.len(), start.elapsed());
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let (addr, sink) = serving(&a, &b).await;
+        let tls = Tls::pinned(&a, peers_with(&b, "PC-B"));
+        let (own, cfg) = (a.device_id(), Config::default());
+        let content = Content {
+            mime: Mime::Rich,
+            bytes: &bytes,
+        };
+        let id = Uuid::new_v4();
+        let sent = send_content_to(addr, b.fingerprint(), &own, &tls, id, content, &cfg).await;
+        assert_eq!(sent, Ok(()));
+        while sink.inbox.list().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        copy_item(&mut cb, &sink.inbox, 1).unwrap();
+        let html = cb.read_html().unwrap();
+        for tag in ["<b>", "<a ", "<li>", "<table>", "<td>"] {
+            println!("{tag} {}", html.matches(tag).count());
+        }
+        println!("text {} bytes", cb.read_text().unwrap().len());
     }
 }

@@ -4,6 +4,8 @@ pub mod clipboard;
 pub mod commands;
 pub mod discovery;
 pub mod history;
+#[cfg(windows)]
+pub mod html;
 pub mod i18n;
 pub mod keystore;
 pub mod pair_link;
@@ -30,10 +32,13 @@ use discovery::{DEFAULT_PORT, Device, Discovery};
 use history::History;
 use i18n::Lang;
 use pairing_session::{PAIR_PORT, PairingSession, Status};
+use picture::Mime;
 use settings::SettingsStore;
 #[cfg(desktop)]
 use status::StatusInput;
-use sync::{HISTORY_FAILED, IMAGE_CAP, INBOX_CAP, ImageInfo, Images, Inbox, Incoming, Sink};
+use sync::{
+    Content, HISTORY_FAILED, IMAGE_CAP, INBOX_CAP, ImageInfo, Images, Inbox, Incoming, Sink,
+};
 #[cfg(desktop)]
 use tauri::WindowEvent;
 #[cfg(desktop)]
@@ -325,28 +330,15 @@ fn image_clipboard(app: &AppHandle) -> Result<clipboard::MobileClipboard, String
     Ok(clipboard::MobileClipboard(app.state::<Bridge>().0.clone()))
 }
 
-#[tauri::command]
-async fn send_image(
-    app: AppHandle,
-    trust: State<'_, TrustState>,
-    discovery: State<'_, Discovery>,
-    last_good: State<'_, LastGood>,
-    relay: State<'_, Arc<RelayControl>>,
-    links: State<'_, Arc<RelayLinks>>,
-    id: String,
-) -> Result<(), String> {
+async fn send_content(app: &AppHandle, id: &str, content: Content<'_>) -> Result<(), String> {
+    let trust = app.state::<TrustState>();
     let t = trusted(&trust)?;
-    commands::image_target(&t.peers, &id)?;
-    let reader = app.clone();
-    let picture = tauri::async_runtime::spawn_blocking(move || {
-        commands::read_image_from(&mut image_clipboard(&reader)?)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    let devices = commands::list_from(&discovery.list);
-    let relay_on = relay.current().is_some();
+    let last_good = app.state::<LastGood>();
+    let links = app.state::<Arc<RelayLinks>>();
+    let devices = commands::list_from(&app.state::<Discovery>().list);
+    let relay_on = app.state::<Arc<RelayControl>>().current().is_some();
     let (fp, addrs) =
-        commands::send_candidates(&t.peers, &devices, &id, last_good.get(&id), relay_on)?;
+        commands::send_candidates(&t.peers, &devices, id, last_good.get(id), relay_on)?;
     let tls = Tls::pinned(&t.identity, t.peers.clone());
     let own_id = t.identity.device_id();
     let (lan_cfg, cfg) = (commands::lan_config(relay_on), Config::default());
@@ -354,13 +346,70 @@ async fn send_image(
     let route = commands::send_hybrid(
         &addrs,
         commands::IMAGE_SEND_LIMIT,
-        |a| sync::send_image_to(a, fp, &own_id, &tls, msg, &picture, &lan_cfg),
+        |a| sync::send_content_to(a, fp, &own_id, &tls, msg, content, &lan_cfg),
         relay_on
-            .then_some(|| sync::send_image_relay(&links, fp, &own_id, &tls, msg, &picture, &cfg)),
+            .then_some(|| sync::send_content_relay(&links, fp, &own_id, &tls, msg, content, &cfg)),
     )
     .await?;
-    remember(&last_good, &id, route);
+    remember(&last_good, id, route);
     Ok(())
+}
+
+#[tauri::command]
+async fn send_image(app: AppHandle, id: String) -> Result<(), String> {
+    commands::image_target(&trusted(&app.state::<TrustState>())?.peers, &id)?;
+    let reader = app.clone();
+    let picture = tauri::async_runtime::spawn_blocking(move || {
+        commands::read_image_from(&mut image_clipboard(&reader)?)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    send_content(&app, &id, Content::from(&picture)).await
+}
+
+#[tauri::command]
+async fn send_rich(app: AppHandle, id: String) -> Result<bool, String> {
+    commands::rich_target(&trusted(&app.state::<TrustState>())?.peers, &id)?;
+    let reader = app.clone();
+    let outgoing = tauri::async_runtime::spawn_blocking(move || {
+        commands::read_outgoing(&mut image_clipboard(&reader)?, commands::CONVERT_LIMIT)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    match outgoing {
+        commands::Outgoing::Rich(bytes) => {
+            let (mime, bytes) = (Mime::Rich, bytes.as_slice());
+            send_content(&app, &id, Content { mime, bytes }).await?;
+            Ok(true)
+        }
+        commands::Outgoing::Plain(text) => {
+            send_text(
+                app.state(),
+                app.state(),
+                app.state(),
+                app.state(),
+                app.state(),
+                id,
+                text,
+            )
+            .await?;
+            Ok(false)
+        }
+    }
+}
+
+#[tauri::command]
+async fn copy_incoming(
+    app: AppHandle,
+    inbox: State<'_, Arc<Inbox>>,
+    id: u64,
+) -> Result<(), String> {
+    let inbox = Arc::clone(&inbox);
+    tauri::async_runtime::spawn_blocking(move || {
+        commands::copy_item(&mut image_clipboard(&app)?, &inbox, id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1094,7 +1143,9 @@ pub fn run() {
             list_images,
             image_preview,
             copy_image,
-            remove_image
+            remove_image,
+            send_rich,
+            copy_incoming
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -52,6 +52,24 @@ impl Clipboard for SystemClipboard {
     }
 
     #[cfg(windows)]
+    fn read_html(&mut self) -> Result<String, ClipboardError> {
+        self.inner.get().html().map_err(|e| match map_error(e) {
+            e @ ClipboardError::Unavailable("occupied") => e,
+            _ => ClipboardError::Empty,
+        })
+    }
+
+    #[cfg(windows)]
+    fn write_html(&mut self, html: &str, text: &str) -> Result<(), ClipboardError> {
+        use arboard::SetExtWindows;
+        self.inner
+            .set()
+            .exclude_from_cloud()
+            .html(html, Some(text))
+            .map_err(map_error)
+    }
+
+    #[cfg(windows)]
     fn read_image(&mut self) -> Result<crate::picture::Picture, ClipboardError> {
         let img = self.inner.get_image().map_err(|e| match map_error(e) {
             ClipboardError::Empty => ClipboardError::NoImage,
@@ -103,6 +121,22 @@ mod tests {
         let saved = cb.read_text().ok();
         cb.write_text_no_cloud("pv16-no-cloud ไทย").unwrap();
         assert_eq!(cb.read_text().unwrap(), "pv16-no-cloud ไทย");
+        if let Some(prev) = saved {
+            let _ = cb.write_text(&prev);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "overwrites the real system clipboard; run with cargo test -- --ignored"]
+    fn system_clipboard_html_round_trip() {
+        let mut cb = SystemClipboard::new().unwrap();
+        let saved = cb.read_text().ok();
+        cb.write_html("<p><b>ไทย</b></p>", "ไทย").unwrap();
+        assert!(cb.read_html().unwrap().contains("<p><b>ไทย</b></p>"));
+        assert_eq!(cb.read_text().unwrap(), "ไทย");
+        cb.write_text("plain").unwrap();
+        assert_eq!(cb.read_html(), Err(ClipboardError::Empty));
         if let Some(prev) = saved {
             let _ = cb.write_text(&prev);
         }

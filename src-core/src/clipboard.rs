@@ -17,6 +17,14 @@ pub trait Clipboard {
     fn write_image(&mut self, _picture: &Picture) -> Result<(), ClipboardError> {
         Err(ClipboardError::NotSupported)
     }
+
+    fn read_html(&mut self) -> Result<String, ClipboardError> {
+        Err(ClipboardError::NotSupported)
+    }
+
+    fn write_html(&mut self, _html: &str, _text: &str) -> Result<(), ClipboardError> {
+        Err(ClipboardError::NotSupported)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +127,7 @@ pub(crate) const SAMPLES: &[&str] = &[
 pub struct MemoryClipboard {
     text: Option<String>,
     image: Option<Picture>,
+    html: Option<String>,
 }
 
 #[cfg(test)]
@@ -129,6 +138,17 @@ impl Clipboard for MemoryClipboard {
 
     fn write_text(&mut self, text: &str) -> Result<(), ClipboardError> {
         self.text = Some(text.to_owned());
+        self.html = None;
+        Ok(())
+    }
+
+    fn read_html(&mut self) -> Result<String, ClipboardError> {
+        self.html.clone().ok_or(ClipboardError::Empty)
+    }
+
+    fn write_html(&mut self, html: &str, text: &str) -> Result<(), ClipboardError> {
+        self.write_text(text)?;
+        self.html = Some(html.to_owned());
         Ok(())
     }
 
@@ -153,6 +173,17 @@ mod tests {
             cb.write_text(s).unwrap();
             assert_eq!(cb.read_text().unwrap(), *s);
         }
+    }
+
+    #[test]
+    fn memory_clipboard_round_trips_html() {
+        let mut cb = MemoryClipboard::default();
+        assert_eq!(cb.read_html(), Err(ClipboardError::Empty));
+        cb.write_html("<b>a</b>", "a").unwrap();
+        assert_eq!(cb.read_html().unwrap(), "<b>a</b>");
+        assert_eq!(cb.read_text().unwrap(), "a");
+        cb.write_text("b").unwrap();
+        assert_eq!(cb.read_html(), Err(ClipboardError::Empty));
     }
 
     #[test]

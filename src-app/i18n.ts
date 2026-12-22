@@ -86,6 +86,10 @@ const th = {
   sendTo: (name: string) => `ส่งไปยัง ${name}`,
   sendImage: "ส่งภาพ",
   sendImageTo: (name: string) => `ส่งภาพจากคลิปบอร์ดไปยัง ${name}`,
+  sendRich: "คงรูปแบบ",
+  sendRichTo: (name: string) => `ส่งแบบคงรูปแบบจากคลิปบอร์ดไปยัง ${name}`,
+  sentPlain: "ส่งเป็นข้อความล้วน เพราะคงรูปแบบไม่ได้",
+  links: (count: number) => `ลิงก์ ${count} รายการ`,
   images: "ภาพที่ได้รับ (เฉพาะรอบนี้)",
   imageFrom: (name: string) => `ภาพจาก ${name}`,
   copyImageFrom: (name: string) => `คัดลอกภาพจาก ${name}`,
@@ -152,6 +156,13 @@ const th = {
     "favorite limit": "รายการโปรดเต็ม 50 รายการ",
     "invalid language": "ภาษาไม่ถูกต้อง",
     "images are not sent to a web browser": "ส่งภาพไปยังเว็บเบราว์เซอร์ไม่ได้",
+    "formatted text is not sent to a web browser":
+      "ส่งแบบคงรูปแบบไปยังเว็บเบราว์เซอร์ไม่ได้",
+    "device does not support formatted text":
+      "อุปกรณ์ปลายทางยังรับแบบคงรูปแบบไม่ได้ กดส่งแทนได้",
+    "device has no room for the text":
+      "อุปกรณ์ปลายทางไม่มีที่ว่างสำหรับข้อความนี้ ให้ลบรายการที่ปลายทางก่อน",
+    "formatted text refused": "อุปกรณ์ปลายทางไม่รับรูปแบบนี้ กดส่งแทนได้",
   } as Record<string, string>,
   pairErrors: {
     "key store unavailable": "ใช้การจับคู่ไม่ได้: เข้าถึงที่เก็บกุญแจไม่ได้",
@@ -273,6 +284,10 @@ const en: Messages = {
   sendTo: (name) => `Send to ${name}`,
   sendImage: "Image",
   sendImageTo: (name) => `Send clipboard image to ${name}`,
+  sendRich: "Keep format",
+  sendRichTo: (name) => `Send clipboard with its format to ${name}`,
+  sentPlain: "Sent as plain text because the format could not be kept",
+  links: (count) => `${count} links`,
   images: "Received images (this session only)",
   imageFrom: (name) => `Image from ${name}`,
   copyImageFrom: (name) => `Copy image from ${name}`,
@@ -343,6 +358,14 @@ const en: Messages = {
     "invalid language": "Unsupported language",
     "images are not sent to a web browser":
       "Images can't be sent to a web browser",
+    "formatted text is not sent to a web browser":
+      "Formatted text can't be sent to a web browser",
+    "device does not support formatted text":
+      "The other device cannot receive formatted text yet. Use Send instead.",
+    "device has no room for the text":
+      "The other device has no room for this text. Remove items there first.",
+    "formatted text refused":
+      "The other device refused this format. Use Send instead.",
   },
   pairErrors: {
     "key store unavailable": "Pairing unavailable: can't open the key store",

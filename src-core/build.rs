@@ -40,6 +40,8 @@ fn main() {
             "image_preview",
             "copy_image",
             "remove_image",
+            "send_rich",
+            "copy_incoming",
         ]),
     ))
     .expect("failed to run tauri-build");

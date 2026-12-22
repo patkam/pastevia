@@ -1,11 +1,13 @@
 use serde::{Serialize, Serializer};
 
 pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+pub const MAX_RICH_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mime {
     Png,
     Jpeg,
+    Rich,
 }
 
 impl Mime {
@@ -13,6 +15,7 @@ impl Mime {
         match s {
             "image/png" => Some(Mime::Png),
             "image/jpeg" => Some(Mime::Jpeg),
+            "application/vnd.pastevia.rich+json" => Some(Mime::Rich),
             _ => None,
         }
     }
@@ -21,13 +24,14 @@ impl Mime {
         match self {
             Mime::Png => "image/png",
             Mime::Jpeg => "image/jpeg",
+            Mime::Rich => "application/vnd.pastevia.rich+json",
         }
     }
 
-    pub fn magic(self) -> &'static [u8] {
+    pub fn max_bytes(self) -> usize {
         match self {
-            Mime::Png => b"\x89PNG\r\n\x1a\n",
-            Mime::Jpeg => &[0xFF, 0xD8, 0xFF],
+            Mime::Png | Mime::Jpeg => MAX_IMAGE_BYTES,
+            Mime::Rich => MAX_RICH_BYTES,
         }
     }
 }

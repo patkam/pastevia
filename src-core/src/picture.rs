@@ -7,10 +7,11 @@ use crate::protocol::Reason;
 pub use pastevia_proto::{MAX_IMAGE_BYTES, Mime};
 pub const MAX_PIXELS: u64 = 40_000_000;
 
-fn image_format(mime: Mime) -> ImageFormat {
+fn image_format(mime: Mime) -> Option<(ImageFormat, &'static [u8])> {
     match mime {
-        Mime::Png => ImageFormat::Png,
-        Mime::Jpeg => ImageFormat::Jpeg,
+        Mime::Png => Some((ImageFormat::Png, b"\x89PNG\r\n\x1a\n")),
+        Mime::Jpeg => Some((ImageFormat::Jpeg, &[0xFF, 0xD8, 0xFF])),
+        Mime::Rich => None,
     }
 }
 
@@ -36,16 +37,17 @@ impl std::fmt::Debug for Picture {
 impl Picture {
     pub fn check(mime: &str, bytes: Vec<u8>) -> Result<Picture, Reason> {
         let mime = Mime::parse(mime).ok_or(Reason::UnsupportedMime)?;
+        let (format, magic) = image_format(mime).ok_or(Reason::UnsupportedMime)?;
         if bytes.is_empty() {
             return Err(Reason::Malformed);
         }
         if bytes.len() > MAX_IMAGE_BYTES {
             return Err(Reason::TooLarge);
         }
-        if !bytes.starts_with(mime.magic()) {
+        if !bytes.starts_with(magic) {
             return Err(Reason::UnsupportedMime);
         }
-        let (width, height) = ImageReader::with_format(Cursor::new(&bytes), image_format(mime))
+        let (width, height) = ImageReader::with_format(Cursor::new(&bytes), format)
             .into_dimensions()
             .map_err(|_| Reason::Malformed)?;
         if u64::from(width) * u64::from(height) > MAX_PIXELS {
@@ -60,7 +62,8 @@ impl Picture {
     }
 
     pub fn rgba(&self) -> Result<(u32, u32, Vec<u8>), Reason> {
-        let img = ImageReader::with_format(Cursor::new(&self.bytes), image_format(self.mime))
+        let (format, _) = image_format(self.mime).ok_or(Reason::UnsupportedMime)?;
+        let img = ImageReader::with_format(Cursor::new(&self.bytes), format)
             .decode()
             .map_err(|_| Reason::Malformed)?
             .to_rgba8();
@@ -223,5 +226,11 @@ mod tests {
             serde_json::to_string(&Mime::Jpeg).unwrap(),
             "\"image/jpeg\""
         );
+    }
+
+    #[test]
+    fn rich_mime_is_not_a_picture() {
+        let r = Picture::check(Mime::Rich.as_str(), b"{}".to_vec());
+        assert_eq!(r, Err(Reason::UnsupportedMime));
     }
 }

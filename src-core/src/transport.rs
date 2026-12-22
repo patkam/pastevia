@@ -4,11 +4,12 @@ use std::fmt;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use pastevia_rich::Doc;
 use tokio::sync::{Notify, mpsc};
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
-use crate::budget::{Charge, Space};
+use crate::budget::{Charge, RICH_CHARGE, Space};
 use crate::picture::{Mime, Picture};
 use crate::protocol::{Body, Envelope, MAX_TEXT_BYTES, Reason};
 
@@ -262,6 +263,11 @@ pub enum Delivery {
         picture: Picture,
         charge: Charge,
     },
+    Rich {
+        id: Uuid,
+        doc: Doc,
+        charge: Charge,
+    },
 }
 
 impl fmt::Debug for Delivery {
@@ -277,6 +283,11 @@ impl fmt::Debug for Delivery {
                 .field("id", id)
                 .field("picture", picture)
                 .finish(),
+            Delivery::Rich { id, doc, .. } => f
+                .debug_struct("Rich")
+                .field("id", id)
+                .field("doc", doc)
+                .finish(),
         }
     }
 }
@@ -286,7 +297,7 @@ impl Delivery {
     pub(crate) fn text(&self) -> &str {
         match self {
             Delivery::Text { text, .. } => text,
-            Delivery::Image { .. } => panic!("not text"),
+            _ => panic!("not text"),
         }
     }
 }
@@ -313,7 +324,7 @@ struct Assembly {
 enum Step {
     More,
     Duplicate,
-    Done(Picture, Charge),
+    Done(Delivery),
 }
 
 fn buffer(size: u64) -> Option<Vec<u8>> {
@@ -331,7 +342,11 @@ fn assemble(
         Some(a) => a,
         None if c.index == 0 => {
             let full = (c.transfer_id, Reason::TooLarge);
-            let held = match reserve(c.transfer_id, c.size) {
+            let need = match c.mime {
+                Mime::Rich => RICH_CHARGE,
+                Mime::Png | Mime::Jpeg => c.size,
+            };
+            let held = match reserve(c.transfer_id, need) {
                 Space::Charged(charge) => Some((buffer(c.size).ok_or(full)?, charge)),
                 Space::Duplicate => None,
                 Space::Full => return Err(full),
@@ -362,10 +377,20 @@ fn assemble(
     let Some((buf, charge)) = open.take().and_then(|a| a.held) else {
         return Ok(Step::Duplicate);
     };
-    match Picture::check(c.mime.as_str(), buf) {
-        Ok(picture) => Ok(Step::Done(picture, charge)),
-        Err(reason) => Err((c.transfer_id, reason)),
-    }
+    let id = c.transfer_id;
+    let delivery = match c.mime {
+        Mime::Rich => pastevia_rich::parse(&buf)
+            .map(|doc| Delivery::Rich { id, doc, charge })
+            .map_err(|_| Reason::Malformed),
+        Mime::Png | Mime::Jpeg => {
+            Picture::check(c.mime.as_str(), buf).map(|picture| Delivery::Image {
+                id,
+                picture,
+                charge,
+            })
+        }
+    };
+    delivery.map(Step::Done).map_err(|reason| (id, reason))
 }
 
 pub async fn run_receiver<L: Link>(
@@ -456,13 +481,9 @@ async fn receive<L: Link>(
                     Ok(Step::Duplicate) => Body::Ack {
                         message_id: transfer_id,
                     },
-                    Ok(Step::Done(picture, charge)) => {
+                    Ok(Step::Done(delivery)) => {
                         delivered
-                            .send(Delivery::Image {
-                                id: transfer_id,
-                                picture,
-                                charge,
-                            })
+                            .send(delivery)
                             .await
                             .map_err(|_| TransportError::Closed)?;
                         Body::Ack {
@@ -969,7 +990,7 @@ pub(crate) mod tests {
         let (tx, mut rx) = mpsc::channel(4);
         let pic = noisy_png(200, 200);
         let t = Uuid::new_v4();
-        let list = chunks(PEER, 1, t, &pic);
+        let list = chunks(PEER, 1, t, Mime::Png, &pic.bytes);
         assert!(list.len() >= 3);
         with_receiver(link, tx, async {
             peer.greet().await;
@@ -997,7 +1018,7 @@ pub(crate) mod tests {
         let t = Uuid::new_v4();
         with_receiver(link, tx, async {
             peer.greet().await;
-            peer.send(chunks(PEER, 1, t, &pic).remove(0));
+            peer.send(chunks(PEER, 1, t, Mime::Png, &pic.bytes).remove(0));
             assert!(matches!(rx.recv().await.unwrap(), Delivery::Image { id, .. } if id == t));
             assert_eq!(peer.next().await.body, Body::Ack { message_id: t });
             peer.reply(Body::ClipboardSync {
@@ -1033,7 +1054,7 @@ pub(crate) mod tests {
     #[tokio::test(start_paused = true)]
     async fn out_of_order_chunk_rejects_and_closes() {
         let t = Uuid::new_v4();
-        let list = chunks(PEER, 1, t, &noisy_png(200, 200));
+        let list = chunks(PEER, 1, t, Mime::Png, &noisy_png(200, 200).bytes);
         let (e, replies, got) = refused(vec![list[0].clone(), list[2].clone()]).await;
         assert_eq!(e, TransportError::Rejected(Reason::Malformed));
         assert_eq!(replies, [Body::Hello, reject(t, Reason::Malformed)]);
@@ -1044,8 +1065,8 @@ pub(crate) mod tests {
     async fn changed_transfer_id_rejects() {
         let pic = noisy_png(200, 200);
         let t = Uuid::new_v4();
-        let a = chunks(PEER, 1, t, &pic);
-        let b = chunks(PEER, 1, Uuid::new_v4(), &pic);
+        let a = chunks(PEER, 1, t, Mime::Png, &pic.bytes);
+        let b = chunks(PEER, 1, Uuid::new_v4(), Mime::Png, &pic.bytes);
         let (e, replies, got) = refused(vec![a[0].clone(), b[1].clone()]).await;
         assert_eq!(e, TransportError::Rejected(Reason::Malformed));
         assert_eq!(replies, [Body::Hello, reject(t, Reason::Malformed)]);
@@ -1055,7 +1076,7 @@ pub(crate) mod tests {
     #[tokio::test(start_paused = true)]
     async fn second_index_zero_rejects() {
         let t = Uuid::new_v4();
-        let list = chunks(PEER, 1, t, &noisy_png(200, 200));
+        let list = chunks(PEER, 1, t, Mime::Png, &noisy_png(200, 200).bytes);
         let (e, replies, _) = refused(vec![list[0].clone(), list[0].clone()]).await;
         assert_eq!(e, TransportError::Rejected(Reason::Malformed));
         assert_eq!(replies, [Body::Hello, reject(t, Reason::Malformed)]);
@@ -1064,7 +1085,7 @@ pub(crate) mod tests {
     #[tokio::test(start_paused = true)]
     async fn chunk_without_start_rejects() {
         let t = Uuid::new_v4();
-        let list = chunks(PEER, 1, t, &noisy_png(200, 200));
+        let list = chunks(PEER, 1, t, Mime::Png, &noisy_png(200, 200).bytes);
         let (e, replies, _) = refused(vec![list[1].clone()]).await;
         assert_eq!(e, TransportError::Rejected(Reason::Malformed));
         assert_eq!(replies, [Body::Hello, reject(t, Reason::Malformed)]);
@@ -1073,7 +1094,7 @@ pub(crate) mod tests {
     #[tokio::test(start_paused = true)]
     async fn changed_mime_or_size_rejects() {
         let t = Uuid::new_v4();
-        let list = chunks(PEER, 1, t, &noisy_png(200, 200));
+        let list = chunks(PEER, 1, t, Mime::Png, &noisy_png(200, 200).bytes);
         let mut second = list[1].clone();
         if let Body::ClipboardChunk { mime, .. } = &mut second.body {
             *mime = Mime::Jpeg;
@@ -1091,7 +1112,7 @@ pub(crate) mod tests {
             height: 1,
         };
         let t = Uuid::new_v4();
-        let (e, replies, got) = refused(chunks(PEER, 1, t, &fake)).await;
+        let (e, replies, got) = refused(chunks(PEER, 1, t, Mime::Png, &fake.bytes)).await;
         assert_eq!(e, TransportError::Rejected(Reason::UnsupportedMime));
         assert_eq!(replies, [Body::Hello, reject(t, Reason::UnsupportedMime)]);
         assert!(!got);
@@ -1102,7 +1123,16 @@ pub(crate) mod tests {
         let (link, peer) = pair();
         let (tx, mut rx) = mpsc::channel(4);
         peer.reply(Body::Hello);
-        peer.send(chunks(PEER, 1, Uuid::new_v4(), &noisy_png(200, 200)).remove(0));
+        peer.send(
+            chunks(
+                PEER,
+                1,
+                Uuid::new_v4(),
+                Mime::Png,
+                &noisy_png(200, 200).bytes,
+            )
+            .remove(0),
+        );
         let e = run_receiver(link, ID, &Config::default(), space, tx).await;
         assert_eq!(e, TransportError::Timeout);
         assert!(rx.try_recv().is_err());
@@ -1114,7 +1144,16 @@ pub(crate) mod tests {
         let (link, peer) = pair();
         let (tx, _rx) = mpsc::channel(4);
         peer.reply(Body::Hello);
-        peer.send(chunks(PEER, 1, Uuid::new_v4(), &noisy_png(200, 200)).remove(0));
+        peer.send(
+            chunks(
+                PEER,
+                1,
+                Uuid::new_v4(),
+                Mime::Png,
+                &noisy_png(200, 200).bytes,
+            )
+            .remove(0),
+        );
         let pinger = tokio::spawn(async move {
             for _ in 0..30 {
                 sleep(Duration::from_secs(10)).await;
@@ -1154,7 +1193,7 @@ pub(crate) mod tests {
         let (tx, mut rx) = mpsc::channel(4);
         let t = Uuid::new_v4();
         peer.reply(Body::Hello);
-        peer.send(chunks(PEER, 1, t, &noisy_png(200, 200)).remove(0));
+        peer.send(chunks(PEER, 1, t, Mime::Png, &noisy_png(200, 200).bytes).remove(0));
         let e = run_receiver(link, ID, &Config::default(), |_, _| Space::Full, tx).await;
         assert_eq!(e, TransportError::Rejected(Reason::TooLarge));
         assert_eq!(peer.next().await.body, Body::Hello);
@@ -1168,7 +1207,13 @@ pub(crate) mod tests {
         let fp = Fingerprint([1; 32]);
         let (link, peer) = pair();
         let (tx, _rx) = mpsc::channel(4);
-        let list = chunks(PEER, 1, Uuid::new_v4(), &noisy_png(200, 200));
+        let list = chunks(
+            PEER,
+            1,
+            Uuid::new_v4(),
+            Mime::Png,
+            &noisy_png(200, 200).bytes,
+        );
         peer.reply(Body::Hello);
         peer.send(list[0].clone());
         peer.send(list[2].clone());
@@ -1227,7 +1272,14 @@ pub(crate) mod tests {
     }
 
     fn first_chunk() -> Envelope {
-        chunks(PEER, 1, Uuid::new_v4(), &noisy_png(200, 200)).remove(0)
+        chunks(
+            PEER,
+            1,
+            Uuid::new_v4(),
+            Mime::Png,
+            &noisy_png(200, 200).bytes,
+        )
+        .remove(0)
     }
 
     const NEVER: Duration = Duration::from_secs(1_000_000);
@@ -1268,5 +1320,69 @@ pub(crate) mod tests {
             charge: fresh(1).unwrap(),
         };
         assert!(format!("{i:?}").contains("Picture"));
+    }
+
+    const RICH: &[u8] = br#"{"v":1,"blocks":[{"kind":"p","runs":[{"text":"a","b":true}]}]}"#;
+
+    #[tokio::test(start_paused = true)]
+    async fn rich_transfer_is_delivered_and_acked() {
+        let (link, mut peer) = pair();
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut bytes = RICH.to_vec();
+        bytes.resize(crate::protocol::CHUNK_BYTES + 1, b' ');
+        let t = Uuid::new_v4();
+        with_receiver(link, tx, async {
+            peer.greet().await;
+            for e in chunks(PEER, 1, t, Mime::Rich, &bytes) {
+                peer.send(e);
+            }
+            let Some(d @ Delivery::Rich { .. }) = rx.recv().await else {
+                panic!("no rich text");
+            };
+            assert!(!format!("{d:?}").contains("\"a\""));
+            let Delivery::Rich { id, doc, .. } = d else {
+                unreachable!();
+            };
+            assert_eq!(id, t);
+            assert_eq!(doc.html().as_deref(), Some("<p><b>a</b></p>"));
+            assert_eq!(peer.next().await.body, Body::Ack { message_id: t });
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bad_rich_transfer_is_malformed_and_returns_its_charge() {
+        let (link, mut peer) = pair();
+        let (tx, mut rx) = mpsc::channel(4);
+        let budget = Arc::new(Budget::default());
+        let from = Fingerprint([1; 32]);
+        let t = Uuid::new_v4();
+        peer.reply(Body::Hello);
+        peer.send(chunks(PEER, 1, t, Mime::Rich, b"<b>html</b>").remove(0));
+        let store = Arc::clone(&budget);
+        let reserve = move |_, size| store.charge(from, size).into();
+        let e = run_receiver(link, ID, &Config::default(), reserve, tx).await;
+        assert_eq!(e, TransportError::Rejected(Reason::Malformed));
+        assert_eq!(peer.next().await.body, Body::Hello);
+        assert_eq!(peer.next().await.body, reject(t, Reason::Malformed));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(budget.short(from, PEER_BYTES), 0);
+    }
+
+    #[test]
+    fn rich_transfer_charges_3_mib() {
+        let first = Chunk {
+            transfer_id: Uuid::nil(),
+            index: 0,
+            count: 1,
+            mime: Mime::Rich,
+            size: RICH.len() as u64,
+            data: RICH.to_vec(),
+        };
+        let Ok(Step::Done(Delivery::Rich { charge, .. })) = assemble(&mut None, first, &space)
+        else {
+            panic!("not delivered");
+        };
+        assert_eq!(charge.size(), 3 * 1024 * 1024);
     }
 }
