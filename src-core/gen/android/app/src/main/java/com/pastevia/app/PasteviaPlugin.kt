@@ -63,6 +63,15 @@ class PasteviaPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Command
+    fun readTextForSync(invoke: Invoke) {
+        try {
+            invoke.resolve(JSObject().put("text", clipboard.readForSync()))
+        } catch (e: Exception) {
+            invoke.reject("unavailable")
+        }
+    }
+
+    @Command
     fun writeText(invoke: Invoke) {
         try {
             clipboard.write(invoke.parseArgs(WriteTextArgs::class.java).text)

@@ -302,7 +302,7 @@ function App() {
         </header>
 
         {view === "send" && (
-          <div className="grid flex-1 content-start md:grid-cols-[3fr_2fr] md:content-stretch">
+          <div className="grid flex-1 grid-cols-1 content-start md:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] md:content-stretch">
             <div className="flex flex-col gap-6 bg-card p-6 md:border-r">
               <div className="flex flex-col gap-2">
                 <label htmlFor="clip-text" className="text-sm font-semibold">
@@ -382,7 +382,7 @@ function App() {
         )}
 
         {view === "devices" && (
-          <div className="grid flex-1 content-start md:grid-cols-2 md:content-stretch">
+          <div className="grid flex-1 grid-cols-1 content-start md:grid-cols-2 md:content-stretch">
             <div className="flex flex-col gap-8 bg-card p-6 md:border-r">
               <PairingPanel
                 pairing={pairing}

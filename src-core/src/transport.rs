@@ -1438,6 +1438,30 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn file_cut_off_midway_leaves_nothing() {
+        let budget = Arc::new(Budget::default());
+        let fp = Fingerprint([1; 32]);
+        let (link, peer) = pair();
+        let (tx, mut rx) = mpsc::channel(4);
+        let bytes = crate::files::pack("a.bin", &[7; 200_000]);
+        let list = chunks(PEER, 1, Uuid::new_v4(), Mime::File, &bytes);
+        peer.reply(Body::Hello);
+        for chunk in &list[..list.len() - 1] {
+            peer.send(chunk.clone());
+        }
+        drop(peer);
+        let taken = std::sync::atomic::AtomicU64::new(0);
+        let reserve = |_, _, n| {
+            taken.fetch_add(n, std::sync::atomic::Ordering::SeqCst);
+            budget.charge(fp, n).into()
+        };
+        run_receiver(link, ID, &Config::default(), reserve, tx).await;
+        assert_eq!(taken.into_inner(), bytes.len() as u64);
+        assert!(rx.try_recv().is_err());
+        assert!(budget.charge(fp, PEER_BYTES).is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn unsupported_file_is_refused() {
         let (link, mut peer) = pair();
         let (tx, mut rx) = mpsc::channel(4);

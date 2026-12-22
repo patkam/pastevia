@@ -95,6 +95,26 @@ async fn text_reaches_a_desktop_and_is_acked() {
 }
 
 #[tokio::test]
+async fn text_misrouted_to_another_pinned_device_is_refused() {
+    local(async {
+        let sw = Switch::default();
+        let web_id = Identity::generate();
+        let pin = [(web_id.fingerprint(), "browser", Kind::Web)];
+        let mut a = sw.desktop(&pin).await;
+        let mut b = sw.desktop(&pin).await;
+        let web = sw.web(web_id, &[(a.fp, "a"), (b.fp, "b")]);
+        web.login().await;
+        sw.swap(a.fp, b.fp);
+        assert_eq!(
+            web.session.send_text(a.fp, THAI.into()).await,
+            Err("device not trusted")
+        );
+        assert!(a.nothing() && b.nothing());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn finished_sends_free_their_slots() {
     local(async {
         let sw = Switch::default();

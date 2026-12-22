@@ -71,13 +71,24 @@ impl Peers {
         })
     }
 
-    pub fn add(&self, peer: Peer) -> Result<(), PeersError> {
+    pub fn add(&self, peer: Peer) -> Result<Option<Peer>, PeersError> {
         if !valid_name(&peer.name) {
             return Err(PeersError::Invalid);
         }
         self.change(|list| {
-            list.retain(|p| p.fingerprint != peer.fingerprint);
+            let at = list.iter().position(|p| p.fingerprint == peer.fingerprint);
+            let old = at.map(|at| list.remove(at));
             list.push(peer);
+            old
+        })
+    }
+
+    pub fn undo_add(&self, fp: &Fingerprint, old: Option<Peer>) -> Result<(), PeersError> {
+        self.change(|list| {
+            if let Some(at) = list.iter().position(|p| p.fingerprint == *fp) {
+                list.remove(at);
+                list.extend(old);
+            }
         })
     }
 
@@ -208,6 +219,23 @@ mod tests {
             name: name.to_owned(),
             kind: Kind::Web,
         }
+    }
+
+    #[test]
+    fn undo_add_brings_back_the_old_entry_unless_revoked() {
+        let peers = Peers::load(temp_dir().join("peers.json")).unwrap();
+        let new = peer("new");
+        let old = web(new.fingerprint, "old");
+        assert_eq!(peers.add(old.clone()), Ok(None));
+        assert_eq!(peers.add(new.clone()), Ok(Some(old.clone())));
+        peers.undo_add(&new.fingerprint, Some(old.clone())).unwrap();
+        assert_eq!(peers.list(), std::slice::from_ref(&old));
+        peers.revoke(&new.fingerprint).unwrap();
+        peers.undo_add(&new.fingerprint, Some(old)).unwrap();
+        assert!(peers.list().is_empty());
+        peers.add(new.clone()).unwrap();
+        peers.undo_add(&new.fingerprint, None).unwrap();
+        assert!(peers.list().is_empty());
     }
 
     #[test]

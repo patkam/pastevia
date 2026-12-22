@@ -1,5 +1,6 @@
 use std::fmt;
 use std::net::SocketAddr;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use ring::digest::{SHA256, digest};
@@ -8,8 +9,8 @@ use ring::rand::{SecureRandom, SystemRandom};
 use tokio::time::timeout;
 
 use super::{
-    Config, Fingerprint, Identity, PairingLink, PairingListener, Peer, Peers, TransportError,
-    dial_pairing,
+    Config, Fingerprint, Identity, PairingLink, PairingListener, Peer, Peers, PeersError,
+    TransportError, dial_pairing,
 };
 pub use pastevia_proto::pairing::PairError;
 use pastevia_proto::pairing::{Msg, checked, read_msg, write_msg};
@@ -142,8 +143,9 @@ pub async fn connect(
         .await
         .map_err(PairError::Transport)?;
     let fp = link.peer_fingerprint();
-    let exchange = initiate(&mut link, name, confirm, peers);
-    guarded(fp, peers, PAIR_TIMEOUT, exchange).await
+    let trial = Trial::new(peers);
+    let exchange = initiate(&mut link, name, confirm, &trial);
+    guarded(fp, &trial, PAIR_TIMEOUT, exchange).await
 }
 
 pub async fn wait_qr(
@@ -185,8 +187,9 @@ pub async fn connect_qr(
     if fp != expect {
         return Err(PairError::Mismatch);
     }
-    let exchange = initiate_qr(&mut link, name, secret, confirm, peers);
-    guarded(fp, peers, PAIR_TIMEOUT, exchange).await
+    let trial = Trial::new(peers);
+    let exchange = initiate_qr(&mut link, name, secret, confirm, &trial);
+    guarded(fp, &trial, PAIR_TIMEOUT, exchange).await
 }
 
 async fn initiate_qr(
@@ -194,7 +197,7 @@ async fn initiate_qr(
     name: &str,
     secret: &QrSecret,
     confirm: &mut impl Confirm,
-    peers: &Peers,
+    trial: &Trial<'_>,
 ) -> Result<Peer, PairError> {
     let mac = proof(secret, &link.channel_binding());
     let hello = Msg::Proof {
@@ -206,7 +209,7 @@ async fn initiate_qr(
         return Err(PairError::Protocol);
     };
     let peer = checked(peer)?;
-    finish(link, None, peer, confirm, peers).await
+    finish(link, None, peer, confirm, trial).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -222,8 +225,9 @@ pub(crate) async fn wait_within(
 ) -> Result<Peer, PairError> {
     let mut link = accept_one(listener, cfg, arm).await?;
     let fp = link.peer_fingerprint();
-    let exchange = respond(&mut link, name, qr, confirm, peers);
-    guarded(fp, peers, limit, exchange).await
+    let trial = Trial::new(peers);
+    let exchange = respond(&mut link, name, qr, confirm, &trial);
+    guarded(fp, &trial, limit, exchange).await
 }
 
 async fn accept_one(
@@ -241,17 +245,43 @@ async fn accept_one(
     timeout(arm, first).await.map_err(|_| PairError::Expired)
 }
 
+struct Trial<'a> {
+    peers: &'a Peers,
+    replaced: OnceLock<Option<Peer>>,
+}
+
+impl<'a> Trial<'a> {
+    fn new(peers: &'a Peers) -> Self {
+        Self {
+            peers,
+            replaced: OnceLock::new(),
+        }
+    }
+
+    fn add(&self, peer: Peer) -> Result<(), PeersError> {
+        let old = self.peers.add(peer)?;
+        let _ = self.replaced.set(old);
+        Ok(())
+    }
+
+    fn undo(&self, fp: &Fingerprint) -> Result<(), PeersError> {
+        match self.replaced.get() {
+            Some(old) => self.peers.undo_add(fp, old.clone()),
+            None => Ok(()),
+        }
+    }
+}
+
 async fn guarded(
     fp: Fingerprint,
-    peers: &Peers,
+    trial: &Trial<'_>,
     limit: Duration,
     exchange: impl Future<Output = Result<Peer, PairError>>,
 ) -> Result<Peer, PairError> {
-    let was_paired = peers.contains(&fp);
     let r = timeout(limit, exchange)
         .await
         .unwrap_or(Err(PairError::Timeout));
-    if r.is_err() && !was_paired && peers.revoke(&fp).is_err() {
+    if r.is_err() && trial.undo(&fp).is_err() {
         return Err(PairError::Store);
     }
     r
@@ -261,7 +291,7 @@ async fn initiate(
     link: &mut PairingLink,
     name: &str,
     confirm: &mut impl Confirm,
-    peers: &Peers,
+    trial: &Trial<'_>,
 ) -> Result<Peer, PairError> {
     let binding = link.channel_binding();
     let ni = nonce()?;
@@ -279,7 +309,7 @@ async fn initiate(
     };
     let peer = checked(peer)?;
     write_msg(&mut link.stream, &Msg::Reveal { nonce: ni }).await?;
-    finish(link, Some(code(&binding, &ni, &nr)), peer, confirm, peers).await
+    finish(link, Some(code(&binding, &ni, &nr)), peer, confirm, trial).await
 }
 
 async fn respond(
@@ -287,7 +317,7 @@ async fn respond(
     name: &str,
     qr: Option<&QrSecret>,
     confirm: &mut impl Confirm,
-    peers: &Peers,
+    trial: &Trial<'_>,
 ) -> Result<Peer, PairError> {
     let binding = link.channel_binding();
     let (peer, c) = match read_msg(&mut link.stream).await? {
@@ -302,7 +332,7 @@ async fn respond(
                 name: name.to_owned(),
             };
             write_msg(&mut link.stream, &ready).await?;
-            return finish(link, None, peer, confirm, peers).await;
+            return finish(link, None, peer, confirm, trial).await;
         }
         _ => return Err(PairError::Protocol),
     };
@@ -319,7 +349,7 @@ async fn respond(
     if commit(&binding, &ni) != c {
         return Err(PairError::Protocol);
     }
-    finish(link, Some(code(&binding, &ni, &nr)), peer, confirm, peers).await
+    finish(link, Some(code(&binding, &ni, &nr)), peer, confirm, trial).await
 }
 
 async fn finish(
@@ -327,7 +357,7 @@ async fn finish(
     code: Option<Code>,
     peer_name: String,
     confirm: &mut impl Confirm,
-    peers: &Peers,
+    trial: &Trial<'_>,
 ) -> Result<Peer, PairError> {
     let peer = Peer {
         fingerprint: link.peer_fingerprint(),
@@ -335,7 +365,7 @@ async fn finish(
         kind: crate::transport::Kind::App,
     };
     let accepted = confirm.confirm(code, &peer.name).await;
-    if accepted && peers.add(peer.clone()).is_err() {
+    if accepted && trial.add(peer.clone()).is_err() {
         let no = Msg::Confirm { accepted: false };
         if write_msg(&mut link.stream, &no).await.is_ok() {
             let _ = read_msg(&mut link.stream).await;
@@ -626,6 +656,58 @@ mod tests {
         assert!(pa.contains(&b.fingerprint()));
     }
 
+    struct RevokeThenAccept<'a>(&'a Peers, Fingerprint);
+
+    impl Confirm for RevokeThenAccept<'_> {
+        async fn confirm(&mut self, _: Option<Code>, _: &str) -> bool {
+            self.0.revoke(&self.1).unwrap();
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn revoke_during_repair_then_reject_leaves_no_pin() {
+        let (b, l, addr) = armed().await;
+        let a = Identity::generate();
+        let (pa, pb) = (store(), store());
+        pa.add(Peer {
+            fingerprint: b.fingerprint(),
+            name: "old".to_owned(),
+            kind: crate::transport::Kind::App,
+        })
+        .unwrap();
+        let mut ma = RevokeThenAccept(&pa, b.fingerprint());
+        let mut mb = Mock::new(false);
+        let cfg = Config::default();
+        let (ra, _) = tokio::join!(
+            connect(addr, &a, "a", &mut ma, &pa, &cfg),
+            wait(l, "b", &mut mb, &pb, &cfg)
+        );
+        assert_eq!(ra.err(), Some(PairError::Rejected));
+        assert!(pa.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn rejected_repair_restores_name_and_kind() {
+        let (b, l, addr) = armed().await;
+        let a = Identity::generate();
+        let (pa, pb) = (store(), store());
+        let old = Peer {
+            fingerprint: b.fingerprint(),
+            name: "Chrome".to_owned(),
+            kind: crate::transport::Kind::Web,
+        };
+        pa.add(old.clone()).unwrap();
+        let (mut ma, mut mb) = (Mock::new(true), Mock::new(false));
+        let cfg = Config::default();
+        let (ra, _) = tokio::join!(
+            connect(addr, &a, "a", &mut ma, &pa, &cfg),
+            wait(l, "b", &mut mb, &pb, &cfg)
+        );
+        assert_eq!(ra.err(), Some(PairError::Rejected));
+        assert_eq!(pa.list(), [old]);
+    }
+
     #[tokio::test]
     async fn mitm_codes_differ() {
         let cfg = Config::default();
@@ -801,18 +883,18 @@ mod tests {
         let d = dir();
         let peers = Peers::load(d.join("peers.json")).unwrap();
         let fp = Identity::generate().fingerprint();
-        let (p, gone) = (peers.clone(), d.clone());
-        let exchange = async move {
+        let trial = Trial::new(&peers);
+        let exchange = async {
             let fresh = Peer {
                 fingerprint: fp,
                 name: "x".to_owned(),
                 kind: crate::transport::Kind::App,
             };
-            p.add(fresh).unwrap();
-            std::fs::remove_dir_all(&gone).unwrap();
+            trial.add(fresh).unwrap();
+            std::fs::remove_dir_all(&d).unwrap();
             Err(PairError::Rejected)
         };
-        let r = guarded(fp, &peers, SHORT, exchange).await;
+        let r = guarded(fp, &trial, SHORT, exchange).await;
         assert_eq!(r.err(), Some(PairError::Store));
     }
 

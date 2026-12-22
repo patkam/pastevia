@@ -90,6 +90,11 @@ impl AutoSync {
         send
     }
 
+    pub fn allows(&self, id: &str) -> bool {
+        let s = self.state();
+        s.on && !s.paused.contains(id)
+    }
+
     pub fn incoming(&self, from_id: &str, text: &str) -> bool {
         let mut s = self.state();
         let write = s.on

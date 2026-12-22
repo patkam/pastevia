@@ -673,9 +673,9 @@ fn sync_clipboard_now() -> Result<(), String> {
 #[tauri::command]
 async fn sync_clipboard_now(app: AppHandle) -> Result<(), String> {
     let queued = commands::queue_outgoing(&app.state::<Arc<AutoSync>>(), || {
-        commands::read_from(&mut clipboard::MobileClipboard(
-            app.state::<Bridge>().0.clone(),
-        ))
+        clipboard::MobileClipboard(app.state::<Bridge>().0.clone())
+            .read_for_sync()
+            .map_err(|e| e.to_string())
     })?;
     if let Some(text) = queued {
         app.state::<Outgoing>().0.send_replace(Some(text));
@@ -1092,11 +1092,19 @@ pub fn run() {
             }
             let images = Arc::new(Images::new(IMAGE_CAP));
             app.manage(Arc::clone(&images));
+            let current = Arc::clone(&autosync);
+            let peers = trust.as_ref().ok().map(|t| t.peers.clone());
+            let allowed = move |id: &str| {
+                current.allows(id)
+                    && peers
+                        .as_ref()
+                        .is_some_and(|p| commands::paired_id(p, id).is_ok())
+            };
             let sink = Arc::new(Sink::new(
                 Arc::clone(&inbox),
                 images,
                 Arc::clone(&autosync),
-                sync::serial_writer(synced_writer(app.handle())),
+                sync::serial_writer(allowed, synced_writer(app.handle())),
             ));
             let relay_control = Arc::new(RelayControl::new(saved.relay.clone()));
             let relay_links = Arc::new(RelayLinks::default());

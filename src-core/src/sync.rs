@@ -791,17 +791,29 @@ impl Seen {
     }
 }
 
-pub type Writer = Box<dyn Fn(&str) + Send + Sync>;
+pub type Writer = Box<dyn Fn(&str, &str) + Send + Sync>;
 
-pub fn serial_writer(write: impl Fn(&str) + Send + 'static) -> Writer {
-    let (tx, rx) = std::sync::mpsc::channel::<String>();
+pub fn serial_writer(
+    allowed: impl Fn(&str) -> bool + Send + 'static,
+    write: impl Fn(&str) + Send + 'static,
+) -> Writer {
+    let newest = Arc::new(Mutex::new(None::<(String, String)>));
+    let (wake, woken) = std::sync::mpsc::sync_channel::<()>(1);
+    let slot = Arc::clone(&newest);
     std::thread::spawn(move || {
-        for text in rx {
-            write(&text);
+        for () in woken {
+            let next = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+            if let Some((from_id, text)) = next
+                && allowed(&from_id)
+            {
+                write(&text);
+            }
         }
     });
-    Box::new(move |text| {
-        let _ = tx.send(text.to_owned());
+    Box::new(move |from_id, text| {
+        *newest.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((from_id.to_owned(), text.to_owned()));
+        let _ = wake.try_send(());
     })
 }
 
@@ -908,19 +920,15 @@ impl Sink {
     }
 
     pub fn accept(&self, from_name: &str, from_id: &str, id: Uuid, text: String) {
-        let fresh = self
-            .seen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(id);
-        if !fresh {
+        let mut one_at_a_time = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        if !one_at_a_time.insert(id) {
             return;
         }
-        let apply = self.autosync.incoming(from_id, &text);
-        self.inbox.push(from_name.to_owned(), text.clone());
-        if apply {
-            (self.write)(&text);
+        if self.autosync.incoming(from_id, &text) {
+            (self.write)(from_id, &text);
         }
+        drop(one_at_a_time);
+        self.inbox.push(from_name.to_owned(), text);
     }
 }
 
@@ -1153,7 +1161,7 @@ fn recording(on: bool) -> (Sink, Arc<Mutex<Vec<String>>>) {
         Arc::new(Inbox::new(INBOX_CAP)),
         Arc::new(Images::new(IMAGE_CAP)),
         autosync,
-        Box::new(move |t: &str| w.lock().unwrap().push(t.to_owned())),
+        Box::new(move |_: &str, t: &str| w.lock().unwrap().push(t.to_owned())),
     );
     (sink, writes)
 }
@@ -2137,7 +2145,7 @@ mod net_tests {
             inbox,
             Arc::new(Images::new(IMAGE_CAP)),
             Arc::new(AutoSync::new()),
-            Box::new(|_: &str| {}),
+            Box::new(|_: &str, _: &str| {}),
         );
         let h = tokio::spawn(serve(
             listener,
@@ -2471,24 +2479,107 @@ mod tests {
     }
 
     #[test]
-    fn serial_writer_keeps_arrival_order() {
+    fn serial_writer_ends_with_the_last_text() {
         let got: Arc<Mutex<Vec<String>>> = Arc::default();
         let g = Arc::clone(&got);
-        let write = serial_writer(move |t: &str| {
-            if t == "1" {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            g.lock().unwrap().push(t.to_owned());
-        });
-        write("1");
-        write("2");
+        let write = serial_writer(
+            |_| true,
+            move |t: &str| {
+                if t == "1" {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                g.lock().unwrap().push(t.to_owned());
+            },
+        );
+        write("b", "1");
+        write("b", "2");
         for _ in 0..100 {
-            if got.lock().unwrap().len() == 2 {
+            if got.lock().unwrap().last().is_some_and(|t| t == "2") {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert_eq!(*got.lock().unwrap(), ["1", "2"]);
+        assert_eq!(got.lock().unwrap().last().unwrap(), "2");
+    }
+
+    #[test]
+    fn texts_arriving_together_end_on_the_one_auto_sync_remembers() {
+        let (sink, writes) = recording(true);
+        for round in 0..2000 {
+            std::thread::scope(|s| {
+                for from in ["a", "b"] {
+                    let sink = &sink;
+                    s.spawn(move || {
+                        sink.accept("PC", from, Uuid::new_v4(), format!("{from}{round}"));
+                    });
+                }
+            });
+            let newest = writes.lock().unwrap().last().unwrap().clone();
+            assert!(!sink.autosync.outgoing(&newest), "round {round}");
+        }
+    }
+
+    type Blocked = (
+        Sink,
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+        Arc<Mutex<Vec<String>>>,
+    );
+
+    fn blocked_sink() -> Blocked {
+        let (started_tx, started) = std::sync::mpsc::channel();
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let writes: Arc<Mutex<Vec<String>>> = Arc::default();
+        let w = Arc::clone(&writes);
+        let autosync = Arc::new(AutoSync::new());
+        autosync.set_on(true);
+        let current = Arc::clone(&autosync);
+        let writer = serial_writer(
+            move |id| current.allows(id),
+            move |t: &str| {
+                let _ = started_tx.send(());
+                let _ = gate.recv();
+                w.lock().unwrap().push(t.to_owned());
+            },
+        );
+        let sink = Sink::new(
+            Arc::new(Inbox::new(INBOX_CAP)),
+            Arc::new(Images::new(IMAGE_CAP)),
+            autosync,
+            writer,
+        );
+        (sink, started, release, writes)
+    }
+
+    fn settled(writes: &Mutex<Vec<String>>) -> Vec<String> {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        writes.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn slow_clipboard_keeps_only_the_newest_text() {
+        let (sink, started, release, writes) = blocked_sink();
+        sink.accept("PC", "b", Uuid::new_v4(), "first".into());
+        started.recv().unwrap();
+        for n in 0..1000 {
+            sink.accept("PC", "b", Uuid::new_v4(), format!("text {n}"));
+        }
+        drop(release);
+        assert_eq!(settled(&writes), ["first", "text 999"]);
+    }
+
+    #[test]
+    fn queued_text_is_not_written_after_pause_or_off() {
+        let stops: [fn(&AutoSync); 2] = [|a| a.set_paused("b", true), |a| a.set_on(false)];
+        for stop in stops {
+            let (sink, started, release, writes) = blocked_sink();
+            sink.accept("PC", "b", Uuid::new_v4(), "first".into());
+            started.recv().unwrap();
+            sink.accept("PC", "b", Uuid::new_v4(), "queued".into());
+            stop(&sink.autosync);
+            drop(release);
+            assert_eq!(settled(&writes), ["first"]);
+        }
     }
 
     #[test]

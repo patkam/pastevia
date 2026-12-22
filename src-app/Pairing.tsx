@@ -341,7 +341,10 @@ function PairedRows({
             const isOnline = online.has(d.id);
             const isPaused = paused.has(d.id);
             return (
-              <li key={d.id} className="flex items-center gap-2 border-b py-2">
+              <li
+                key={d.id}
+                className="flex flex-wrap items-center gap-2 border-b py-2"
+              >
                 <span
                   aria-hidden
                   className={cn(
@@ -349,7 +352,9 @@ function PairedRows({
                     isOnline ? "bg-online" : "border border-muted-foreground",
                   )}
                 />
-                <span className="flex-1 truncate font-medium">{d.name}</span>
+                <span className="min-w-40 flex-1 truncate font-medium">
+                  {d.name}
+                </span>
                 {d.kind === "web" && (
                   <span className="text-xs text-muted-foreground">
                     {m.webKind}

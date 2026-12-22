@@ -1,11 +1,12 @@
 use std::io::Cursor;
 
-use image::{ImageFormat, ImageReader, RgbaImage};
+use image::{ImageFormat, ImageReader, Limits, RgbaImage};
 
 use crate::protocol::Reason;
 
 pub use pastevia_proto::{MAX_IMAGE_BYTES, Mime};
 pub const MAX_PIXELS: u64 = 40_000_000;
+const SPARE_ALLOC: u64 = 1 << 20;
 
 fn image_format(mime: Mime) -> Option<(ImageFormat, &'static [u8])> {
     match mime {
@@ -13,6 +14,14 @@ fn image_format(mime: Mime) -> Option<(ImageFormat, &'static [u8])> {
         Mime::Jpeg => Some((ImageFormat::Jpeg, &[0xFF, 0xD8, 0xFF])),
         Mime::Rich | Mime::File => None,
     }
+}
+
+fn reader(format: ImageFormat, bytes: &[u8], pixels: u64) -> ImageReader<Cursor<&[u8]>> {
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(SPARE_ALLOC + 3 * bytes.len() as u64 + 8 * pixels);
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    reader.limits(limits);
+    reader
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -47,7 +56,7 @@ impl Picture {
         if !bytes.starts_with(magic) {
             return Err(Reason::UnsupportedMime);
         }
-        let (width, height) = ImageReader::with_format(Cursor::new(&bytes), format)
+        let (width, height) = reader(format, &bytes, 0)
             .into_dimensions()
             .map_err(|_| Reason::Malformed)?;
         if u64::from(width) * u64::from(height) > MAX_PIXELS {
@@ -63,7 +72,8 @@ impl Picture {
 
     pub fn rgba(&self) -> Result<(u32, u32, Vec<u8>), Reason> {
         let (format, _) = image_format(self.mime).ok_or(Reason::UnsupportedMime)?;
-        let img = ImageReader::with_format(Cursor::new(&self.bytes), format)
+        let pixels = u64::from(self.width) * u64::from(self.height);
+        let img = reader(format, &self.bytes, pixels)
             .decode()
             .map_err(|_| Reason::Malformed)?
             .to_rgba8();

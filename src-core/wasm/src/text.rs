@@ -58,6 +58,7 @@ async fn greet<R: Runtime, L: Link>(
 pub(crate) async fn send<R: Runtime>(
     rt: &R,
     io: DuplexStream,
+    to: Fingerprint,
     own: &str,
     tls: &Tls,
     text: String,
@@ -66,7 +67,11 @@ pub(crate) async fn send<R: Runtime>(
         .await
         .ok_or(Fail::Other)?
         .map_err(fail)?;
-    let sent = exchange(rt, &mut link, own, text).await;
+    let sent = if link.peer_fingerprint() == to {
+        exchange(rt, &mut link, own, text).await
+    } else {
+        Err(Fail::Untrusted)
+    };
     within(rt, CLOSE, link.close()).await;
     sent
 }

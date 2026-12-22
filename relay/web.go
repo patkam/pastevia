@@ -110,6 +110,7 @@ func (s *Server) webSocket(cfg webConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Values("Origin"); len(got) != 1 || got[0] != cfg.origin {
 			s.log.Info("rejected", "reason", "origin")
+			w.Header().Set("Connection", "close")
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
@@ -118,7 +119,7 @@ func (s *Server) webSocket(cfg webConfig) http.HandlerFunc {
 		if err != nil {
 			return
 		}
-		conn.SetReadLimit(int64(s.lim.MaxFrame) + 1)
+		conn.SetReadLimit(maxAuth + 1)
 		l := wsLink{conn: conn}
 		id, err := s.authenticate(l, cfg.origin, deadline)
 		if err != nil {
@@ -126,6 +127,7 @@ func (s *Server) webSocket(cfg webConfig) http.HandlerFunc {
 			s.log.Info("rejected", "reason", s.reason(err))
 			return
 		}
+		conn.SetReadLimit(int64(s.lim.MaxFrame) + 1)
 		s.serve(id, l, deadline)
 	}
 }
@@ -138,7 +140,7 @@ func (s *Server) authenticate(l link, origin string, deadline time.Time) (device
 	if err := l.write(challengeFrame(nonce), deadline); err != nil {
 		return deviceID{}, err
 	}
-	body, err := l.read(s.lim.MaxFrame, deadline)
+	body, err := l.read(maxAuth, deadline)
 	if err != nil {
 		return deviceID{}, err
 	}
