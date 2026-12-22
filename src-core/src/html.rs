@@ -560,14 +560,18 @@ mod tests {
     #[test]
     fn deep_nesting_does_not_overflow() {
         let source = format!("{}x", "<span>".repeat(100_000));
-        assert_eq!(html(&source), "<p>x</p>");
+        let far = Instant::now() + Duration::from_secs(60);
+        let bytes = convert_until(&source, far).unwrap();
+        let doc = pastevia_rich::parse(&bytes).unwrap();
+        assert_eq!(doc.html().unwrap(), "<p>x</p>");
     }
 
     #[test]
     fn refuses_html_over_1_mib() {
+        let far = Instant::now() + Duration::from_secs(60);
         let source = |len: usize| format!("x<!--{}-->", "a".repeat(len - 8));
-        assert!(convert(&source(MAX_HTML)).is_some());
-        assert!(convert(&source(MAX_HTML + 1)).is_none());
+        assert!(convert_until(&source(MAX_HTML), far).is_some());
+        assert!(convert_until(&source(MAX_HTML + 1), far).is_none());
     }
 
     #[test]

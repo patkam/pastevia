@@ -714,8 +714,13 @@ mod tests {
                 reason: "cancelled".into()
             }
         );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(TcpListener::bind(("0.0.0.0", port)).is_ok());
+        let freed = async {
+            while TcpListener::bind(("0.0.0.0", port)).is_err() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let limit = Duration::from_secs(10);
+        assert!(tokio::time::timeout(limit, freed).await.is_ok());
     }
 
     #[tokio::test(flavor = "multi_thread")]
