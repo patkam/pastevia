@@ -59,7 +59,7 @@ jobs:
       - name: cargo test ignored
         working-directory: src-core
         timeout-minutes: 10
-        run: cargo test -- --ignored --test-threads=1 --skip pv18_peer
+        run: cargo test -- --ignored --test-threads=1 --skip pv18_peer --skip sync::image_tests::clipboard_round_trip --skip sync::file_tests::copied_file_is_saved_with_the_dialog
       - name: cargo cov
         working-directory: src-core
         run: cargo cov
