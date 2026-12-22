@@ -9,7 +9,10 @@ use crate::commands::{LastGood, send_candidates};
 use crate::discovery::Device;
 use crate::transport::{Fingerprint, Kind, Peers};
 
-pub struct AutoSync(Mutex<State>);
+pub struct AutoSync {
+    state: Mutex<State>,
+    changed: watch::Sender<()>,
+}
 
 #[derive(Default)]
 struct State {
@@ -28,11 +31,14 @@ impl Default for AutoSync {
 
 impl AutoSync {
     pub fn new() -> Self {
-        Self(Mutex::new(State::default()))
+        Self {
+            state: Mutex::new(State::default()),
+            changed: watch::Sender::new(()),
+        }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn set_on(&self, on: bool) {
@@ -41,6 +47,8 @@ impl AutoSync {
         if !on {
             s.failed.clear();
         }
+        drop(s);
+        self.changed.send_replace(());
     }
 
     pub fn record_send(&self, id: &str, ok: bool) {
@@ -74,6 +82,15 @@ impl AutoSync {
             s.paused.insert(id.to_owned());
         } else {
             s.paused.remove(id);
+        }
+        drop(s);
+        self.changed.send_replace(());
+    }
+
+    async fn stopped(&self, id: &str) {
+        let mut changed = self.changed.subscribe();
+        while self.allows(id) {
+            let _ = changed.changed().await;
         }
     }
 
@@ -161,7 +178,17 @@ pub async fn send_all<F, Fut>(
     let sends = autosync
         .targets(peers, devices, last, relay_on)
         .into_iter()
-        .map(|(fp, addrs)| send(fp, addrs, text.clone()));
+        .map(|(fp, addrs)| {
+            let id = fp.device_id();
+            let sending = send(fp, addrs, text.clone());
+            async move {
+                tokio::select! {
+                    biased;
+                    () = autosync.stopped(&id) => {}
+                    () = sending => {}
+                }
+            }
+        });
     join_all(sends).await;
 }
 
@@ -573,6 +600,61 @@ mod tests {
                     .unwrap()
                     .is_empty()
             );
+        }
+
+        async fn finished_after(stop: impl FnOnce(&AutoSync, &str)) -> Vec<String> {
+            let (b, c) = (Identity::generate(), Identity::generate());
+            let peers = peers_with(&[&b, &c]);
+            let devices = [mdns(&b, "10.0.0.2:1"), mdns(&c, "10.0.0.3:1")];
+            let a = on();
+            let last = LastGood::default();
+            let done: Calls = Arc::default();
+            let sending = send_all(
+                &a,
+                &peers,
+                &devices,
+                &last,
+                false,
+                "t".into(),
+                |fp, _, _| {
+                    let done = Arc::clone(&done);
+                    async move {
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        done.lock().unwrap().push(fp.device_id());
+                    }
+                },
+            );
+            let stopping = async {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                stop(&a, &b.device_id());
+            };
+            tokio::join!(sending, stopping);
+            let done = done.lock().unwrap();
+            [(&b, "b"), (&c, "c")]
+                .into_iter()
+                .filter(|(id, _)| done.contains(&id.device_id()))
+                .map(|(_, name)| name.to_owned())
+                .collect()
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn pause_stops_a_running_send_to_that_device_only() {
+            assert_eq!(finished_after(|a, b| a.set_paused(b, true)).await, ["c"]);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn off_stops_every_running_send() {
+            assert!(finished_after(|a, _| a.set_on(false)).await.is_empty());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn unrelated_changes_leave_running_sends_alone() {
+            let finished = finished_after(|a, b| {
+                a.set_on(true);
+                a.set_paused(b, false);
+                a.set_paused("other", true);
+            });
+            assert_eq!(finished.await, ["b", "c"]);
         }
 
         #[tokio::test(start_paused = true)]
