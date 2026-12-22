@@ -70,6 +70,11 @@ it("explains every image error in English", () => {
   expect(en.sendImageTo("PC-2")).toBe("Send clipboard image to PC-2");
 });
 
+it("counts hidden lines in English", () => {
+  expect(en.showMore(1)).toBe("Show 1 more line");
+  expect(en.showMore(3)).toBe("Show 3 more lines");
+});
+
 it("explains every file error in both languages", () => {
   const codes = [
     "clipboard has no file",

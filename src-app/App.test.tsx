@@ -989,6 +989,65 @@ describe("incoming texts", () => {
     );
   });
 
+  describe("text longer than six lines", () => {
+    let lines = 0;
+    let resized = () => {};
+
+    beforeEach(() => {
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(callback: () => void) {
+            resized = callback;
+          }
+          observe() {}
+          disconnect() {}
+        },
+      );
+      vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(
+        () => Math.min(lines, 6) * 24,
+      );
+      vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(
+        () => lines * 24,
+      );
+      handlers.list_incoming = () => [{ id: 1, from: "PC-2", text: "long" }];
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    });
+
+    it("says how many lines are hidden and shows them", async () => {
+      lines = 9;
+      const user = userEvent.setup();
+      render(<App />);
+      const more = await screen.findByRole("button", {
+        name: "แสดงอีก 3 บรรทัด",
+      });
+      expect(more).toHaveAttribute("aria-expanded", "false");
+      expect(screen.getByText("long")).toHaveClass("line-clamp-6");
+      await user.click(more);
+      expect(screen.getByText("long")).not.toHaveClass("line-clamp-6");
+      const less = screen.getByRole("button", { name: "ย่อ" });
+      expect(less).toHaveAttribute("aria-expanded", "true");
+      await user.click(less);
+      expect(screen.getByText("long")).toHaveClass("line-clamp-6");
+    });
+
+    it("offers nothing when every line is visible, until a resize cuts it", async () => {
+      lines = 6;
+      render(<App />);
+      await screen.findByText("long");
+      expect(screen.queryByRole("button", { name: /บรรทัด/ })).toBeNull();
+      lines = 8;
+      act(() => resized());
+      expect(
+        screen.getByRole("button", { name: "แสดงอีก 2 บรรทัด" }),
+      ).toBeInTheDocument();
+    });
+  });
+
   it("shows the empty incoming state", async () => {
     render(<App />);
     expect(await screen.findByText("ยังไม่มีข้อความเข้า")).toBeInTheDocument();

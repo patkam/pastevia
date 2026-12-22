@@ -109,6 +109,8 @@ const th = {
   revoke: "ยกเลิกการจับคู่",
   incoming: "ข้อความเข้า",
   noIncoming: "ยังไม่มีข้อความเข้า",
+  showMore: (lines: number) => `แสดงอีก ${lines} บรรทัด`,
+  showLess: "ย่อ",
   clearIncoming: "ล้าง",
   clearFailed: "ล้างข้อความเข้าไม่ได้",
   searchIncoming: "ค้นหาข้อความเข้า",
@@ -332,6 +334,9 @@ const en: Messages = {
   revoke: "Unpair",
   incoming: "Received",
   noIncoming: "Nothing received yet",
+  showMore: (lines) =>
+    lines === 1 ? "Show 1 more line" : `Show ${lines} more lines`,
+  showLess: "Show less",
   clearIncoming: "Clear",
   clearFailed: "Can't clear received text",
   searchIncoming: "Search received",

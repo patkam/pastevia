@@ -1,5 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { Button } from "@/components/ui/button";
 import { explain, useMessages } from "./i18n";
 
@@ -22,6 +28,55 @@ function brief(text: string) {
   return chars.length > BRIEF
     ? `${chars.slice(0, BRIEF).join("")}…`
     : chars.join("");
+}
+
+const SHOWN_LINES = 6;
+
+function IncomingText({ text }: { text: string }) {
+  const m = useMessages();
+  const box = useRef<HTMLParagraphElement>(null);
+  const [open, setOpen] = useState(false);
+  const [hidden, setHidden] = useState(0);
+
+  useLayoutEffect(() => {
+    const p = box.current;
+    if (!p || open) return;
+    const measure = () => {
+      const { clientHeight, scrollHeight } = p;
+      const line = clientHeight / SHOWN_LINES;
+      setHidden(
+        scrollHeight > clientHeight
+          ? Math.max(1, Math.round((scrollHeight - clientHeight) / line))
+          : 0,
+      );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(p);
+    return () => observer.disconnect();
+  }, [open]);
+
+  return (
+    <>
+      <p
+        ref={box}
+        className={`whitespace-pre-wrap break-words ${open ? "" : "line-clamp-6"}`}
+      >
+        {text}
+      </p>
+      {hidden > 0 && (
+        <Button
+          variant="outline"
+          size="sm"
+          className="mt-1"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        >
+          {open ? m.showLess : m.showMore(hidden)}
+        </Button>
+      )}
+    </>
+  );
 }
 
 export function IncomingList() {
@@ -126,9 +181,7 @@ export function IncomingList() {
                 <p className="text-xs font-medium text-muted-foreground">
                   {msg.from}
                 </p>
-                <p className="line-clamp-6 whitespace-pre-wrap break-words">
-                  {msg.text}
-                </p>
+                <IncomingText text={msg.text} />
                 {msg.links && msg.links.length > 0 && (
                   <div className="mt-2 text-xs text-muted-foreground">
                     <p>{m.links(msg.links.length)}</p>
