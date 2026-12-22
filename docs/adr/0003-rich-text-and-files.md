@@ -177,9 +177,11 @@ headings, bold, italic, links, lists, tables) and nothing it dropped
   capacity equals the charge and never doubles. The budget is what makes
   this safe; PV-25 grew the buffer by arrival because it had none. A transfer that ends or
   fails returns only the part not held: a delivered item stays charged until
-  Clear, its timeout, or eviction. Eviction drops the oldest item of the same
-  peer only, never an item whose save dialog is open, so one peer cannot
-  push out another peer's items. A transfer past the peer's share first
+  Clear, its timeout, or eviction. Eviction drops the oldest image or
+  rich text of the same peer only, so one peer cannot push out another
+  peer's items. A file is never evicted: a transfer that does not fit beside
+  it is refused (amended with the owner's approval on 2026-12-22, PV-31b;
+  before, only a file with an open save dialog was safe). A transfer past the peer's share first
   evicts that peer's own oldest items when that is enough to make room;
   otherwise it evicts nothing and is refused. Clear while a save dialog is open drops
   that item when the dialog closes. Links are
@@ -316,7 +318,7 @@ headings, bold, italic, links, lists, tables) and nothing it dropped
   bytes, past the transfer or not UTF-8 is refused; a 25 MiB transfer's
   buffer capacity equals its size; a peer that stalls its handshake does not
   delay another peer's link; a new connection past a full LAN or relay quota evicts a random pending handshake of that quota;
-  an item with an open dialog is not evicted and Clear waits for the dialog;
+  a held file is not evicted and Clear waits for the dialog;
   `CLOCK$` and a name whose extension is over 20 bytes are sanitized; `cargo audit` passes; `desktop.ini` and the
   listed extensions are saved with
   `.txt` appended, also `report.theme.` and a name typed in the dialog; a

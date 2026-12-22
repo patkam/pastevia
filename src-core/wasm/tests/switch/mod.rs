@@ -326,7 +326,14 @@ impl Switch {
                     let Some(_slot) = budget.link(from) else {
                         return;
                     };
-                    run_receiver(link, &own, &cfg, |_, n| budget.charge(from, n).into(), tx).await;
+                    run_receiver(
+                        link,
+                        &own,
+                        &cfg,
+                        |_, _, n| budget.charge(from, n).into(),
+                        tx,
+                    )
+                    .await;
                 }
             });
         };

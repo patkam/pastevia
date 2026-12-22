@@ -11,7 +11,7 @@ fn image_format(mime: Mime) -> Option<(ImageFormat, &'static [u8])> {
     match mime {
         Mime::Png => Some((ImageFormat::Png, b"\x89PNG\r\n\x1a\n")),
         Mime::Jpeg => Some((ImageFormat::Jpeg, &[0xFF, 0xD8, 0xFF])),
-        Mime::Rich => None,
+        Mime::Rich | Mime::File => None,
     }
 }
 

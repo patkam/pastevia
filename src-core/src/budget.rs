@@ -1,5 +1,7 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+
+use uuid::Uuid;
 
 use crate::transport::Fingerprint;
 
@@ -13,12 +15,24 @@ pub const TOTAL_LINKS: usize = 8;
 struct Usage {
     bytes: u64,
     links: usize,
+    file: bool,
 }
 
 type Peers = HashMap<[u8; 32], Usage>;
 
+pub type Slot = Arc<Mutex<Option<(Vec<u8>, Charge)>>>;
+
+type Arriving = HashMap<[u8; 32], (Uuid, Weak<Mutex<Option<(Vec<u8>, Charge)>>>)>;
+
 #[derive(Default)]
-pub struct Budget(Mutex<Peers>);
+pub struct Budget {
+    peers: Mutex<Peers>,
+    arriving: Mutex<Arriving>,
+}
+
+pub fn empty(slot: &Slot) -> Option<(Vec<u8>, Charge)> {
+    slot.lock().unwrap_or_else(PoisonError::into_inner).take()
+}
 
 fn short(peers: &Peers, peer: Fingerprint, size: u64) -> u64 {
     let total: u64 = peers.values().map(|u| u.bytes).sum();
@@ -29,23 +43,53 @@ fn short(peers: &Peers, peer: Fingerprint, size: u64) -> u64 {
 
 impl Budget {
     fn peers(&self) -> MutexGuard<'_, Peers> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.peers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn arriving(&self) -> MutexGuard<'_, Arriving> {
+        self.arriving.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn drop_dead_transfer(&self, peer: Fingerprint, id: Uuid) {
+        let found = self.arriving().get(&peer.0).cloned();
+        if let Some((arriving, slot)) = found
+            && arriving == id
+            && let Some(slot) = slot.upgrade()
+        {
+            drop(empty(&slot));
+        }
     }
 
     pub fn short(&self, peer: Fingerprint, size: u64) -> u64 {
         short(&self.peers(), peer, size)
     }
 
+    pub fn has_file(&self, peer: Fingerprint) -> bool {
+        self.peers().get(&peer.0).is_some_and(|u| u.file)
+    }
+
     pub fn charge(self: &Arc<Self>, peer: Fingerprint, size: u64) -> Option<Charge> {
+        self.take(peer, size, false)
+    }
+
+    pub fn charge_file(self: &Arc<Self>, peer: Fingerprint, size: u64) -> Option<Charge> {
+        self.take(peer, size, true)
+    }
+
+    fn take(self: &Arc<Self>, peer: Fingerprint, size: u64, file: bool) -> Option<Charge> {
         let mut peers = self.peers();
-        if short(&peers, peer, size) > 0 {
+        let has_file = peers.get(&peer.0).is_some_and(|u| u.file);
+        if short(&peers, peer, size) > 0 || (file && has_file) {
             return None;
         }
-        peers.entry(peer.0).or_default().bytes += size;
+        let usage = peers.entry(peer.0).or_default();
+        usage.bytes += size;
+        usage.file |= file;
         Some(Charge {
             budget: Arc::clone(self),
             peer,
             size,
+            file,
         })
     }
 
@@ -63,12 +107,13 @@ impl Budget {
         })
     }
 
-    fn release(&self, peer: Fingerprint, bytes: u64, links: usize) {
+    fn release(&self, peer: Fingerprint, given: Usage) {
         let mut peers = self.peers();
         if let Some(u) = peers.get_mut(&peer.0) {
-            u.bytes -= bytes;
-            u.links -= links;
-            if u.bytes == 0 && u.links == 0 {
+            u.bytes -= given.bytes;
+            u.links -= given.links;
+            u.file &= !given.file;
+            if u.bytes == 0 && u.links == 0 && !u.file {
                 peers.remove(&peer.0);
             }
         }
@@ -79,17 +124,33 @@ pub struct Charge {
     budget: Arc<Budget>,
     peer: Fingerprint,
     size: u64,
+    file: bool,
 }
 
 impl Charge {
     pub fn size(&self) -> u64 {
         self.size
     }
+
+    pub fn hold(self, id: Uuid, buf: Vec<u8>) -> Slot {
+        let (budget, peer, file) = (Arc::clone(&self.budget), self.peer, self.file);
+        let slot = Arc::new(Mutex::new(Some((buf, self))));
+        if file {
+            let entry = (id, Arc::downgrade(&slot));
+            budget.arriving().insert(peer.0, entry);
+        }
+        slot
+    }
 }
 
 impl Drop for Charge {
     fn drop(&mut self) {
-        self.budget.release(self.peer, self.size, 0);
+        let given = Usage {
+            bytes: self.size,
+            links: 0,
+            file: self.file,
+        };
+        self.budget.release(self.peer, given);
     }
 }
 
@@ -100,7 +161,11 @@ pub struct LinkSlot {
 
 impl Drop for LinkSlot {
     fn drop(&mut self) {
-        self.budget.release(self.peer, 0, 1);
+        let given = Usage {
+            links: 1,
+            ..Usage::default()
+        };
+        self.budget.release(self.peer, given);
     }
 }
 
@@ -108,6 +173,7 @@ pub enum Space {
     Charged(Charge),
     Duplicate,
     Full,
+    Unsupported,
 }
 
 impl From<Option<Charge>> for Space {
@@ -117,7 +183,7 @@ impl From<Option<Charge>> for Space {
 }
 
 #[cfg(test)]
-pub(crate) fn space(_: uuid::Uuid, size: u64) -> Space {
+pub(crate) fn space(_: Uuid, _: pastevia_proto::Mime, size: u64) -> Space {
     fresh(size).into()
 }
 
@@ -203,5 +269,17 @@ mod tests {
         assert!(b.peers().is_empty());
         assert!(b.charge(fp(2), u64::MAX).is_none());
         assert!(b.peers().is_empty());
+    }
+
+    #[test]
+    fn one_file_per_peer() {
+        let b = Arc::new(Budget::default());
+        let first = b.charge_file(fp(1), 1).unwrap();
+        assert!(b.charge_file(fp(1), 1).is_none());
+        let _image = b.charge(fp(1), 1).unwrap();
+        assert!(b.charge_file(fp(2), 1).is_some());
+        drop(first);
+        assert!(b.charge_file(fp(1), PEER_BYTES).is_none());
+        assert!(b.charge_file(fp(1), 1).is_some());
     }
 }

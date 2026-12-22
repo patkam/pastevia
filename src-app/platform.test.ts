@@ -1,4 +1,4 @@
-import { richTextFor, webPairingFor } from "./platform";
+import { webPairingFor, windowsFor } from "./platform";
 
 it("offers web pairing on desktop builds only", () => {
   expect(webPairingFor("android")).toBe(false);
@@ -9,10 +9,10 @@ it("offers web pairing on desktop builds only", () => {
   expect(webPairingFor(undefined)).toBe(true);
 });
 
-it("offers formatted text on Windows only", () => {
-  expect(richTextFor("windows")).toBe(true);
-  expect(richTextFor(undefined)).toBe(true);
+it("offers formatted text and files on Windows only", () => {
+  expect(windowsFor("windows")).toBe(true);
+  expect(windowsFor(undefined)).toBe(true);
   for (const other of ["macos", "linux", "android", "ios"]) {
-    expect(richTextFor(other)).toBe(false);
+    expect(windowsFor(other)).toBe(false);
   }
 });

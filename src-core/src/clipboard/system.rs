@@ -70,6 +70,11 @@ impl Clipboard for SystemClipboard {
     }
 
     #[cfg(windows)]
+    fn read_files(&mut self) -> Result<Vec<std::path::PathBuf>, ClipboardError> {
+        self.inner.get().file_list().map_err(map_error)
+    }
+
+    #[cfg(windows)]
     fn read_image(&mut self) -> Result<crate::picture::Picture, ClipboardError> {
         let img = self.inner.get_image().map_err(|e| match map_error(e) {
             ClipboardError::Empty => ClipboardError::NoImage,

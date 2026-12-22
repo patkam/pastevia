@@ -24,6 +24,7 @@ beforeEach(() => {
     pairing_status: () => ({ state: "idle" }),
     list_incoming: () => [],
     list_images: () => [],
+    list_files: () => [],
     auto_sync_state: () => ({ on: false, paused: [] }),
     device_name: () => "PC-1",
     language: () => "th",
@@ -1965,7 +1966,7 @@ describe("formatted text", () => {
     expect(button("ส่งแบบคงรูปแบบจากคลิปบอร์ดไปยัง Chrome")).toBeDisabled();
   });
 
-  it("is absent where formatted text is not offered", async () => {
+  it("is absent like the file button outside Windows", async () => {
     handlers.list_paired = () => [{ id: ID, name: "PC-2" }];
     render(<Rows />);
     await screen.findByText("PC-2");
@@ -2041,5 +2042,155 @@ describe("formatted text", () => {
     render(<App />);
     await screen.findByText("bold link");
     expect(screen.queryByText(/^ลิงก์/)).toBeNull();
+  });
+});
+
+describe("files", () => {
+  const WEB = "fedcba9876543210fedcba9876543210";
+  const FILE = { id: 3, from: "PC-2", name: "report.pdf", size: 2048 };
+  const OTHER = { id: 4, from: "PC-3", name: "a.txt", size: 0 };
+  const HEADING = "ไฟล์ที่ได้รับ (เก็บไว้ 10 นาที)";
+
+  const button = (name: string) => screen.getByRole("button", { name });
+  const sendButton = (to = "PC-2") => button(`ส่งไฟล์จากคลิปบอร์ดไปยัง ${to}`);
+
+  async function online() {
+    handlers.list_paired = () => [
+      { id: ID, name: "PC-2" },
+      { id: WEB, name: "Chrome", kind: "web" },
+    ];
+    handlers.list_devices = () => [
+      { id: ID, addr: "192.168.1.5:47321", manual: false },
+      { id: WEB, addr: "192.168.1.6:47321", manual: false },
+    ];
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findAllByText("ออนไลน์");
+    return user;
+  }
+
+  async function listed(files = [FILE]) {
+    handlers.list_files = () => files;
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText(files[0].name);
+    return user;
+  }
+
+  it("sends the copied file and waits for it", async () => {
+    let finish = () => {};
+    handlers.send_file = () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    const user = await online();
+    expect(sendButton()).toHaveTextContent("ไฟล์");
+    await user.click(sendButton());
+    expect(invokeMock).toHaveBeenCalledWith("send_file", { id: ID });
+    expect(sendButton()).toBeDisabled();
+    await act(async () => finish());
+    expect(screen.getByRole("status")).toHaveTextContent(/^ส่งแล้ว$/);
+    expect(sendButton()).toBeEnabled();
+  });
+
+  it("is disabled for a web browser", async () => {
+    await online();
+    expect(sendButton("Chrome")).toBeDisabled();
+  });
+
+  it("is disabled for an unreachable device", async () => {
+    handlers.list_paired = () => [{ id: ID, name: "PC-2" }];
+    render(<App />);
+    await screen.findByText("ออฟไลน์");
+    expect(sendButton()).toBeDisabled();
+  });
+
+  it("explains a refused file", async () => {
+    handlers.send_file = reject("only one file can be sent");
+    const user = await online();
+    await user.click(sendButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "ส่งได้ครั้งละหนึ่งไฟล์ และส่งโฟลเดอร์ไม่ได้",
+    );
+  });
+
+  it("lists name, size and sender without a way to open", async () => {
+    await listed();
+    const section = screen.getByRole("region", { name: HEADING });
+    expect(section).toHaveTextContent("report.pdf");
+    expect(section).toHaveTextContent("2 KiB");
+    expect(section).toHaveTextContent("PC-2");
+    const names = within(section)
+      .getAllByRole("button")
+      .map((b) => b.getAttribute("aria-label"));
+    expect(names).toEqual(["บันทึกไฟล์ report.pdf", "ลบไฟล์ report.pdf"]);
+    expect(within(section).queryByRole("link")).not.toBeInTheDocument();
+  });
+
+  it("saves by id and says so after the file is gone", async () => {
+    let list = [FILE];
+    const user = await listed();
+    handlers.list_files = () => list;
+    handlers.save_file = () => {
+      list = [];
+      return true;
+    };
+    await user.click(button("บันทึกไฟล์ report.pdf"));
+    expect(invokeMock).toHaveBeenCalledWith("save_file", { id: 3 });
+    expect(await screen.findByText("บันทึก report.pdf แล้ว")).toHaveRole("status");
+    expect(screen.queryByText("report.pdf")).not.toBeInTheDocument();
+  });
+
+  it("disables every file button while the dialog is open", async () => {
+    let close = (_: boolean) => {};
+    handlers.save_file = () =>
+      new Promise<boolean>((resolve) => {
+        close = resolve;
+      });
+    const user = await listed([FILE, OTHER]);
+    await user.click(button("บันทึกไฟล์ report.pdf"));
+    for (const name of ["report.pdf", "a.txt"]) {
+      expect(button(`บันทึกไฟล์ ${name}`)).toBeDisabled();
+      expect(button(`ลบไฟล์ ${name}`)).toBeDisabled();
+    }
+    await act(async () => close(false));
+    expect(button("บันทึกไฟล์ report.pdf")).toBeEnabled();
+    expect(screen.queryByText(/^บันทึก .*แล้ว$/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("explains a failed save and keeps the file", async () => {
+    handlers.save_file = reject("a file with the safe name already exists");
+    const user = await listed();
+    await user.click(button("บันทึกไฟล์ report.pdf"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "มีไฟล์ชื่อที่ปลอดภัยนี้อยู่แล้ว เลือกชื่ออื่น",
+    );
+    expect(screen.getByText("report.pdf")).toBeInTheDocument();
+  });
+
+  it("deletes a file", async () => {
+    let list = [FILE];
+    const user = await listed();
+    handlers.list_files = () => list;
+    handlers.remove_file = () => {
+      list = [];
+    };
+    await user.click(button("ลบไฟล์ report.pdf"));
+    expect(invokeMock).toHaveBeenCalledWith("remove_file", { id: 3 });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("region", { name: HEADING }),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
+  it("shows nothing when the file list fails", async () => {
+    handlers.list_files = reject("boom");
+    render(<App />);
+    await screen.findByText("ยังไม่มีข้อความเข้า");
+    expect(
+      screen.queryByRole("region", { name: HEADING }),
+    ).not.toBeInTheDocument();
   });
 });

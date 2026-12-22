@@ -44,6 +44,10 @@
     "allow-copy-image",
     "allow-remove-image",
     "allow-send-rich",
-    "allow-copy-incoming"
+    "allow-copy-incoming",
+    "allow-send-file",
+    "allow-list-files",
+    "allow-save-file",
+    "allow-remove-file"
   ]
 }

@@ -311,6 +311,92 @@ export function ImageList() {
   );
 }
 
+type FileInfo = { id: number; from: string; name: string; size: number };
+
+export function FileList() {
+  const m = useMessages();
+  const [items, setItems] = useState<FileInfo[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = useCallback(
+    () => invoke<FileInfo[]>("list_files").then(setItems, () => setItems([])),
+    [],
+  );
+
+  useEffect(() => {
+    refresh();
+    const timer = setInterval(refresh, POLL_MS);
+    return () => clearInterval(timer);
+  }, [refresh]);
+
+  async function act(cmd: string, { id, name }: FileInfo) {
+    setBusy(true);
+    setSaved("");
+    setError(null);
+    try {
+      if (await invoke(cmd, { id })) setSaved(name);
+    } catch (e) {
+      setError(String(e));
+    }
+    await refresh();
+    setBusy(false);
+  }
+
+  if (items.length === 0 && !saved && error === null) return null;
+  return (
+    <section aria-labelledby="files-heading" className="flex flex-col gap-2">
+      <h2 id="files-heading">{m.files}</h2>
+      {items.length > 0 && (
+        <ul className="flex flex-col border-t">
+          {items.map((file) => (
+            <li key={file.id} className="flex items-start gap-2 border-b py-3">
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-medium text-muted-foreground">
+                  {file.from}
+                </p>
+                <p className="break-all">{file.name}</p>
+                <p className="text-sm text-muted-foreground">
+                  {`${Math.ceil(file.size / 1024)} KiB`}
+                </p>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                aria-label={m.saveFile(file.name)}
+                disabled={busy}
+                onClick={() => act("save_file", file)}
+              >
+                {m.save}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-label={m.deleteFile(file.name)}
+                disabled={busy}
+                onClick={() => act("remove_file", file)}
+              >
+                ✕
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {saved && (
+        <p role="status" className="text-sm">
+          {m.savedFile(saved)}
+        </p>
+      )}
+      {error !== null && (
+        <p role="alert" className="text-sm text-destructive">
+          {explain(m, { code: error, fallback: "itemFailed" })}
+        </p>
+      )}
+    </section>
+  );
+}
+
 export function HistorySetting() {
   const m = useMessages();
   const [on, setOn] = useState(false);

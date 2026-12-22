@@ -88,6 +88,13 @@ const th = {
   sendImageTo: (name: string) => `ส่งภาพจากคลิปบอร์ดไปยัง ${name}`,
   sendRich: "คงรูปแบบ",
   sendRichTo: (name: string) => `ส่งแบบคงรูปแบบจากคลิปบอร์ดไปยัง ${name}`,
+  sendFile: "ไฟล์",
+  sendFileTo: (name: string) => `ส่งไฟล์จากคลิปบอร์ดไปยัง ${name}`,
+  files: "ไฟล์ที่ได้รับ (เก็บไว้ 10 นาที)",
+  save: "บันทึก",
+  savedFile: (name: string) => `บันทึก ${name} แล้ว`,
+  saveFile: (name: string) => `บันทึกไฟล์ ${name}`,
+  deleteFile: (name: string) => `ลบไฟล์ ${name}`,
   sentPlain: "ส่งเป็นข้อความล้วน เพราะคงรูปแบบไม่ได้",
   links: (count: number) => `ลิงก์ ${count} รายการ`,
   images: "ภาพที่ได้รับ (เฉพาะรอบนี้)",
@@ -163,6 +170,21 @@ const th = {
     "device has no room for the text":
       "อุปกรณ์ปลายทางไม่มีที่ว่างสำหรับข้อความนี้ ให้ลบรายการที่ปลายทางก่อน",
     "formatted text refused": "อุปกรณ์ปลายทางไม่รับรูปแบบนี้ กดส่งแทนได้",
+    "clipboard has no file": "คลิปบอร์ดไม่มีไฟล์ คัดลอกไฟล์ก่อน",
+    "only one file can be sent": "ส่งได้ครั้งละหนึ่งไฟล์ และส่งโฟลเดอร์ไม่ได้",
+    "file exceeds 25 MiB": "ไฟล์ใหญ่เกิน 25 MiB",
+    "file cannot be read": "อ่านไฟล์นี้ไม่ได้",
+    "files not supported on this device": "อุปกรณ์นี้ยังไม่รองรับไฟล์",
+    "files are not sent to a web browser": "ส่งไฟล์ไปยังเว็บเบราว์เซอร์ไม่ได้",
+    "device has no room for the file":
+      "อุปกรณ์ปลายทางรับไฟล์นี้ตอนนี้ไม่ได้ ให้บันทึกหรือลบไฟล์ที่ปลายทาง หรือรอสักครู่แล้วส่งใหม่",
+    "device does not support files": "อุปกรณ์ปลายทางยังรับไฟล์ไม่ได้",
+    "sending took too long":
+      "ส่งไม่เสร็จใน 60 วินาที เครือข่ายอาจช้าหรืออุปกรณ์ปลายทางไม่ตอบ",
+    "file refused": "อุปกรณ์ปลายทางไม่รับไฟล์นี้",
+    "a save dialog is already open": "หน้าต่างบันทึกเปิดอยู่แล้ว",
+    "file cannot be saved there": "บันทึกไฟล์ที่นั่นไม่ได้ เลือกที่อื่น",
+    "a file with the safe name already exists": "มีไฟล์ชื่อที่ปลอดภัยนี้อยู่แล้ว เลือกชื่ออื่น",
   } as Record<string, string>,
   pairErrors: {
     "key store unavailable": "ใช้การจับคู่ไม่ได้: เข้าถึงที่เก็บกุญแจไม่ได้",
@@ -286,6 +308,13 @@ const en: Messages = {
   sendImageTo: (name) => `Send clipboard image to ${name}`,
   sendRich: "Keep format",
   sendRichTo: (name) => `Send clipboard with its format to ${name}`,
+  sendFile: "File",
+  sendFileTo: (name) => `Send clipboard file to ${name}`,
+  files: "Received files (kept for 10 minutes)",
+  save: "Save",
+  savedFile: (name) => `Saved ${name}`,
+  saveFile: (name) => `Save file ${name}`,
+  deleteFile: (name) => `Delete file ${name}`,
   sentPlain: "Sent as plain text because the format could not be kept",
   links: (count) => `${count} links`,
   images: "Received images (this session only)",
@@ -366,6 +395,27 @@ const en: Messages = {
       "The other device has no room for this text. Remove items there first.",
     "formatted text refused":
       "The other device refused this format. Use Send instead.",
+    "clipboard has no file": "The clipboard has no file. Copy a file first.",
+    "only one file can be sent":
+      "Only one file can be sent at a time, not a folder",
+    "file exceeds 25 MiB": "The file is larger than 25 MiB",
+    "file cannot be read": "This file can't be read",
+    "files not supported on this device":
+      "Files are not supported on this device yet",
+    "files are not sent to a web browser":
+      "Files can't be sent to a web browser",
+    "device has no room for the file":
+      "The other device has no room for this file now. Save or remove files there, or wait a moment and send again.",
+    "device does not support files":
+      "The other device cannot receive files yet",
+    "sending took too long":
+      "Not sent within 60 seconds. The network may be slow or the other device is not answering.",
+    "file refused": "The other device refused this file",
+    "a save dialog is already open": "A save dialog is already open",
+    "file cannot be saved there":
+      "The file can't be saved there. Choose another place.",
+    "a file with the safe name already exists":
+      "A file with this safe name already exists. Choose another name.",
   },
   pairErrors: {
     "key store unavailable": "Pairing unavailable: can't open the key store",

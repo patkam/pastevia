@@ -238,4 +238,19 @@ mod tests {
         assert_eq!(Mime::Png.max_bytes(), MAX_IMAGE_BYTES);
         assert_eq!(Mime::Jpeg.max_bytes(), MAX_IMAGE_BYTES);
     }
+
+    #[test]
+    fn file_size_is_checked_first() {
+        let list = chunks(ID, 0, uuid::Uuid::new_v4(), Mime::File, &[7; 100]);
+        assert_eq!(decode(&encode(&list[0])).as_ref(), Ok(&list[0]));
+        let sized = |size: u64| {
+            decode(&with(&list[0], |v| {
+                v["payload"]["size"] = size.into();
+                v["payload"]["count"] = size.div_ceil(CHUNK_BYTES as u64).into();
+                v["payload"]["data"] = "A".repeat(CHUNK_BYTES / 3 * 4).into();
+            }))
+        };
+        assert!(sized(26_214_400).is_ok());
+        assert_eq!(sized(26_214_401).unwrap_err().reason, Reason::TooLarge);
+    }
 }

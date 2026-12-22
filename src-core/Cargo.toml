@@ -49,6 +49,7 @@ tauri-plugin-single-instance = "2"
 [target.'cfg(windows)'.dependencies]
 dom_query = { version = "0.30", default-features = false }
 html5ever = "0.40"
+rfd = { version = "0.18", default-features = false }
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Globalization",

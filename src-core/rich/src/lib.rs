@@ -1,6 +1,7 @@
 mod clean;
 mod output;
 
+pub use clean::is_ignorable;
 pub use output::encode;
 
 use serde::de::value::MapAccessDeserializer;

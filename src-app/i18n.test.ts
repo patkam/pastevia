@@ -25,6 +25,10 @@ it("puts the argument into every message that takes one", () => {
       m.copyFrom,
       m.sendImageTo,
       m.sendRichTo,
+      m.sendFileTo,
+      m.saveFile,
+      m.savedFile,
+      m.deleteFile,
       m.imageFrom,
       m.copyImageFrom,
       m.deleteImageFrom,
@@ -64,4 +68,27 @@ it("explains every image error in English", () => {
     expect(th.errors[code]).toBeTruthy();
   }
   expect(en.sendImageTo("PC-2")).toBe("Send clipboard image to PC-2");
+});
+
+it("explains every file error in both languages", () => {
+  const codes = [
+    "clipboard has no file",
+    "only one file can be sent",
+    "file exceeds 25 MiB",
+    "file cannot be read",
+    "files not supported on this device",
+    "files are not sent to a web browser",
+    "device has no room for the file",
+    "device does not support files",
+    "file refused",
+    "sending took too long",
+    "a save dialog is already open",
+    "file cannot be saved there",
+    "a file with the safe name already exists",
+  ];
+  for (const m of [th, en]) {
+    for (const code of codes) {
+      expect(m.errors[code], code).toBeTruthy();
+    }
+  }
 });

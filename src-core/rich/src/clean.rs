@@ -23,7 +23,7 @@ const BLACK_FLAG: char = '\u{1F3F4}';
 const TAG_END: char = '\u{E007F}';
 const MAX_FLAG_TAGS: usize = 7;
 
-fn is_ignorable(c: char) -> bool {
+pub fn is_ignorable(c: char) -> bool {
     let code = u32::from(c);
     IGNORABLE.iter().any(|&(a, b)| (a..=b).contains(&code))
 }

@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::autosync::AutoSync;
 use crate::budget::{Budget, Charge, Space};
 use crate::commands::RelayTry;
+use crate::files::ReceivedFile;
 use crate::history::{History, HistoryError};
 use crate::picture::{Mime, Picture};
 use crate::protocol::{Body, Envelope, MAX_TEXT_BYTES, Reason, chunks};
@@ -83,6 +84,7 @@ impl Content<'_> {
     fn label(self) -> fn(SendError) -> &'static str {
         match self.mime {
             Mime::Rich => rich_label,
+            Mime::File => file_label,
             Mime::Png | Mime::Jpeg => image_label,
         }
     }
@@ -163,6 +165,17 @@ pub fn rich_label(e: SendError) -> &'static str {
         TransportError::Rejected(Reason::TooLarge) => "device has no room for the text",
         TransportError::Rejected(Reason::UnsupportedMime | Reason::UnsupportedType) => NO_RICH_TEXT,
         TransportError::Rejected(Reason::Malformed) => "formatted text refused",
+        _ => label(e),
+    }
+}
+
+pub fn file_label(e: SendError) -> &'static str {
+    match e.error {
+        TransportError::Rejected(Reason::TooLarge) => "device has no room for the file",
+        TransportError::Rejected(Reason::UnsupportedMime | Reason::UnsupportedType) => {
+            "device does not support files"
+        }
+        TransportError::Rejected(Reason::Malformed) => "file refused",
         _ => label(e),
     }
 }
@@ -435,7 +448,70 @@ impl std::fmt::Debug for ImageInfo {
     }
 }
 
+pub const FILE_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+pub const SAVE_BUSY: &str = "a save dialog is already open";
+
+#[derive(Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FileInfo {
+    pub id: u64,
+    pub from: String,
+    pub name: String,
+    pub size: u64,
+}
+
+impl std::fmt::Debug for FileInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileInfo")
+            .field("id", &self.id)
+            .field("size", &self.size)
+            .finish()
+    }
+}
+
+struct HeldFile {
+    info: FileInfo,
+    file: Arc<ReceivedFile>,
+    charge: Charge,
+    open: bool,
+    gone: bool,
+}
+
+pub struct Saving {
+    images: Arc<Images>,
+    id: u64,
+    file: Arc<ReceivedFile>,
+    done: bool,
+}
+
+impl Saving {
+    pub fn name(&self) -> &str {
+        &self.file.name
+    }
+
+    pub fn content(&self) -> &[u8] {
+        self.file.content()
+    }
+
+    pub fn done(mut self) {
+        self.done = true;
+    }
+}
+
+impl Drop for Saving {
+    fn drop(&mut self) {
+        let mut items = self.images.items();
+        items.1.retain_mut(|h| match &mut h.kept {
+            Kept::File(f) if f.info.id == self.id => {
+                f.open = false;
+                !(self.done || f.gone)
+            }
+            _ => true,
+        });
+    }
+}
+
 enum Kept {
+    File(HeldFile),
     Image(ImageInfo, Picture, Charge),
     Rich(Weak<Slot>),
 }
@@ -449,13 +525,25 @@ impl Held {
     fn image(&self) -> Option<(&ImageInfo, &Picture)> {
         match &self.kept {
             Kept::Image(info, picture, _) => Some((info, picture)),
-            Kept::Rich(_) => None,
+            Kept::Rich(_) | Kept::File(_) => None,
         }
+    }
+
+    fn file(&self) -> Option<&HeldFile> {
+        match &self.kept {
+            Kept::File(f) if !f.gone => Some(f),
+            _ => None,
+        }
+    }
+
+    fn evictable(&self, peer: Fingerprint) -> bool {
+        self.peer == peer && !matches!(self.kept, Kept::File(_))
     }
 
     fn size(&self) -> u64 {
         match &self.kept {
             Kept::Image(_, _, charge) => charge.size(),
+            Kept::File(f) => f.charge.size(),
             Kept::Rich(slot) => slot
                 .upgrade()
                 .and_then(|s| held(&s).as_ref().map(|r| r.charge.size()))
@@ -482,6 +570,19 @@ fn drop_oldest(items: &mut VecDeque<Held>, which: impl Fn(&Held) -> bool) -> boo
     true
 }
 
+fn drop_files(items: &mut VecDeque<Held>, which: impl Fn(&HeldFile) -> bool) -> bool {
+    let mut found = false;
+    items.retain_mut(|h| match &mut h.kept {
+        Kept::File(f) if !f.gone && which(f) => {
+            found = true;
+            f.gone = true;
+            f.open
+        }
+        _ => true,
+    });
+    found
+}
+
 impl Images {
     pub fn new(cap: usize) -> Self {
         Self {
@@ -494,17 +595,31 @@ impl Images {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn reserve(&self, budget: &Arc<Budget>, peer: Fingerprint, size: u64) -> Option<Charge> {
+    pub fn reserve(
+        &self,
+        budget: &Arc<Budget>,
+        peer: Fingerprint,
+        mime: Mime,
+        size: u64,
+    ) -> Option<Charge> {
         let mut items = self.items();
+        let is_file = mime == Mime::File;
+        if is_file && budget.has_file(peer) {
+            return None;
+        }
         items.1.retain(|h| h.image().is_some() || h.size() > 0);
-        let own = items.1.iter().filter(|h| h.peer == peer);
+        let own = items.1.iter().filter(|h| h.evictable(peer));
         let held: u64 = own.map(Held::size).sum();
         if budget.short(peer, size) > held {
             return None;
         }
         loop {
-            let charge = budget.charge(peer, size);
-            if charge.is_some() || !drop_oldest(&mut items.1, |h| h.peer == peer) {
+            let charge = if is_file {
+                budget.charge_file(peer, size)
+            } else {
+                budget.charge(peer, size)
+            };
+            if charge.is_some() || !drop_oldest(&mut items.1, |h| h.evictable(peer)) {
                 return charge;
             }
         }
@@ -530,9 +645,74 @@ impl Images {
         self.keep(&mut self.items().1, Held { peer, kept });
     }
 
+    pub fn push_file(
+        &self,
+        peer: Fingerprint,
+        from: String,
+        file: ReceivedFile,
+        charge: Charge,
+    ) -> u64 {
+        let mut items = self.items();
+        items.0 += 1;
+        let id = items.0;
+        let info = FileInfo {
+            id,
+            from,
+            name: file.name.clone(),
+            size: file.content().len() as u64,
+        };
+        let kept = Kept::File(HeldFile {
+            info,
+            file: Arc::new(file),
+            charge,
+            open: false,
+            gone: false,
+        });
+        items.1.push_front(Held { peer, kept });
+        id
+    }
+
+    pub fn files(&self) -> Vec<FileInfo> {
+        let items = self.items();
+        let files = items.1.iter().filter_map(Held::file);
+        files.map(|f| f.info.clone()).collect()
+    }
+
+    fn drop_file(&self, id: u64) -> bool {
+        drop_files(&mut self.items().1, |f| f.info.id == id)
+    }
+
+    pub fn remove_file(&self, id: u64) -> Result<(), &'static str> {
+        self.drop_file(id).then_some(()).ok_or(NO_ITEM)
+    }
+
+    pub fn expire(&self, id: u64) {
+        self.drop_file(id);
+    }
+
+    pub fn begin_save(self: &Arc<Self>, id: u64) -> Result<Saving, &'static str> {
+        let mut items = self.items();
+        let is_open = |h: &Held| matches!(&h.kept, Kept::File(f) if f.open);
+        if items.1.iter().any(is_open) {
+            return Err(SAVE_BUSY);
+        }
+        let found = items.1.iter_mut().find_map(|h| match &mut h.kept {
+            Kept::File(f) if f.info.id == id => Some(f),
+            _ => None,
+        });
+        let held = found.ok_or(NO_ITEM)?;
+        held.open = true;
+        Ok(Saving {
+            images: Arc::clone(self),
+            id,
+            file: Arc::clone(&held.file),
+            done: false,
+        })
+    }
+
     fn keep(&self, items: &mut VecDeque<Held>, new: Held) {
-        let (peer, image) = (new.peer, new.image().is_some());
-        let alike = |h: &Held| h.peer == peer && h.image().is_some() == image;
+        let (peer, kind) = (new.peer, std::mem::discriminant(&new.kept));
+        let alike = |h: &Held| h.peer == peer && std::mem::discriminant(&h.kept) == kind;
         items.push_front(new);
         if items.iter().filter(|h| alike(h)).count() > self.cap {
             drop_oldest(items, alike);
@@ -568,7 +748,9 @@ impl Images {
     }
 
     pub fn clear(&self) {
-        self.items().1.retain(|h| h.image().is_none());
+        let mut items = self.items();
+        items.1.retain(|h| h.image().is_none());
+        drop_files(&mut items.1, |_| true);
     }
 }
 
@@ -643,13 +825,17 @@ impl Sink {
         }
     }
 
-    fn space(&self, peer: Fingerprint, id: Uuid, size: u64) -> Space {
+    fn space(&self, peer: Fingerprint, id: Uuid, mime: Mime, size: u64) -> Space {
+        if mime == Mime::File && !cfg!(windows) {
+            return Space::Unsupported;
+        }
         let seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
         if seen.contains(id) {
             return Space::Duplicate;
         }
         drop(seen);
-        self.images.reserve(&self.budget, peer, size).into()
+        self.budget.drop_dead_transfer(peer, id);
+        self.images.reserve(&self.budget, peer, mime, size).into()
     }
 
     pub fn accept_image(
@@ -687,6 +873,31 @@ impl Sink {
         if fresh {
             let slot = self.inbox.push_doc(from_name, &doc, charge);
             self.images.push_rich(peer, slot);
+        }
+    }
+
+    pub fn accept_file(
+        &self,
+        peer: Fingerprint,
+        from_name: &str,
+        id: Uuid,
+        file: ReceivedFile,
+        charge: Charge,
+    ) {
+        let fresh = self
+            .seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id);
+        if fresh {
+            let held = self
+                .images
+                .push_file(peer, from_name.to_owned(), file, charge);
+            let images = Arc::clone(&self.images);
+            tokio::spawn(async move {
+                tokio::time::sleep(FILE_TTL).await;
+                images.expire(held);
+            });
         }
     }
 
@@ -762,7 +973,7 @@ pub fn receive<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         .map_or_else(|| from_id[..8].to_owned(), |p| p.name);
     let (tx, mut rx) = mpsc::channel(1);
     let store = Arc::clone(&sink);
-    let reserve = move |id, size| store.space(fp, id, size);
+    let reserve = move |id, mime, size| store.space(fp, id, mime, size);
     tokio::spawn(async move {
         while let Some(delivery) = rx.recv().await {
             match delivery {
@@ -773,6 +984,9 @@ pub fn receive<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     charge,
                 } => sink.accept_image(fp, &from, id, picture, charge),
                 Delivery::Rich { id, doc, charge } => sink.accept_rich(fp, &from, id, doc, charge),
+                Delivery::File { id, file, charge } => {
+                    sink.accept_file(fp, &from, id, file, charge)
+                }
             }
         }
     });
@@ -1381,6 +1595,47 @@ mod net_tests {
         assert_eq!(nb.sink.inbox.list().len(), 1);
         assert_eq!(na.sink.inbox.list().len(), 1);
         assert_eq!(nb.sink.images.list().len(), 1);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "builds and runs the Go relay from ../relay; run in release"]
+    async fn largest_file_through_go_relay() {
+        use crate::transport::relay::tests::up;
+        let (_relay, cfg_relay) = start_go_relay();
+        let (a, b) = (
+            Arc::new(Identity::generate()),
+            Arc::new(Identity::generate()),
+        );
+        let na = relay_node(Arc::clone(&a), &b, &cfg_relay);
+        let nb = relay_node(Arc::clone(&b), &a, &cfg_relay);
+        tokio::time::timeout(Duration::from_secs(20), async {
+            up(&na.links).await;
+            up(&nb.links).await;
+        })
+        .await
+        .unwrap();
+        let bytes = file_tests::largest();
+        let sent = Content {
+            mime: Mime::File,
+            bytes: &bytes,
+        };
+        let (own, to, cfg) = (na.id.device_id(), b.fingerprint(), Config::default());
+        let start = std::time::Instant::now();
+        let result = loop {
+            let id = Uuid::new_v4();
+            let r = send_content_relay(&na.links, to, &own, &na.tls, id, sent, &cfg).await;
+            if r != Err(RelayTry::Final("device offline")) || start.elapsed().as_secs() > 20 {
+                break r;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        println!("go relay: {} bytes in {:?}", bytes.len(), start.elapsed());
+        assert_eq!(result, Ok(()));
+        assert!(start.elapsed() < crate::commands::IMAGE_SEND_LIMIT);
+        file_tests::arrived(&nb.sink).await;
+        let held = nb.sink.images.begin_save(1).unwrap();
+        assert!(held.content() == &bytes[bytes.len() - held.content().len()..]);
     }
 
     #[tokio::test]
@@ -2489,7 +2744,7 @@ mod image_tests {
 
     const PEER_ID: &str = "fedcba9876543210fedcba9876543210";
 
-    fn png(w: u32, h: u32) -> Picture {
+    pub(super) fn png(w: u32, h: u32) -> Picture {
         let mut seed = 7u32;
         let px: Vec<u8> = (0..w * h * 4)
             .map(|_| {
@@ -2500,7 +2755,7 @@ mod image_tests {
         Picture::from_rgba(w, h, &px).unwrap()
     }
 
-    fn peers_with(id: &Identity, name: &str) -> Peers {
+    pub(super) fn peers_with(id: &Identity, name: &str) -> Peers {
         let d = std::env::temp_dir().join(format!("pastevia-img-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&d).unwrap();
         let peers = Peers::load(d.join("peers.json")).unwrap();
@@ -2816,7 +3071,7 @@ mod image_tests {
 
     const MIB: u64 = 1024 * 1024;
 
-    fn fp(n: u8) -> Fingerprint {
+    pub(super) fn fp(n: u8) -> Fingerprint {
         Fingerprint([n; 32])
     }
 
@@ -2824,7 +3079,7 @@ mod image_tests {
         images.push(fp(peer), from.into(), picture, fresh(1).unwrap());
     }
 
-    fn hold(images: &Images, budget: &Arc<Budget>, peer: u8, size: u64) {
+    pub(super) fn hold(images: &Images, budget: &Arc<Budget>, peer: u8, size: u64) {
         let charge = budget.charge(fp(peer), size).unwrap();
         images.push(fp(peer), "PC".into(), png(1, 1), charge);
     }
@@ -2845,7 +3100,11 @@ mod image_tests {
         hold(&images, &budget, 2, MIB);
         hold(&images, &budget, 1, 10 * MIB);
         hold(&images, &budget, 1, 10 * MIB);
-        assert!(images.reserve(&budget, fp(1), 10 * MIB).is_some());
+        assert!(
+            images
+                .reserve(&budget, fp(1), Mime::Png, 10 * MIB)
+                .is_some()
+        );
         assert_eq!(info_ids(&images), [3, 1]);
     }
 
@@ -2858,7 +3117,11 @@ mod image_tests {
             budget.charge(fp(4), 20 * MIB).unwrap(),
         ];
         hold(&images, &budget, 1, MIB);
-        assert!(images.reserve(&budget, fp(1), 10 * MIB).is_none());
+        assert!(
+            images
+                .reserve(&budget, fp(1), Mime::Png, 10 * MIB)
+                .is_none()
+        );
         assert_eq!(info_ids(&images), [1]);
     }
 
@@ -2941,7 +3204,7 @@ mod image_tests {
         assert_eq!(*writes.lock().unwrap(), ["x"]);
     }
 
-    async fn serving(a: &Identity, b: &Identity) -> (SocketAddr, Arc<Sink>) {
+    pub(super) async fn serving(a: &Identity, b: &Identity) -> (SocketAddr, Arc<Sink>) {
         let sink = Arc::new(recording(true).0);
         let pb = peers_with(a, "PC-A");
         let listener = Listener::bind("127.0.0.1:0".parse().unwrap(), &Tls::pinned(b, pb.clone()))
@@ -3041,7 +3304,7 @@ mod image_tests {
 
     fn give(sink: &Sink, peer: u8, text: &str) {
         let id = Uuid::new_v4();
-        let Space::Charged(charge) = sink.space(fp(peer), id, RICH_CHARGE) else {
+        let Space::Charged(charge) = sink.space(fp(peer), id, Mime::Rich, RICH_CHARGE) else {
             panic!("no space");
         };
         sink.accept_rich(fp(peer), "PC", id, doc(text), charge);
@@ -3053,7 +3316,7 @@ mod image_tests {
         kept.map(|i| i.id).collect()
     }
 
-    fn used(sink: &Sink, peer: u8) -> u64 {
+    pub(super) fn used(sink: &Sink, peer: u8) -> u64 {
         sink.budget.short(fp(peer), PEER_BYTES)
     }
 
@@ -3103,10 +3366,18 @@ mod image_tests {
         hold(&sink.images, &sink.budget, 1, 10 * MIB);
         give(&sink, 1, "new");
         hold(&sink.images, &sink.budget, 1, 9 * MIB);
-        assert!(sink.images.reserve(&sink.budget, fp(1), 3 * MIB).is_some());
+        assert!(
+            sink.images
+                .reserve(&sink.budget, fp(1), Mime::Png, 3 * MIB)
+                .is_some()
+        );
         assert_eq!(formatted(&sink), [2]);
         assert_eq!(info_ids(&sink.images), [2, 1]);
-        assert!(sink.images.reserve(&sink.budget, fp(1), 10 * MIB).is_some());
+        assert!(
+            sink.images
+                .reserve(&sink.budget, fp(1), Mime::Png, 10 * MIB)
+                .is_some()
+        );
         assert_eq!(formatted(&sink), [2]);
         assert_eq!(info_ids(&sink.images), [2]);
     }
@@ -3187,7 +3458,7 @@ mod image_tests {
         assert_eq!(sink.inbox.list().len(), 1);
         assert_eq!(used(&sink, 1), RICH_CHARGE);
         assert!(matches!(
-            sink.space(fp(1), id, RICH_CHARGE),
+            sink.space(fp(1), id, Mime::Rich, RICH_CHARGE),
             Space::Duplicate
         ));
     }
@@ -3338,5 +3609,403 @@ mod image_tests {
             println!("{tag} {}", html.matches(tag).count());
         }
         println!("text {} bytes", cb.read_text().unwrap().len());
+    }
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::image_tests::{fp, hold, used};
+    #[cfg(windows)]
+    use super::image_tests::{peers_with, serving};
+    use super::*;
+    use crate::budget::PEER_BYTES;
+    use crate::files::{ReceivedFile, pack};
+    #[cfg(windows)]
+    use crate::transport::Identity;
+    use crate::transport::tests::{ID, pair};
+
+    const MIB: u64 = 1024 * 1024;
+
+    fn give(sink: &Sink, peer: u8, size: u64) {
+        let charge = sink
+            .images
+            .reserve(&sink.budget, fp(peer), Mime::File, size)
+            .unwrap();
+        let file = ReceivedFile::unpack(pack("a.txt", b"hello")).unwrap();
+        sink.accept_file(fp(peer), "PC", Uuid::new_v4(), file, charge);
+    }
+
+    fn room(sink: &Sink, peer: u8, mime: Mime, size: u64) -> bool {
+        let images = &sink.images;
+        images.reserve(&sink.budget, fp(peer), mime, size).is_some()
+    }
+
+    #[tokio::test]
+    async fn file_is_listed_by_name_size_and_sender() {
+        let (sink, _) = recording(true);
+        give(&sink, 1, MIB);
+        let shown = serde_json::to_value(sink.images.files()).unwrap();
+        let want = serde_json::json!([{"id": 1, "from": "PC", "name": "a.txt", "size": 5}]);
+        assert_eq!(shown, want);
+        assert!(sink.images.list().is_empty());
+        assert!(sink.inbox.list().is_empty());
+        let debug = format!("{:?}", sink.images.files());
+        assert!(!debug.contains("a.txt"), "{debug}");
+    }
+
+    #[tokio::test]
+    async fn second_file_is_refused_without_eviction() {
+        let (sink, _) = recording(false);
+        hold(&sink.images, &sink.budget, 1, 10 * MIB);
+        give(&sink, 1, MIB);
+        assert!(!room(&sink, 1, Mime::File, 20 * MIB));
+        assert!(!room(&sink, 1, Mime::File, 1));
+        assert_eq!(sink.images.list().len(), 1);
+        assert!(room(&sink, 2, Mime::File, 1));
+    }
+
+    #[test]
+    fn a_file_still_arriving_counts() {
+        let (sink, _) = recording(false);
+        let images = &sink.images;
+        let arriving = images.reserve(&sink.budget, fp(1), Mime::File, 1);
+        assert!(!room(&sink, 1, Mime::File, 1));
+        drop(arriving);
+        assert!(room(&sink, 1, Mime::File, 1));
+    }
+
+    #[tokio::test]
+    async fn files_are_never_evicted() {
+        let (sink, _) = recording(false);
+        give(&sink, 1, 20 * MIB);
+        hold(&sink.images, &sink.budget, 1, 2 * MIB);
+        assert!(!room(&sink, 1, Mime::Png, 6 * MIB));
+        assert_eq!(sink.images.list().len(), 1);
+        assert!(room(&sink, 1, Mime::Png, 5 * MIB));
+        assert!(sink.images.list().is_empty());
+        assert_eq!(sink.images.files().len(), 1);
+        assert!(room(&sink, 2, Mime::Png, 6 * MIB));
+    }
+
+    #[tokio::test]
+    async fn file_evicts_own_images_only() {
+        let (sink, _) = recording(false);
+        hold(&sink.images, &sink.budget, 1, MIB);
+        hold(&sink.images, &sink.budget, 2, MIB);
+        give(&sink, 1, PEER_BYTES);
+        assert_eq!(sink.images.list().len(), 1);
+        assert_eq!(used(&sink, 2), MIB);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn file_expires_after_ten_minutes() {
+        let (sink, _) = recording(false);
+        give(&sink, 1, MIB);
+        let wait = std::time::Duration::from_secs;
+        tokio::time::sleep(wait(599)).await;
+        assert_eq!(sink.images.files().len(), 1);
+        tokio::time::sleep(wait(2)).await;
+        assert!(sink.images.files().is_empty());
+        assert_eq!(used(&sink, 1), 0);
+    }
+
+    #[tokio::test]
+    async fn open_dialog_delays_every_drop() {
+        let drops: [fn(&Images); 3] = [
+            |i| i.expire(1),
+            |i| i.remove_file(1).unwrap(),
+            |i| i.clear(),
+        ];
+        for drop_it in drops {
+            let (sink, _) = recording(false);
+            give(&sink, 1, MIB);
+            let saving = sink.images.begin_save(1).unwrap();
+            drop_it(&sink.images);
+            assert!(sink.images.files().is_empty());
+            assert_eq!(sink.images.remove_file(1), Err(NO_ITEM));
+            assert_eq!(used(&sink, 1), MIB);
+            assert_eq!((saving.name(), saving.content()), ("a.txt", &b"hello"[..]));
+            drop(saving);
+            assert_eq!(used(&sink, 1), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn clear_and_remove_return_the_charge() {
+        let (sink, _) = recording(false);
+        give(&sink, 1, MIB);
+        sink.images.clear();
+        assert_eq!(used(&sink, 1), 0);
+        give(&sink, 1, MIB);
+        assert_eq!(sink.images.remove_file(2), Ok(()));
+        assert_eq!(used(&sink, 1), 0);
+        assert_eq!(sink.images.remove_file(2), Err(NO_ITEM));
+    }
+
+    #[tokio::test]
+    async fn cancelled_save_keeps_the_file() {
+        let (sink, _) = recording(false);
+        give(&sink, 1, MIB);
+        drop(sink.images.begin_save(1).unwrap());
+        assert_eq!(sink.images.files().len(), 1);
+        assert_eq!(used(&sink, 1), MIB);
+    }
+
+    #[tokio::test]
+    async fn done_returns_the_charge() {
+        let (sink, _) = recording(false);
+        give(&sink, 1, MIB);
+        sink.images.begin_save(1).unwrap().done();
+        assert!(sink.images.files().is_empty());
+        assert_eq!(used(&sink, 1), 0);
+        assert_eq!(sink.images.begin_save(1).err(), Some(NO_ITEM));
+    }
+
+    #[tokio::test]
+    async fn second_dialog_is_busy() {
+        let (sink, _) = recording(false);
+        give(&sink, 1, MIB);
+        give(&sink, 2, MIB);
+        let open = sink.images.begin_save(1).unwrap();
+        for id in [1, 2] {
+            assert_eq!(sink.images.begin_save(id).err(), Some(SAVE_BUSY));
+        }
+        drop(open);
+        assert!(sink.images.begin_save(2).is_ok());
+    }
+
+    #[tokio::test]
+    async fn resent_file_is_kept_once() {
+        let (sink, _) = recording(false);
+        let id = Uuid::new_v4();
+        for _ in 0..2 {
+            let charge = sink.budget.charge(fp(1), MIB).unwrap();
+            let file = ReceivedFile::unpack(pack("a.txt", b"hello")).unwrap();
+            sink.accept_file(fp(1), "PC", id, file, charge);
+        }
+        assert_eq!(sink.images.files().len(), 1);
+        assert_eq!(used(&sink, 1), MIB);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(start_paused = true)]
+    async fn resend_takes_over_a_dead_transfer() {
+        use crate::protocol::chunks;
+        use crate::transport::tests::PEER;
+        let (sink, _) = recording(false);
+        let (bytes, cfg) = (pack("a.bin", &[7; 60_000]), Config::default());
+        let (t, reserve) = (Uuid::new_v4(), |id, mime, size| {
+            sink.space(fp(1), id, mime, size)
+        });
+        let (dead, mut old) = pair();
+        let (live, mut new) = pair();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let list = chunks(PEER, 1, t, Mime::File, &bytes);
+        let peers = async {
+            old.greet().await;
+            old.send(list[0].clone());
+            while used(&sink, 1) == 0 {
+                tokio::task::yield_now().await;
+            }
+            new.greet().await;
+            for e in &list {
+                new.send(e.clone());
+            }
+            assert_eq!(new.next().await.body, Body::Ack { message_id: t });
+            assert_eq!(used(&sink, 1), bytes.len() as u64);
+            old.send(list[1].clone());
+            let refused = old.next().await.body;
+            assert!(matches!(refused, Body::Reject { .. }), "{refused:?}");
+        };
+        tokio::select! {
+            () = peers => {}
+            _ = async {
+                tokio::join!(
+                    crate::transport::run_receiver(dead, ID, &cfg, reserve, tx.clone()),
+                    crate::transport::run_receiver(live, ID, &cfg, reserve, tx.clone()),
+                )
+            } => panic!("receivers ended"),
+        }
+        assert!(matches!(rx.try_recv(), Ok(Delivery::File { .. })));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(used(&sink, 1), 0);
+    }
+
+    #[test]
+    fn only_windows_takes_files() {
+        let (sink, _) = recording(false);
+        let space = sink.space(fp(1), Uuid::new_v4(), Mime::File, MIB);
+        if cfg!(windows) {
+            assert!(matches!(space, Space::Charged(_)));
+        } else {
+            assert!(matches!(space, Space::Unsupported));
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn file_crosses_lan_and_relay() {
+        let content = vec![7; 100_000];
+        let (bytes, cfg) = (pack("a.bin", &content), Config::default());
+        let sent = Content {
+            mime: Mime::File,
+            bytes: &bytes,
+        };
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let (addr, sink) = serving(&a, &b).await;
+        let tls = Tls::pinned(&a, peers_with(&b, "PC-B"));
+        let (own, id) = (a.device_id(), Uuid::new_v4());
+        let to = b.fingerprint();
+        let first = send_content_to(addr, to, &own, &tls, id, sent, &cfg).await;
+        assert_eq!(first, Ok(()));
+        arrived(&sink).await;
+        assert_eq!(sink.images.begin_save(1).unwrap().content(), content);
+        let again = Uuid::new_v4();
+        let second = send_content_to(addr, to, &own, &tls, again, sent, &cfg).await;
+        assert_eq!(second, Err("device has no room for the file"));
+
+        use crate::transport::relay::tests::pair_nodes;
+        let (a, mut b, _w) = pair_nodes(cfg).await;
+        let (own, to) = (a.id.device_id(), b.id.fingerprint());
+        let relayed = send_content_relay(&a.links, to, &own, &a.tls, id, sent, &cfg).await;
+        assert_eq!(relayed, Ok(()));
+        let Some(Delivery::File { file, .. }) = b.got.recv().await else {
+            panic!("no file");
+        };
+        assert_eq!(
+            (file.name.as_str(), file.content()),
+            ("a.bin", &content[..])
+        );
+    }
+
+    #[test]
+    fn file_rejections_map_to_fixed_labels() {
+        let refused = |reason| {
+            file_label(SendError {
+                sent: true,
+                error: TransportError::Rejected(reason),
+            })
+        };
+        for (reason, label) in [
+            (Reason::TooLarge, "device has no room for the file"),
+            (Reason::Malformed, "file refused"),
+            (Reason::UnsupportedMime, "device does not support files"),
+            (Reason::UnsupportedType, "device does not support files"),
+        ] {
+            assert_eq!(refused(reason), label);
+            assert!(crate::commands::FINAL.contains(&label));
+        }
+        let offline = SendError {
+            sent: false,
+            error: TransportError::Io,
+        };
+        assert_eq!(file_label(offline), "device offline");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn old_peer_refuses_a_file() {
+        let (mut link, mut peer) = pair();
+        let (bytes, cfg) = (crate::files::pack("a.txt", b"a"), Config::default());
+        let content = Content {
+            mime: Mime::File,
+            bytes: &bytes,
+        };
+        let old = async {
+            peer.greet().await;
+            let first = peer.next().await;
+            peer.reply(Body::Reject {
+                message_id: Some(first.message_id),
+                reason: Reason::UnsupportedMime,
+            });
+        };
+        let (r, ()) = tokio::join!(
+            send_content_once(&mut link, ID, Uuid::new_v4(), content, &cfg),
+            old
+        );
+        let label = content.label();
+        assert_eq!(r.map_err(label), Err("device does not support files"));
+    }
+
+    #[cfg(windows)]
+    pub(super) fn largest() -> Vec<u8> {
+        let room = pastevia_proto::MAX_FILE_BYTES - 1 - "a.bin".len();
+        let content: Vec<u8> = (0..room as u32)
+            .map(|i| i.wrapping_mul(0x9e37_79b9).to_be_bytes()[0])
+            .collect();
+        pack("a.bin", &content)
+    }
+
+    #[cfg(windows)]
+    pub(super) async fn arrived(sink: &Sink) {
+        let found = async {
+            while sink.images.files().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        let limit = std::time::Duration::from_secs(5);
+        timeout(limit, found).await.unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "sends 25 MiB over loopback; run in release"]
+    async fn largest_file_over_loopback() {
+        let (bytes, cfg) = (largest(), Config::default());
+        assert_eq!(bytes.len(), 26_214_400);
+        let sent = Content {
+            mime: Mime::File,
+            bytes: &bytes,
+        };
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let (addr, sink) = serving(&a, &b).await;
+        let tls = Tls::pinned(&a, peers_with(&b, "PC-B"));
+        let (own, to, id) = (a.device_id(), b.fingerprint(), Uuid::new_v4());
+        let start = std::time::Instant::now();
+        let result = send_content_to(addr, to, &own, &tls, id, sent, &cfg).await;
+        println!("loopback: {} bytes in {:?}", bytes.len(), start.elapsed());
+        assert_eq!(result, Ok(()));
+        assert!(start.elapsed() < crate::commands::IMAGE_SEND_LIMIT);
+        arrived(&sink).await;
+        let held = sink.images.begin_save(1).unwrap();
+        assert!(held.content() == &bytes[bytes.len() - held.content().len()..]);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "reads a file from the real clipboard and opens the real save dialog"]
+    async fn copied_file_is_saved_with_the_dialog() {
+        use crate::commands::{read_file_from, save_with};
+        let mut cb = crate::clipboard::SystemClipboard::new().unwrap();
+        let bytes = read_file_from(&mut cb).unwrap();
+        let copied = ReceivedFile::unpack(bytes.clone()).unwrap();
+        let sent = Content {
+            mime: Mime::File,
+            bytes: &bytes,
+        };
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let (addr, sink) = serving(&a, &b).await;
+        let tls = Tls::pinned(&a, peers_with(&b, "PC-B"));
+        let (own, to, cfg) = (a.device_id(), b.fingerprint(), Config::default());
+        let id = Uuid::new_v4();
+        let result = send_content_to(addr, to, &own, &tls, id, sent, &cfg).await;
+        assert_eq!(result, Ok(()));
+        arrived(&sink).await;
+        let images = Arc::clone(&sink.images);
+        let dialog = tokio::task::spawn_blocking(move || {
+            let mut chosen = None;
+            let saved = save_with(&images, 1, |name| {
+                chosen = rfd::FileDialog::new().set_file_name(name).save_file();
+                chosen.clone()
+            });
+            (saved, chosen)
+        });
+        let (saved, chosen) = dialog.await.unwrap();
+        assert_eq!(saved, Ok(true));
+        let chosen = chosen.unwrap();
+        assert!(std::fs::read(&chosen).unwrap() == copied.content());
+        let zone = std::fs::read_to_string(format!("{}:Zone.Identifier", chosen.display()));
+        println!("saved {} bytes, stream {zone:?}", copied.content().len());
+        assert_eq!(zone.unwrap(), "[ZoneTransfer]\r\nZoneId=3\r\n");
+        assert!(sink.images.files().is_empty());
     }
 }

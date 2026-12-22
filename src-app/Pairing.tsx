@@ -387,6 +387,7 @@ export function PairedList({
   canSendImage,
   onSendImage,
   onSendRich,
+  onSendFile,
   action,
   empty,
 }: {
@@ -400,6 +401,7 @@ export function PairedList({
   canSendImage: boolean;
   onSendImage: (id: string) => void;
   onSendRich?: (id: string) => void;
+  onSendFile?: (id: string) => void;
   action?: ReactNode;
   empty?: ReactNode;
 }) {
@@ -433,6 +435,17 @@ export function PairedList({
               onClick={() => onSendRich(d.id)}
             >
               {m.sendRich}
+            </Button>
+          )}
+          {onSendFile && (
+            <Button
+              variant="outline"
+              size="sm"
+              aria-label={m.sendFileTo(d.name)}
+              disabled={!canSendImage || !reachable || d.kind === "web"}
+              onClick={() => onSendFile(d.id)}
+            >
+              {m.sendFile}
             </Button>
           )}
           <Button

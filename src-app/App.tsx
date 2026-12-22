@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Settings } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { HistorySetting, ImageList, IncomingList } from "./Incoming";
+import { FileList, HistorySetting, ImageList, IncomingList } from "./Incoming";
 import {
   explain,
   type Key,
@@ -162,6 +162,11 @@ function App() {
   const sendImage = (id: string) =>
     deliver(async () => {
       await invoke("send_image", { id });
+    });
+
+  const sendFile = (id: string) =>
+    deliver(async () => {
+      await invoke("send_file", { id });
     });
 
   const sendRich = async (id: string) => {
@@ -343,7 +348,8 @@ function App() {
                 onSend={send}
                 canSendImage={!sending}
                 onSendImage={sendImage}
-                onSendRich={__RICH_TEXT__ ? sendRich : undefined}
+                onSendRich={__WINDOWS__ ? sendRich : undefined}
+                onSendFile={__WINDOWS__ ? sendFile : undefined}
                 empty={
                   <Button
                     variant="link"
@@ -368,6 +374,7 @@ function App() {
             </div>
 
             <div className="flex flex-col gap-6 p-6">
+              <FileList />
               <ImageList />
               <IncomingList />
             </div>

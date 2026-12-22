@@ -1,6 +1,7 @@
 use crate::autosync::AutoSync;
 use crate::clipboard::{Clipboard, ClipboardError};
 use crate::discovery::{Device, DeviceList, is_device_id, parse_manual};
+use crate::files;
 use crate::keystore::{SecretStore, load_or_create};
 use crate::picture::Picture;
 use crate::sync::{Images, Inbox, NO_ITEM, NO_RICH_TEXT};
@@ -31,6 +32,30 @@ pub fn read_image_from(cb: &mut impl Clipboard) -> Result<Picture, String> {
 pub fn write_image_to(cb: &mut impl Clipboard, images: &Images, id: u64) -> Result<(), String> {
     let picture = images.get(id).map_err(str::to_owned)?;
     cb.write_image(&picture).map_err(|e| e.to_string())
+}
+
+pub fn read_file_from(cb: &mut impl Clipboard) -> Result<Vec<u8>, String> {
+    let files = cb.read_files().map_err(|e| match e {
+        ClipboardError::Empty => files::NO_FILE.to_owned(),
+        ClipboardError::NotSupported => files::NO_FILES_HERE.to_owned(),
+        e => e.to_string(),
+    })?;
+    files::read_one(&files, pastevia_proto::MAX_FILE_BYTES).map_err(str::to_owned)
+}
+
+#[cfg(windows)]
+pub fn save_with(
+    images: &Arc<Images>,
+    id: u64,
+    ask: impl FnOnce(&str) -> Option<PathBuf>,
+) -> Result<bool, String> {
+    let saving = images.begin_save(id)?;
+    let Some(path) = ask(&saving.name().replace('%', "_")) else {
+        return Ok(false);
+    };
+    files::write_saved(&path, saving.content())?;
+    saving.done();
+    Ok(true)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -182,6 +207,10 @@ pub fn rich_target(peers: &Peers, id: &str) -> Result<(), String> {
     app_target(peers, id, "formatted text is not sent to a web browser")
 }
 
+pub fn file_target(peers: &Peers, id: &str) -> Result<(), String> {
+    app_target(peers, id, "files are not sent to a web browser")
+}
+
 pub fn paired_id(peers: &Peers, id: &str) -> Result<(), String> {
     find_paired(peers, id).map(|_| ())
 }
@@ -263,7 +292,7 @@ pub fn lan_config(relay_on: bool) -> Config {
         Config::default()
     }
 }
-pub const FINAL: [&str; 7] = [
+pub const FINAL: [&str; 10] = [
     "text exceeds 64 KiB",
     "device has no room for the image",
     "unsupported image",
@@ -271,6 +300,9 @@ pub const FINAL: [&str; 7] = [
     "device has no room for the text",
     NO_RICH_TEXT,
     "formatted text refused",
+    "device has no room for the file",
+    "device does not support files",
+    "file refused",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -283,6 +315,14 @@ pub enum Route {
 pub enum RelayTry {
     Retry,
     Final(&'static str),
+}
+
+fn limit_label(limit: Duration) -> &'static str {
+    if limit == IMAGE_SEND_LIMIT {
+        "sending took too long"
+    } else {
+        "device offline"
+    }
 }
 
 pub async fn send_hybrid<L, LF, R, RF>(
@@ -321,7 +361,7 @@ where
     };
     tokio::time::timeout(limit, attempts)
         .await
-        .unwrap_or_else(|_| Err("device offline".to_owned()))
+        .unwrap_or_else(|_| Err(limit_label(limit).to_owned()))
 }
 
 #[derive(PartialEq, Eq, serde::Serialize)]
@@ -1099,6 +1139,10 @@ b"
             "remove-image",
             "send-rich",
             "copy-incoming",
+            "send-file",
+            "list-files",
+            "save-file",
+            "remove-file",
         ] {
             assert!(cap.contains(&format!("\"allow-{cmd}\"")), "{cmd}");
         }
@@ -1200,7 +1244,7 @@ b"
     }
 
     #[test]
-    fn web_peers_get_no_rich_text() {
+    fn web_peers_get_no_rich_text_or_files() {
         let peers = Peers::load(temp_peers()).unwrap();
         let app = paired(&peers);
         let web = web_paired(&peers);
@@ -1208,6 +1252,11 @@ b"
         assert_eq!(
             rich_target(&peers, &web.fingerprint.device_id()),
             Err("formatted text is not sent to a web browser".to_owned())
+        );
+        assert_eq!(file_target(&peers, &app.fingerprint.device_id()), Ok(()));
+        assert_eq!(
+            file_target(&peers, &web.fingerprint.device_id()),
+            Err("files are not sent to a web browser".to_owned())
         );
     }
 
@@ -1359,5 +1408,163 @@ b"
         let mut cb = CopiedAgain(copied("<b>a</b>"));
         let sent = outgoing_with(&mut cb, SECOND, |_| None);
         assert_eq!(sent, Ok(Outgoing::Plain("plain".into())));
+    }
+
+    fn folder() -> PathBuf {
+        let d = std::env::temp_dir().join(format!("pastevia-file-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn with_files(files: Vec<PathBuf>) -> MemoryClipboard {
+        let mut cb = MemoryClipboard::default();
+        cb.files = files;
+        cb
+    }
+
+    #[test]
+    fn reads_one_file() {
+        let d = folder();
+        for content in ["hello", ""] {
+            let path = d.join("รายงาน.txt");
+            std::fs::write(&path, content).unwrap();
+            let bytes = read_file_from(&mut with_files(vec![path])).unwrap();
+            let file = crate::files::ReceivedFile::unpack(bytes).unwrap();
+            assert_eq!(file.name, "รายงาน.txt");
+            assert_eq!(file.content(), content.as_bytes());
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn refuses_other_selections() {
+        let d = folder();
+        let path = d.join("a.txt");
+        std::fs::write(&path, "hello").unwrap();
+        let read = |files: Vec<PathBuf>| read_file_from(&mut with_files(files)).unwrap_err();
+        assert_eq!(read(vec![]), "clipboard has no file");
+        assert_eq!(
+            read(vec![path.clone(), path.clone()]),
+            "only one file can be sent"
+        );
+        assert_eq!(read(vec![d.clone()]), "only one file can be sent");
+        assert_eq!(read(vec![d.join("missing")]), "file cannot be read");
+        assert_eq!(
+            read_file_from(&mut TextOnly(String::new())),
+            Err("files not supported on this device".to_owned())
+        );
+        let packed = 1 + "a.txt".len() + "hello".len();
+        let one = [path];
+        assert_eq!(
+            crate::files::read_one(&one, packed).map(|b| b.len()),
+            Ok(packed)
+        );
+        assert_eq!(
+            crate::files::read_one(&one, packed - 1),
+            Err("file exceeds 25 MiB")
+        );
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn only_a_clipboard_error_is_passed_on() {
+        struct Busy;
+        impl Clipboard for Busy {
+            fn read_text(&mut self) -> Result<String, ClipboardError> {
+                Err(ClipboardError::Empty)
+            }
+            fn write_text(&mut self, _: &str) -> Result<(), ClipboardError> {
+                Ok(())
+            }
+            fn read_files(&mut self) -> Result<Vec<PathBuf>, ClipboardError> {
+                Err(ClipboardError::Unavailable("occupied"))
+            }
+        }
+        assert_eq!(
+            read_file_from(&mut Busy),
+            Err("clipboard unavailable: occupied".to_owned())
+        );
+    }
+
+    #[cfg(windows)]
+    fn held_file(name: &str) -> Arc<Images> {
+        let images = Arc::new(Images::new(crate::sync::IMAGE_CAP));
+        let budget = Arc::new(crate::budget::Budget::default());
+        let from = Fingerprint([1; 32]);
+        let charge = budget.charge_file(from, 1).unwrap();
+        let packed = files::pack(name, b"hello");
+        let file = files::ReceivedFile::unpack(packed).unwrap();
+        images.push_file(from, "PC".into(), file, charge);
+        images
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn save_writes_once_and_drops() {
+        let (d, images) = (folder(), held_file("a.url"));
+        let saved = save_with(&images, 1, |name| {
+            assert_eq!(name, "a.url.txt");
+            Some(d.join(name))
+        });
+        assert_eq!(saved, Ok(true));
+        assert_eq!(std::fs::read(d.join("a.url.txt")).unwrap(), b"hello");
+        assert!(images.files().is_empty());
+        let again = save_with(&images, 1, |_| panic!("asked again"));
+        assert_eq!(again, Err(crate::sync::NO_ITEM.to_owned()));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn suggested_name_has_no_environment_variable() {
+        let images = held_file("%APPDATA%.txt");
+        let ask = |name: &str| {
+            assert_eq!(name, "_APPDATA_.txt");
+            None
+        };
+        assert_eq!(save_with(&images, 1, ask), Ok(false));
+        assert_eq!(images.files()[0].name, "%APPDATA%.txt");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_content_send_does_not_claim_the_device_is_offline() {
+        let addrs = [sa("10.0.0.1:1")];
+        let slow = |_| std::future::pending();
+        let sent = send_hybrid(&addrs, IMAGE_SEND_LIMIT, slow, NO_RELAY).await;
+        assert_eq!(sent, Err("sending took too long".to_owned()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cancelled_save_writes_nothing() {
+        let images = held_file("a.txt");
+        assert_eq!(save_with(&images, 1, |_| None), Ok(false));
+        assert_eq!(images.files().len(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_save_keeps_the_file() {
+        let (d, images) = (folder(), held_file("a.txt"));
+        let missing = |name: &str| Some(d.join("missing").join(name));
+        assert_eq!(
+            save_with(&images, 1, missing),
+            Err(files::NOT_SAVED.to_owned())
+        );
+        assert_eq!(images.files().len(), 1);
+        assert_eq!(save_with(&images, 1, |name| Some(d.join(name))), Ok(true));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn save_while_open_is_busy() {
+        let images = held_file("a.txt");
+        let first = save_with(&images, 1, |_| {
+            let second = save_with(&images, 1, |_| panic!("two dialogs"));
+            assert_eq!(second, Err(crate::sync::SAVE_BUSY.to_owned()));
+            None
+        });
+        assert_eq!(first, Ok(false));
     }
 }

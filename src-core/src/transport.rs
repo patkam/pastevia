@@ -9,7 +9,8 @@ use tokio::sync::{Notify, mpsc};
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
-use crate::budget::{Charge, RICH_CHARGE, Space};
+use crate::budget::{Charge, RICH_CHARGE, Slot, Space, empty};
+use crate::files::ReceivedFile;
 use crate::picture::{Mime, Picture};
 use crate::protocol::{Body, Envelope, MAX_TEXT_BYTES, Reason};
 
@@ -268,6 +269,11 @@ pub enum Delivery {
         doc: Doc,
         charge: Charge,
     },
+    File {
+        id: Uuid,
+        file: ReceivedFile,
+        charge: Charge,
+    },
 }
 
 impl fmt::Debug for Delivery {
@@ -287,6 +293,11 @@ impl fmt::Debug for Delivery {
                 .debug_struct("Rich")
                 .field("id", id)
                 .field("doc", doc)
+                .finish(),
+            Delivery::File { id, file, .. } => f
+                .debug_struct("File")
+                .field("id", id)
+                .field("file", file)
                 .finish(),
         }
     }
@@ -318,7 +329,7 @@ struct Assembly {
     size: u64,
     next: u32,
     until: tokio::time::Instant,
-    held: Option<(Vec<u8>, Charge)>,
+    held: Option<Slot>,
 }
 
 enum Step {
@@ -336,7 +347,7 @@ fn buffer(size: u64) -> Option<Vec<u8>> {
 fn assemble(
     open: &mut Option<Assembly>,
     c: Chunk,
-    reserve: &impl Fn(Uuid, u64) -> Space,
+    reserve: &impl Fn(Uuid, Mime, u64) -> Space,
 ) -> Result<Step, (Uuid, Reason)> {
     let a = match open {
         Some(a) => a,
@@ -344,12 +355,15 @@ fn assemble(
             let full = (c.transfer_id, Reason::TooLarge);
             let need = match c.mime {
                 Mime::Rich => RICH_CHARGE,
-                Mime::Png | Mime::Jpeg => c.size,
+                Mime::Png | Mime::Jpeg | Mime::File => c.size,
             };
-            let held = match reserve(c.transfer_id, need) {
-                Space::Charged(charge) => Some((buffer(c.size).ok_or(full)?, charge)),
+            let held = match reserve(c.transfer_id, c.mime, need) {
+                Space::Charged(charge) => {
+                    Some(charge.hold(c.transfer_id, buffer(c.size).ok_or(full)?))
+                }
                 Space::Duplicate => None,
                 Space::Full => return Err(full),
+                Space::Unsupported => return Err((c.transfer_id, Reason::UnsupportedMime)),
             };
             open.insert(Assembly {
                 transfer_id: c.transfer_id,
@@ -367,21 +381,25 @@ fn assemble(
     if !same || c.index != a.next {
         return Err((a.transfer_id, Reason::Malformed));
     }
-    if let Some((buf, _)) = &mut a.held {
+    if let Some(slot) = &a.held {
+        let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        let (buf, _) = slot.as_mut().ok_or((a.transfer_id, Reason::Malformed))?;
         buf.extend_from_slice(&c.data);
     }
     a.next += 1;
     if a.next < a.count {
         return Ok(Step::More);
     }
-    let Some((buf, charge)) = open.take().and_then(|a| a.held) else {
+    let id = c.transfer_id;
+    let Some(slot) = open.take().and_then(|a| a.held) else {
         return Ok(Step::Duplicate);
     };
-    let id = c.transfer_id;
+    let (buf, charge) = empty(&slot).ok_or((id, Reason::Malformed))?;
     let delivery = match c.mime {
         Mime::Rich => pastevia_rich::parse(&buf)
             .map(|doc| Delivery::Rich { id, doc, charge })
             .map_err(|_| Reason::Malformed),
+        Mime::File => ReceivedFile::unpack(buf).map(|file| Delivery::File { id, file, charge }),
         Mime::Png | Mime::Jpeg => {
             Picture::check(c.mime.as_str(), buf).map(|picture| Delivery::Image {
                 id,
@@ -397,7 +415,7 @@ pub async fn run_receiver<L: Link>(
     mut link: L,
     own_id: &str,
     cfg: &Config,
-    reserve: impl Fn(Uuid, u64) -> Space,
+    reserve: impl Fn(Uuid, Mime, u64) -> Space,
     delivered: mpsc::Sender<Delivery>,
 ) -> TransportError {
     match receive(&mut link, own_id, cfg, &reserve, &delivered).await {
@@ -437,7 +455,7 @@ async fn receive<L: Link>(
     link: &mut L,
     own_id: &str,
     cfg: &Config,
-    reserve: &impl Fn(Uuid, u64) -> Space,
+    reserve: &impl Fn(Uuid, Mime, u64) -> Space,
     delivered: &mpsc::Sender<Delivery>,
 ) -> Result<Infallible, TransportError> {
     let mut seq = 0;
@@ -1182,7 +1200,7 @@ pub(crate) mod tests {
         };
         assert!(matches!(assemble(&mut open, first, &space), Ok(Step::More)));
         let a = open.unwrap();
-        let (buf, charge) = a.held.unwrap();
+        let (buf, charge) = empty(&a.held.unwrap()).unwrap();
         assert_eq!(buf.capacity() as u64, declared);
         assert_eq!(charge.size(), declared);
     }
@@ -1194,7 +1212,7 @@ pub(crate) mod tests {
         let t = Uuid::new_v4();
         peer.reply(Body::Hello);
         peer.send(chunks(PEER, 1, t, Mime::Png, &noisy_png(200, 200).bytes).remove(0));
-        let e = run_receiver(link, ID, &Config::default(), |_, _| Space::Full, tx).await;
+        let e = run_receiver(link, ID, &Config::default(), |_, _, _| Space::Full, tx).await;
         assert_eq!(e, TransportError::Rejected(Reason::TooLarge));
         assert_eq!(peer.next().await.body, Body::Hello);
         assert_eq!(peer.next().await.body, reject(t, Reason::TooLarge));
@@ -1218,7 +1236,7 @@ pub(crate) mod tests {
         peer.send(list[0].clone());
         peer.send(list[2].clone());
         let taken = std::sync::atomic::AtomicU64::new(0);
-        let reserve = |_, n| {
+        let reserve = |_, _, n| {
             taken.fetch_add(n, std::sync::atomic::Ordering::SeqCst);
             budget.charge(fp, n).into()
         };
@@ -1259,7 +1277,7 @@ pub(crate) mod tests {
         };
         let (tx, _rx) = mpsc::channel(4);
         let budget = Arc::new(Budget::default());
-        let reserve = |_, n| budget.charge(Fingerprint([1; 32]), n).into();
+        let reserve = |_, _, n| budget.charge(Fingerprint([1; 32]), n).into();
         let start = Instant::now();
         let cfg = Config::default();
         let ended = timeout(
@@ -1360,7 +1378,7 @@ pub(crate) mod tests {
         peer.reply(Body::Hello);
         peer.send(chunks(PEER, 1, t, Mime::Rich, b"<b>html</b>").remove(0));
         let store = Arc::clone(&budget);
-        let reserve = move |_, size| store.charge(from, size).into();
+        let reserve = move |_, _, size| store.charge(from, size).into();
         let e = run_receiver(link, ID, &Config::default(), reserve, tx).await;
         assert_eq!(e, TransportError::Rejected(Reason::Malformed));
         assert_eq!(peer.next().await.body, Body::Hello);
@@ -1384,5 +1402,60 @@ pub(crate) mod tests {
             panic!("not delivered");
         };
         assert_eq!(charge.size(), 3 * 1024 * 1024);
+    }
+
+    #[test]
+    fn file_buffer_is_exactly_the_transfer() {
+        let bytes = crate::files::pack("a.bin", &[7; 60_000]);
+        let id = Uuid::new_v4();
+        let mut open = None;
+        let mut done = None;
+        for (index, data) in bytes.chunks(crate::protocol::CHUNK_BYTES).enumerate() {
+            let chunk = Chunk {
+                transfer_id: id,
+                index: index as u32,
+                count: 2,
+                mime: Mime::File,
+                size: bytes.len() as u64,
+                data: data.to_vec(),
+            };
+            let step = assemble(&mut open, chunk, &space);
+            if let Some(a) = &open {
+                let slot = a.held.as_ref().unwrap().lock().unwrap();
+                let (buf, charge) = slot.as_ref().unwrap();
+                assert_eq!(buf.capacity(), bytes.len());
+                assert_eq!(charge.size(), bytes.len() as u64);
+            }
+            done = step.ok();
+        }
+        let Some(Step::Done(Delivery::File { file, .. })) = done else {
+            panic!("not delivered");
+        };
+        assert_eq!(file.name, "a.bin");
+        assert_eq!(file.content(), [7; 60_000]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unsupported_file_is_refused() {
+        let (link, mut peer) = pair();
+        let (tx, mut rx) = mpsc::channel(4);
+        let t = Uuid::new_v4();
+        peer.reply(Body::Hello);
+        peer.send(chunks(PEER, 1, t, Mime::File, b"\x01ab").remove(0));
+        let none = |_, _, _| Space::Unsupported;
+        let e = run_receiver(link, ID, &Config::default(), none, tx).await;
+        assert_eq!(e, TransportError::Rejected(Reason::UnsupportedMime));
+        assert_eq!(peer.next().await.body, Body::Hello);
+        assert_eq!(peer.next().await.body, reject(t, Reason::UnsupportedMime));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bad_file_header_is_malformed() {
+        let t = Uuid::new_v4();
+        let (e, replies, got) = refused(chunks(PEER, 1, t, Mime::File, b"\x09ab")).await;
+        assert_eq!(e, TransportError::Rejected(Reason::Malformed));
+        assert_eq!(replies, [Body::Hello, reject(t, Reason::Malformed)]);
+        assert!(!got);
     }
 }

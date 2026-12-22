@@ -22,6 +22,10 @@ pub trait Clipboard {
         Err(ClipboardError::NotSupported)
     }
 
+    fn read_files(&mut self) -> Result<Vec<std::path::PathBuf>, ClipboardError> {
+        Err(ClipboardError::NotSupported)
+    }
+
     fn write_html(&mut self, _html: &str, _text: &str) -> Result<(), ClipboardError> {
         Err(ClipboardError::NotSupported)
     }
@@ -128,10 +132,15 @@ pub struct MemoryClipboard {
     text: Option<String>,
     image: Option<Picture>,
     html: Option<String>,
+    pub files: Vec<std::path::PathBuf>,
 }
 
 #[cfg(test)]
 impl Clipboard for MemoryClipboard {
+    fn read_files(&mut self) -> Result<Vec<std::path::PathBuf>, ClipboardError> {
+        Ok(self.files.clone())
+    }
+
     fn read_text(&mut self) -> Result<String, ClipboardError> {
         self.text.clone().ok_or(ClipboardError::Empty)
     }

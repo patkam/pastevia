@@ -3,6 +3,7 @@ pub mod budget;
 pub mod clipboard;
 pub mod commands;
 pub mod discovery;
+pub mod files;
 pub mod history;
 #[cfg(windows)]
 pub mod html;
@@ -37,7 +38,8 @@ use settings::SettingsStore;
 #[cfg(desktop)]
 use status::StatusInput;
 use sync::{
-    Content, HISTORY_FAILED, IMAGE_CAP, INBOX_CAP, ImageInfo, Images, Inbox, Incoming, Sink,
+    Content, FileInfo, HISTORY_FAILED, IMAGE_CAP, INBOX_CAP, ImageInfo, Images, Inbox, Incoming,
+    Sink,
 };
 #[cfg(desktop)]
 use tauri::WindowEvent;
@@ -410,6 +412,55 @@ async fn copy_incoming(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn send_file(app: AppHandle, id: String) -> Result<(), String> {
+    commands::file_target(&trusted(&app.state::<TrustState>())?.peers, &id)?;
+    let reader = app.clone();
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        commands::read_file_from(&mut image_clipboard(&reader)?)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let (mime, bytes) = (Mime::File, bytes.as_slice());
+    send_content(&app, &id, Content { mime, bytes }).await
+}
+
+#[tauri::command]
+fn list_files(images: State<Arc<Images>>) -> Vec<FileInfo> {
+    images.files()
+}
+
+#[cfg(windows)]
+#[tauri::command]
+async fn save_file(
+    window: tauri::WebviewWindow,
+    images: State<'_, Arc<Images>>,
+    id: u64,
+) -> Result<bool, String> {
+    let images = Arc::clone(&images);
+    tauri::async_runtime::spawn_blocking(move || {
+        commands::save_with(&images, id, |name| {
+            rfd::FileDialog::new()
+                .set_file_name(name)
+                .set_parent(&window)
+                .save_file()
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+fn save_file() -> Result<bool, String> {
+    Err(files::NO_FILES_HERE.to_owned())
+}
+
+#[tauri::command]
+fn remove_file(images: State<Arc<Images>>, id: u64) -> Result<(), String> {
+    images.remove_file(id).map_err(str::to_owned)
 }
 
 #[tauri::command]
@@ -1145,7 +1196,11 @@ pub fn run() {
             copy_image,
             remove_image,
             send_rich,
-            copy_incoming
+            copy_incoming,
+            send_file,
+            list_files,
+            save_file,
+            remove_file
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
