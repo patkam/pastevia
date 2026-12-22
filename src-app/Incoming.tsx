@@ -7,6 +7,7 @@ import {
   useState,
 } from "react";
 import { Button } from "@/components/ui/button";
+import { useFocusReturn } from "./focus";
 import { explain, useMessages } from "./i18n";
 
 type Incoming = {
@@ -88,6 +89,7 @@ export function IncomingList() {
   const [clearFailed, setClearFailed] = useState(false);
   const [query, setQuery] = useState("");
   const [itemError, setItemError] = useState<string | null>(null);
+  const holdFocus = useFocusReturn("incoming-heading");
 
   const refresh = useCallback(
     () =>
@@ -108,6 +110,7 @@ export function IncomingList() {
   }, [refresh]);
 
   async function change(cmd: string, args: Record<string, unknown>) {
+    holdFocus();
     try {
       await invoke(cmd, args);
       setItemError(null);
@@ -136,6 +139,7 @@ export function IncomingList() {
   }
 
   async function clear() {
+    holdFocus();
     try {
       await invoke("clear_incoming");
       setItems([]);
@@ -150,7 +154,7 @@ export function IncomingList() {
   return (
     <section aria-labelledby="incoming-heading" className="flex flex-col gap-2">
       <div className="flex items-center gap-2">
-        <h2 id="incoming-heading" className="flex-1">
+        <h2 id="incoming-heading" tabIndex={-1} className="flex-1">
           {m.incoming}
         </h2>
         {items.length > 0 && (
@@ -269,6 +273,7 @@ export function ImageList() {
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const asked = useRef(new Set<number>());
+  const holdFocus = useFocusReturn("images-heading");
 
   const refresh = useCallback(
     () => invoke<ImageInfo[]>("list_images").then(setItems, () => setItems([])),
@@ -300,6 +305,7 @@ export function ImageList() {
   }, [items]);
 
   async function act(cmd: string, id: number) {
+    holdFocus();
     try {
       await invoke(cmd, { id });
       setError(null);
@@ -314,7 +320,9 @@ export function ImageList() {
   if (items.length === 0) return null;
   return (
     <section aria-labelledby="images-heading" className="flex flex-col gap-2">
-      <h2 id="images-heading">{m.images}</h2>
+      <h2 id="images-heading" tabIndex={-1}>
+        {m.images}
+      </h2>
       <ul className="flex flex-col border-t">
         {items.map((img) => (
           <li key={img.id} className="flex items-start gap-2 border-b py-3">
@@ -371,6 +379,7 @@ export function FileList() {
   const [items, setItems] = useState<FileInfo[]>([]);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState("");
+  const holdFocus = useFocusReturn("files-heading");
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(
@@ -385,6 +394,7 @@ export function FileList() {
   }, [refresh]);
 
   async function act(cmd: string, { id, name }: FileInfo) {
+    holdFocus();
     setBusy(true);
     setSaved("");
     setError(null);
@@ -400,7 +410,9 @@ export function FileList() {
   if (items.length === 0 && !saved && error === null) return null;
   return (
     <section aria-labelledby="files-heading" className="flex flex-col gap-2">
-      <h2 id="files-heading">{m.files}</h2>
+      <h2 id="files-heading" tabIndex={-1}>
+        {m.files}
+      </h2>
       {items.length > 0 && (
         <ul className="flex flex-col border-t">
           {items.map((file) => (

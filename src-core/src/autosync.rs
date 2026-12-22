@@ -19,8 +19,31 @@ struct State {
     on: bool,
     paused: BTreeSet<String>,
     last: Option<String>,
+    queued: Option<Queued>,
     failed: BTreeSet<String>,
     start_failed: bool,
+}
+
+struct Queued {
+    from_id: String,
+    text: String,
+    before: Option<String>,
+}
+
+impl State {
+    fn drop_queued(&mut self) {
+        if let Some(q) = self.queued.take()
+            && self.last.as_ref() == Some(&q.text)
+        {
+            self.last = q.before;
+        }
+    }
+
+    fn drop_queued_from(&mut self, id: &str) {
+        if self.queued.as_ref().is_some_and(|q| q.from_id == id) {
+            self.drop_queued();
+        }
+    }
 }
 
 impl Default for AutoSync {
@@ -46,6 +69,7 @@ impl AutoSync {
         s.on = on;
         if !on {
             s.failed.clear();
+            s.drop_queued();
         }
         drop(s);
         self.changed.send_replace(());
@@ -80,6 +104,7 @@ impl AutoSync {
         let mut s = self.state();
         if paused {
             s.paused.insert(id.to_owned());
+            s.drop_queued_from(id);
         } else {
             s.paused.remove(id);
         }
@@ -119,9 +144,34 @@ impl AutoSync {
             && !s.paused.contains(from_id)
             && s.last.as_deref() != Some(text);
         if write {
+            let before = match s.queued.take() {
+                Some(q) if s.last.as_ref() == Some(&q.text) => q.before,
+                _ => s.last.take(),
+            };
             s.last = Some(text.to_owned());
+            s.queued = Some(Queued {
+                from_id: from_id.to_owned(),
+                text: text.to_owned(),
+                before,
+            });
         }
         write
+    }
+
+    pub fn claim(&self, from_id: &str, text: &str) -> bool {
+        let mut s = self.state();
+        let current = s
+            .queued
+            .as_ref()
+            .is_some_and(|q| q.from_id == from_id && q.text == text);
+        if current {
+            s.queued = None;
+        }
+        current
+    }
+
+    pub fn forget(&self, from_id: &str) {
+        self.state().drop_queued_from(from_id);
     }
 
     pub fn targets(
@@ -320,6 +370,7 @@ mod tests {
     fn off_keeps_last() {
         let a = on();
         assert!(a.incoming(B, "t"));
+        assert!(a.claim(B, "t"));
         a.set_on(false);
         a.set_on(true);
         assert!(!a.outgoing("t"));

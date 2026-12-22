@@ -22,7 +22,7 @@ pub(crate) enum Fail {
 
 fn fail(e: TransportError) -> Fail {
     match e {
-        TransportError::Untrusted => Fail::Untrusted,
+        TransportError::Untrusted | TransportError::Refused => Fail::Untrusted,
         _ => Fail::Other,
     }
 }

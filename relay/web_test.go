@@ -109,7 +109,7 @@ func get(t *testing.T, method, url string) (*http.Response, string, error) {
 func checkHeaders(t *testing.T, what string, resp *http.Response) {
 	t.Helper()
 	h := resp.Header
-	if h.Get("Content-Security-Policy") != wantCSP || h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Referrer-Policy") != "no-referrer" {
+	if h.Get("Content-Security-Policy") != wantCSP || h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Referrer-Policy") != "no-referrer" || h.Get("Strict-Transport-Security") != "max-age=2592000" {
 		t.Fatalf("%s: headers %v", what, h)
 	}
 }

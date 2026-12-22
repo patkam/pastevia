@@ -50,7 +50,11 @@ function Received({ item, labels }: { item: Item; labels: typeof strings.en }) {
 }
 
 export default function App() {
-  const t = strings[pickLang(navigator.language)];
+  const lang = pickLang(navigator.language);
+  const t = strings[lang];
+  useEffect(() => {
+    document.documentElement.lang = lang;
+  }, [lang]);
   const [phase, setPhase] = useState<
     "loading" | "busy" | "failed" | "ready" | "forgotten"
   >("loading");

@@ -203,10 +203,10 @@ where
         let dialed = timeout(cfg.connect_timeout, dial())
             .await
             .unwrap_or(Err(TransportError::Timeout));
-        if let Err(TransportError::Untrusted) =
+        if let Err(e @ (TransportError::Untrusted | TransportError::Refused)) =
             session(dialed, outbox, own_id, cfg, &mut failures).await
         {
-            return TransportError::Untrusted;
+            return e;
         }
         failures += 1;
         match cfg.backoff.delay(failures) {

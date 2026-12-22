@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { cn } from "cn";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { useFocusReturn } from "./focus";
 import { explain, type Problem, useMessages } from "./i18n";
 
 export type PairingStatus =
@@ -36,6 +37,8 @@ export function usePairing() {
   const [qr, setQr] = useState<QrImage | null>(null);
   const [web, setWeb] = useState(false);
   const waiting = status.state === "waiting";
+  const holdPairing = useFocusReturn("pairing-heading");
+  const holdPaired = useFocusReturn("paired-heading");
 
   useEffect(() => {
     if (!waiting) {
@@ -85,6 +88,7 @@ export function usePairing() {
   }
 
   async function start(cmd: string, next: PairingStatus, args?: object) {
+    holdPairing();
     if (await call(cmd, args as Record<string, unknown>)) {
       setWeb(cmd === "pairing_web");
       setStatus(next);
@@ -105,9 +109,16 @@ export function usePairing() {
     pairWeb: () => start("pairing_web", { state: "connecting" }),
     connect: (addr: string) =>
       start("pairing_connect", { state: "connecting" }, { addr }),
-    answer: (accept: boolean) => call("pairing_answer", { accept }),
-    cancel: () => call("pairing_cancel"),
+    answer: (accept: boolean) => {
+      holdPairing();
+      return call("pairing_answer", { accept });
+    },
+    cancel: () => {
+      holdPairing();
+      return call("pairing_cancel");
+    },
     revoke: async (id: string) => {
+      holdPaired();
       await call("revoke_device", { id });
       await refreshPaired();
     },
@@ -179,8 +190,8 @@ export function PairingPanel({
   const m = useMessages();
   return (
     <section aria-labelledby="pairing-heading" className="flex flex-col gap-3">
-      <div className="flex items-center gap-3">
-        <h2 id="pairing-heading" className="flex-1">
+      <div className="flex flex-wrap items-center gap-3">
+        <h2 id="pairing-heading" tabIndex={-1} className="flex-1">
           {m.pairing}
         </h2>
         {webPairing && (
@@ -325,7 +336,7 @@ function PairedRows({
   return (
     <section aria-labelledby="paired-heading" className="flex flex-col gap-2">
       <div className="flex items-center gap-3">
-        <h2 id="paired-heading" className="flex-1">
+        <h2 id="paired-heading" tabIndex={-1} className="flex-1">
           {m.paired}
         </h2>
         {action}
@@ -340,6 +351,7 @@ function PairedRows({
           {pairing.paired.map((d) => {
             const isOnline = online.has(d.id);
             const isPaused = paused.has(d.id);
+            const byAddress = viaManual && d.kind !== "web";
             return (
               <li
                 key={d.id}
@@ -365,13 +377,13 @@ function PairedRows({
                     ? m.isPaused
                     : isOnline
                       ? m.online
-                      : viaManual
+                      : byAddress
                         ? m.viaManual
                         : viaRelay
                           ? m.viaRelay
                           : m.offline}
                 </span>
-                {buttons(d, isOnline || viaManual || viaRelay, isPaused)}
+                {buttons(d, isOnline || byAddress || viaRelay, isPaused)}
               </li>
             );
           })}

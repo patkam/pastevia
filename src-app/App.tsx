@@ -286,8 +286,11 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
   return (
     <MessagesContext.Provider value={m}>
       <main className="mx-auto flex min-h-screen max-w-5xl flex-col">
-        <header className="flex items-end gap-6 border-b bg-card px-6 pt-2">
-          <h1 className="pb-2.5 text-lg font-semibold tracking-tight">
+        <header className="flex items-end gap-3 border-b bg-card px-4 pt-2 sm:gap-6 sm:px-6">
+          <h1
+            tabIndex={-1}
+            className="pb-2.5 text-lg font-semibold tracking-tight"
+          >
             Pastevia
           </h1>
           <nav aria-label={m.views} className="flex flex-1 items-end">
@@ -418,7 +421,7 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
                   {devices.map((d) => (
                     <li
                       key={d.id}
-                      className="flex items-center gap-3 border-b py-1.5"
+                      className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b py-1.5"
                     >
                       <span className="w-24 text-muted-foreground tabular-nums">
                         {d.manual ? m.manual : d.id.slice(0, 8)}
@@ -455,7 +458,7 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
                 </label>
                 <input
                   id="device-addr"
-                  className="h-8 flex-1 py-1 tabular-nums"
+                  className="h-8 min-w-0 flex-1 py-1 tabular-nums"
                   placeholder={m.address}
                   value={addr}
                   onChange={(e) => setAddr(e.target.value)}
@@ -485,7 +488,7 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
                 <input
                   id="device-name"
                   aria-describedby="device-name-hint"
-                  className="h-9 flex-1"
+                  className="h-9 min-w-0 flex-1"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                 />

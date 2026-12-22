@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/sha256"
@@ -76,6 +77,7 @@ func (s *Server) webHandler(cfg webConfig) http.Handler {
 		h.Set("Content-Security-Policy", contentSecurityPolicy)
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Strict-Transport-Security", "max-age=2592000")
 		if r.URL.Path == "/v1/ws" {
 			s.webSocket(cfg)(w, r)
 			return
@@ -116,7 +118,7 @@ func (s *Server) webSocket(cfg webConfig) http.HandlerFunc {
 			return
 		}
 		deadline := time.Now().Add(s.lim.Handshake)
-		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		conn, err := websocket.Accept(w, r, s.webOptions())
 		if err != nil {
 			return
 		}
@@ -130,6 +132,20 @@ func (s *Server) webSocket(cfg webConfig) http.HandlerFunc {
 		}
 		conn.SetReadLimit(int64(s.lim.MaxFrame) + 1)
 		s.serve(id, l, deadline)
+	}
+}
+
+func (s *Server) webOptions() *websocket.AcceptOptions {
+	rate := newBucket(s.lim.Burst, s.lim.Refill, s.lim.MinCost)
+	return &websocket.AcceptOptions{
+		InsecureSkipVerify: true,
+		OnPingReceived: func(_ context.Context, payload []byte) bool {
+			rate.wait(len(payload))
+			return true
+		},
+		OnPongReceived: func(_ context.Context, payload []byte) {
+			rate.wait(len(payload))
+		},
 	}
 }
 

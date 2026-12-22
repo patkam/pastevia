@@ -318,10 +318,34 @@ describe("pairing", () => {
     await tick();
   }
 
+  it("keeps the focus where it is when pairing cannot start", async () => {
+    handlers.pairing_wait = reject("key store unavailable");
+    await setup();
+    const wait = screen.getByRole("button", { name: "รออุปกรณ์" });
+    wait.focus();
+    await click(wait);
+    await tick();
+    expect(wait).toHaveFocus();
+  });
+
+  it("does not pull the focus back after the user moved it", async () => {
+    await setup();
+    const wait = screen.getByRole("button", { name: "รออุปกรณ์" });
+    wait.focus();
+    fireEvent.click(wait);
+    const other = screen.getByRole("textbox", { name: "IP:พอร์ต" });
+    other.focus();
+    await tick();
+    expect(other).toHaveFocus();
+  });
+
   it("arms and shows the code", async () => {
     await setup();
-    await click(screen.getByRole("button", { name: "รออุปกรณ์" }));
+    const wait = screen.getByRole("button", { name: "รออุปกรณ์" });
+    wait.focus();
+    await click(wait);
     expect(invokeMock).toHaveBeenCalledWith("pairing_wait");
+    expect(screen.getByRole("heading", { name: "จับคู่อุปกรณ์" })).toHaveFocus();
     await tick();
     expect(screen.getByText("กำลังรออุปกรณ์อีกเครื่อง")).toBeInTheDocument();
     setStatus({ state: "code", code: "012345", peer: "PC-2" });
@@ -557,10 +581,13 @@ describe("pairing", () => {
     };
     await setup();
     await tick(0);
-    await click(screen.getByRole("button", { name: "ยกเลิกการจับคู่ PC-2" }));
+    const unpair = screen.getByRole("button", { name: "ยกเลิกการจับคู่ PC-2" });
+    unpair.focus();
+    await click(unpair);
     expect(invokeMock).toHaveBeenCalledWith("revoke_device", { id: ID });
     await tick(0);
     expect(screen.getByText("ยังไม่มีอุปกรณ์ที่จับคู่")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "อุปกรณ์ที่จับคู่แล้ว" })).toHaveFocus();
   });
 
   it("explains a revoke of a device that is gone", async () => {
@@ -725,6 +752,24 @@ describe("web pairing", () => {
       screen.queryByRole("button", { name: "จับคู่เว็บเบราว์เซอร์" }),
     ).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "รออุปกรณ์" })).toBeEnabled();
+  });
+
+  it("a typed address says nothing about a web peer", async () => {
+    const WEB = "fedcba9876543210fedcba9876543210";
+    handlers.list_paired = () => [
+      { id: ID, name: "PC-2", kind: "app" },
+      { id: WEB, name: "Laptop Chrome", kind: "web" },
+    ];
+    handlers.list_devices = () => [
+      { id: "manual-10.0.0.7:5000", addr: "10.0.0.7:5000", manual: true },
+    ];
+    render(<App />);
+    await tick(0);
+    const paired = screen.getByRole("region", { name: "อุปกรณ์ที่จับคู่แล้ว" });
+    const row = (name: string) =>
+      within(within(paired).getByText(name).closest("li") as HTMLElement);
+    expect(row("PC-2").getByText("ผ่าน IP ที่กรอก")).toBeInTheDocument();
+    expect(row("Laptop Chrome").getByText("ผ่าน relay")).toBeInTheDocument();
   });
 
   it("web peer shows its kind and gets no image button", async () => {
@@ -1732,6 +1777,7 @@ describe("history search and favorites", () => {
       expect(screen.queryByText("hello")).not.toBeInTheDocument(),
     );
     expect(screen.getByText("สวัสดีครับ")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "ข้อความเข้า" })).toHaveFocus();
   });
 
   it("stars an item", async () => {
@@ -1964,6 +2010,7 @@ describe("images", () => {
         screen.queryByRole("img", { name: "ภาพจาก PC-2" }),
       ).not.toBeInTheDocument(),
     );
+    expect(screen.getByRole("heading", { name: "Pastevia" })).toHaveFocus();
   });
 
   it("explains a failed image copy", async () => {
@@ -2281,6 +2328,7 @@ describe("files", () => {
         screen.queryByRole("region", { name: HEADING }),
       ).not.toBeInTheDocument(),
     );
+    expect(screen.getByRole("heading", { name: "Pastevia" })).toHaveFocus();
   });
 
   it("shows nothing when the file list fails", async () => {

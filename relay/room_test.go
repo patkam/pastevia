@@ -244,3 +244,42 @@ func TestRoomRouteMatchesSessionNotID(t *testing.T) {
 		t.Fatal("room members cannot route")
 	}
 }
+
+func TestRoomGuessingByOpenIsCounted(t *testing.T) {
+	lim := roomLimits()
+	lim.RoomTTL = time.Minute
+	addr, pin, logs := startServer(t, lim)
+	for _, code := range []string{"AAAAAAAA", "BBBBBBBB"} {
+		holder := joined(t, addr, pin)
+		holder.open(code)
+		holder.ping()
+		expect(t, holder, []byte{kindPong}, "holder pong")
+	}
+	c := joined(t, addr, pin)
+	c.open("AAAAAAAA")
+	expect(t, c, roomErrorFrame(roomTaken), "first")
+	c.join("CCCCCCCC")
+	expect(t, c, roomErrorFrame(roomUnknown), "second")
+	c.open("BBBBBBBB")
+	if !c.closed(t) {
+		t.Fatal("third wrong code kept the session")
+	}
+	if len(logs.Bytes()) == 0 {
+		t.Fatal("nothing logged")
+	}
+}
+
+func TestRoomCapAndOwnCodeAreNotGuesses(t *testing.T) {
+	lim := roomLimits()
+	lim.RoomTTL = time.Minute
+	lim.MaxRooms = 1
+	addr, pin, _ := startServer(t, lim)
+	a, c := joined(t, addr, pin), joined(t, addr, pin)
+	a.open("AAAAAAAA")
+	for range 4 {
+		a.open("AAAAAAAA")
+		expect(t, a, roomErrorFrame(roomTaken), "own code")
+		c.open("BBBBBBBB")
+		expect(t, c, roomErrorFrame(roomTaken), "cap")
+	}
+}

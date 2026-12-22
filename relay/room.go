@@ -25,13 +25,17 @@ func (r *room) other(sess *session) *session {
 	return r.opener
 }
 
-func (s *Server) openRoom(sess *session, code string) {
+func (s *Server) openRoom(sess *session, code string) error {
 	s.mu.Lock()
 	old := sess.room
-	if _, taken := s.rooms[code]; taken || (old == nil && len(s.rooms) >= s.lim.MaxRooms) {
+	held := s.rooms[code]
+	if held != nil || (old == nil && len(s.rooms) >= s.lim.MaxRooms) {
 		s.mu.Unlock()
+		if held != nil && held != old {
+			return s.countFail(sess, roomTaken)
+		}
 		sess.reply(roomErrorFrame(roomTaken))
-		return
+		return nil
 	}
 	var ended []*session
 	if old != nil {
@@ -47,6 +51,15 @@ func (s *Server) openRoom(sess *session, code string) {
 	sess.room = r
 	s.mu.Unlock()
 	notifyEnded(ended)
+	return nil
+}
+
+func (s *Server) countFail(sess *session, reason byte) error {
+	if sess.fails++; sess.fails >= s.lim.RoomFails {
+		return errRoomAbuse
+	}
+	sess.reply(roomErrorFrame(reason))
+	return nil
 }
 
 func (s *Server) joinRoom(sess *session, code string) error {
@@ -68,11 +81,7 @@ func (s *Server) joinRoom(sess *session, code string) error {
 		return nil
 	}
 	s.mu.Unlock()
-	if sess.fails++; sess.fails >= s.lim.RoomFails {
-		return errRoomAbuse
-	}
-	sess.reply(roomErrorFrame(reason))
-	return nil
+	return s.countFail(sess, reason)
 }
 
 func (s *Server) endRoom(r *room) {

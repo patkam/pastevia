@@ -215,23 +215,6 @@ fn pairing_qr(session: State<PairingSession>) -> Option<commands::QrImage> {
 }
 
 #[tauri::command]
-fn pairing_link(
-    trust: State<'_, TrustState>,
-    session: State<'_, PairingSession>,
-    name: State<'_, DeviceName>,
-    link: String,
-) -> Result<(), String> {
-    let t = trusted(&trust)?;
-    let link = pair_link::PairLink::parse(&link)?;
-    session.start_link(
-        link,
-        t.identity.clone(),
-        t.peers.clone(),
-        current_name(&name),
-    )
-}
-
-#[tauri::command]
 async fn pairing_connect(
     trust: State<'_, TrustState>,
     session: State<'_, PairingSession>,
@@ -1100,6 +1083,7 @@ pub fn run() {
             {
                 inbox.attach(h, !saved.history_off);
             }
+            tauri::async_runtime::spawn(sync::prune_history(Arc::clone(&inbox)));
             let autosync = Arc::new(AutoSync::new());
             for id in &saved.paused {
                 autosync.set_paused(id, true);
@@ -1108,17 +1092,20 @@ pub fn run() {
             app.manage(Arc::clone(&images));
             let current = Arc::clone(&autosync);
             let peers = trust.as_ref().ok().map(|t| t.peers.clone());
-            let allowed = move |id: &str| {
-                current.allows(id)
-                    && peers
-                        .as_ref()
-                        .is_some_and(|p| commands::paired_id(p, id).is_ok())
+            let claim = move |id: &str, text: &str| {
+                let paired = peers
+                    .as_ref()
+                    .is_some_and(|p| commands::paired_id(p, id).is_ok());
+                if !paired {
+                    current.forget(id);
+                }
+                current.claim(id, text)
             };
             let sink = Arc::new(Sink::new(
                 Arc::clone(&inbox),
                 images,
                 Arc::clone(&autosync),
-                sync::serial_writer(allowed, synced_writer(app.handle())),
+                sync::serial_writer(claim, synced_writer(app.handle())),
             ));
             let relay_control = Arc::new(RelayControl::new(saved.relay.clone()));
             let relay_links = Arc::new(RelayLinks::default());
@@ -1189,7 +1176,6 @@ pub fn run() {
             pairing_answer,
             pairing_cancel,
             pairing_qr,
-            pairing_link,
             pairing_web,
             list_paired,
             revoke_device,

@@ -67,7 +67,18 @@ it("explains every image error in English", () => {
     expect(en.errors[code]).toBeTruthy();
     expect(th.errors[code]).toBeTruthy();
   }
-  expect(en.sendImageTo("PC-2")).toBe("Send clipboard image to PC-2");
+  expect(en.sendImageTo("PC-2")).toBe("Image: send from clipboard to PC-2");
+});
+
+it("starts each English send button's name with its visible text", () => {
+  for (const [shown, name] of [
+    [en.sendImage, en.sendImageTo("PC-2")],
+    [en.sendRich, en.sendRichTo("PC-2")],
+    [en.sendFile, en.sendFileTo("PC-2")],
+    [en.send, en.sendTo("PC-2")],
+  ]) {
+    expect(name.startsWith(shown)).toBe(true);
+  }
 });
 
 it("counts hidden lines in English", () => {

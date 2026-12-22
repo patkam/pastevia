@@ -378,7 +378,8 @@ where
         for addr in addrs {
             match lan(*addr).await {
                 Ok(()) => return Ok(Route::Lan(*addr)),
-                Err("device offline" | "device not trusted") => {}
+                Err("device offline") => {}
+                Err(e @ "device not trusted") => last = e,
                 Err(e) if FINAL.contains(&e) || relay.is_none() => return Err(e.to_owned()),
                 Err(e) => last = e,
             }
@@ -389,6 +390,7 @@ where
         for _ in 0..RELAY_TRIES {
             match relay().await {
                 Ok(()) => return Ok(Route::Relay),
+                Err(RelayTry::Final("device offline")) if last == "device not trusted" => break,
                 Err(RelayTry::Final(e)) => return Err(e.to_owned()),
                 Err(RelayTry::Retry) => {}
             }
@@ -1083,9 +1085,25 @@ b"
     }
 
     #[tokio::test]
+    async fn send_hybrid_reports_a_refusal_over_offline() {
+        let addrs = [sa("10.0.0.1:1"), sa("10.0.0.2:2")];
+        let refused = || scripted(vec![Err("device not trusted"), Err("device offline")]).1;
+        let expected = Err("device not trusted".to_owned());
+        assert_eq!(
+            send_hybrid(&addrs, SEND_LIMIT, refused(), NO_RELAY).await,
+            expected
+        );
+        let (_, relay) = relay_script(vec![Err(RelayTry::Final("device offline"))]);
+        assert_eq!(
+            send_hybrid(&addrs, SEND_LIMIT, refused(), Some(relay)).await,
+            expected
+        );
+    }
+
+    #[tokio::test]
     async fn send_hybrid_is_offline_when_no_address_reaches_the_device() {
         let addrs = [sa("10.0.0.1:1"), sa("10.0.0.2:2")];
-        let (_, send) = scripted(vec![Err("device offline"), Err("device not trusted")]);
+        let (_, send) = scripted(vec![Err("device offline"), Err("device offline")]);
         assert_eq!(
             send_hybrid(&addrs, SEND_LIMIT, send, NO_RELAY).await,
             Err("device offline".to_owned())
@@ -1216,7 +1234,6 @@ b"
             "pairing-answer",
             "pairing-cancel",
             "pairing-qr",
-            "pairing-link",
             "pairing-web",
             "list-paired",
             "revoke-device",

@@ -12,7 +12,6 @@ fn main() {
             "pairing_answer",
             "pairing_cancel",
             "pairing_qr",
-            "pairing_link",
             "pairing_web",
             "list_paired",
             "revoke_device",

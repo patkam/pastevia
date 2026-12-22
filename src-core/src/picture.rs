@@ -6,7 +6,9 @@ use crate::protocol::Reason;
 
 pub use pastevia_proto::{MAX_IMAGE_BYTES, Mime};
 pub const MAX_PIXELS: u64 = 40_000_000;
+const MAX_PROGRESSIVE_PIXELS: u64 = 25_000_000;
 const SPARE_ALLOC: u64 = 1 << 20;
+const MAX_ROW_PIXELS: u64 = 1 << 22;
 
 fn image_format(mime: Mime) -> Option<(ImageFormat, &'static [u8])> {
     match mime {
@@ -16,7 +18,17 @@ fn image_format(mime: Mime) -> Option<(ImageFormat, &'static [u8])> {
     }
 }
 
+fn png_row_pixels(format: ImageFormat, bytes: &[u8]) -> u64 {
+    match bytes.get(16..20) {
+        Some(&[a, b, c, d]) if format == ImageFormat::Png => {
+            u64::from(u32::from_be_bytes([a, b, c, d])).min(MAX_ROW_PIXELS)
+        }
+        _ => 0,
+    }
+}
+
 fn reader(format: ImageFormat, bytes: &[u8], pixels: u64) -> ImageReader<Cursor<&[u8]>> {
+    let pixels = pixels + png_row_pixels(format, bytes);
     let mut limits = Limits::default();
     limits.max_alloc = Some(SPARE_ALLOC + 3 * bytes.len() as u64 + 8 * pixels);
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
@@ -43,6 +55,25 @@ impl std::fmt::Debug for Picture {
     }
 }
 
+fn progressive(jpeg: &[u8]) -> bool {
+    let mut rest = &jpeg[2..];
+    loop {
+        match rest {
+            [0xFF, 0xFF, ..] => rest = &rest[1..],
+            [0xFF, 0xDA, ..] => return false,
+            [0xFF, 0xC2, ..] => return true,
+            [0xFF, _, high, low, ..] => {
+                let len = usize::from(u16::from_be_bytes([*high, *low]));
+                match rest.get(2 + len..) {
+                    Some(next) if len >= 2 => rest = next,
+                    _ => return true,
+                }
+            }
+            _ => return true,
+        }
+    }
+}
+
 impl Picture {
     pub fn check(mime: &str, bytes: Vec<u8>) -> Result<Picture, Reason> {
         let mime = Mime::parse(mime).ok_or(Reason::UnsupportedMime)?;
@@ -59,7 +90,12 @@ impl Picture {
         let (width, height) = reader(format, &bytes, 0)
             .into_dimensions()
             .map_err(|_| Reason::Malformed)?;
-        if u64::from(width) * u64::from(height) > MAX_PIXELS {
+        let most = if mime == Mime::Jpeg && progressive(&bytes) {
+            MAX_PROGRESSIVE_PIXELS
+        } else {
+            MAX_PIXELS
+        };
+        if u64::from(width) * u64::from(height) > most {
             return Err(Reason::TooLarge);
         }
         Ok(Picture {
@@ -186,6 +222,45 @@ mod tests {
         let r = Picture::check("image/png", png_header(8000, 6000));
         assert_eq!(r, Err(Reason::TooLarge));
         assert!(Picture::check("image/png", png_header(4000, 2000)).is_ok());
+    }
+
+    fn jpeg_header(marker: u8, w: u16, h: u16) -> Vec<u8> {
+        let mut bytes = encoded(8, 8, ImageFormat::Jpeg);
+        let sof = bytes.windows(2).position(|b| b == [0xFF, 0xC0]).unwrap();
+        bytes[sof + 1] = marker;
+        bytes[sof + 5..sof + 7].copy_from_slice(&h.to_be_bytes());
+        bytes[sof + 7..sof + 9].copy_from_slice(&w.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn big_progressive_jpeg_is_too_large() {
+        let check = |marker, w, h| Picture::check("image/jpeg", jpeg_header(marker, w, h));
+        assert_eq!(check(0xC2, 5001, 5000), Err(Reason::TooLarge));
+        assert!(check(0xC2, 5000, 5000).is_ok());
+        assert!(check(0xC0, 8000, 5000).is_ok());
+    }
+
+    #[test]
+    fn progressive_marker_is_found_past_other_segments() {
+        let plain = jpeg_header(0xC0, 8000, 5000);
+        let with = |segment: &[u8]| [&plain[..2], segment, &plain[2..]].concat();
+        let exif = [0xFF, 0xE1, 0, 6, 0xFF, 0xC2, 0, 0];
+        assert!(Picture::check("image/jpeg", with(&exif)).is_ok());
+        let late = jpeg_header(0xC2, 8000, 5000);
+        let late = [&late[..2], &exif, &[0xFF], &late[2..]].concat();
+        assert_eq!(Picture::check("image/jpeg", late), Err(Reason::TooLarge));
+        assert!(progressive(&[0xFF, 0xD8, 0x00]));
+        assert!(progressive(&[0xFF, 0xD8, 0xFF, 0xE1, 0xFF, 0xFF]));
+    }
+
+    #[test]
+    fn very_wide_png_is_accepted() {
+        for width in [300_000, 1_000_000] {
+            let p = Picture::check("image/png", encoded(width, 1, ImageFormat::Png)).unwrap();
+            assert_eq!((p.width, p.height), (width, 1));
+            assert_eq!(p.rgba().unwrap().0, width);
+        }
     }
 
     #[test]

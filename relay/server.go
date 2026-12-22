@@ -86,6 +86,7 @@ type Server struct {
 	rooms  map[string]*room
 	conns  map[net.Conn]struct{}
 	perIP  map[string]int
+	perNet map[string]int
 	ln     net.Listener
 	webs   []*http.Server
 	closed bool
@@ -109,6 +110,7 @@ func NewServer(cert tls.Certificate, lim Limits, log *slog.Logger) *Server {
 		rooms:  map[string]*room{},
 		conns:  map[net.Conn]struct{}{},
 		perIP:  map[string]int{},
+		perNet: map[string]int{},
 	}
 }
 
@@ -170,31 +172,49 @@ func passing(err error) bool {
 	return errors.As(err, &ne) && ne.Temporary()
 }
 
-func sourceIP(c net.Conn) string {
+var nat64 = netip.MustParsePrefix("64:ff9b::/96")
+
+func sourceIP(c net.Conn) (string, string) {
 	host, _, err := net.SplitHostPort(c.RemoteAddr().String())
 	if err != nil {
-		return c.RemoteAddr().String()
+		return c.RemoteAddr().String(), ""
 	}
-	if ip, err := netip.ParseAddr(host); err == nil && ip.Is6() && !ip.Is4In6() {
-		return netip.PrefixFrom(ip.WithZone(""), 64).Masked().String()
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return host, ""
 	}
-	return host
+	ip = ip.Unmap().WithZone("")
+	if nat64.Contains(ip) {
+		full := ip.As16()
+		ip = netip.AddrFrom4([4]byte(full[12:]))
+	}
+	if ip.Is4() {
+		return ip.String(), ""
+	}
+	return netip.PrefixFrom(ip, 64).Masked().String(), netip.PrefixFrom(ip, 48).Masked().String()
+}
+
+func (l Limits) maxPerNet() int {
+	return max(l.MaxConns/4, l.MaxPerIP)
 }
 
 func (s *Server) track(c net.Conn) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ip := sourceIP(c)
+	ip, network := sourceIP(c)
 	switch {
 	case s.closed:
 		return "shutdown"
 	case len(s.conns) >= s.lim.MaxConns:
 		return "capacity"
-	case s.perIP[ip] >= s.lim.MaxPerIP:
+	case s.perIP[ip] >= s.lim.MaxPerIP || (network != "" && s.perNet[network] >= s.lim.maxPerNet()):
 		return "ip-limit"
 	}
 	s.conns[c] = struct{}{}
 	s.perIP[ip]++
+	if network != "" {
+		s.perNet[network]++
+	}
 	return ""
 }
 
@@ -228,9 +248,16 @@ func (s *Server) untrack(c net.Conn) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.conns, c)
-	ip := sourceIP(c)
-	if s.perIP[ip]--; s.perIP[ip] == 0 {
-		delete(s.perIP, ip)
+	ip, network := sourceIP(c)
+	release(s.perIP, ip)
+	if network != "" {
+		release(s.perNet, network)
+	}
+}
+
+func release(counts map[string]int, key string) {
+	if counts[key]--; counts[key] == 0 {
+		delete(counts, key)
 	}
 }
 
@@ -364,7 +391,9 @@ func (s *Server) read(sess *session) error {
 			if err != nil {
 				return err
 			}
-			s.openRoom(sess, code)
+			if err := s.openRoom(sess, code); err != nil {
+				return err
+			}
 		case kindRoomJoin:
 			code, err := parseRoomCode(body, kindRoomJoin)
 			if err != nil {

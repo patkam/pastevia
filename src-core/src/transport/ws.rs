@@ -324,7 +324,7 @@ mod tests {
         assert_eq!(b_peers.revoke(&a.fingerprint()), Ok(true));
         assert!(matches!(
             dial(addr, ID, &ta, &cfg).await,
-            Err(TransportError::Untrusted)
+            Err(TransportError::Refused)
         ));
     }
 
@@ -432,7 +432,7 @@ mod tests {
         let server = tokio::spawn(async move { listener.accept(PEER, &cfg).await });
         assert!(matches!(
             dial(addr, ID, &tc, &cfg).await,
-            Err(TransportError::Untrusted)
+            Err(TransportError::Refused)
         ));
         assert!(matches!(
             server.await.unwrap(),

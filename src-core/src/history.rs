@@ -155,7 +155,7 @@ impl History {
         Some((from_id, from, String::from_utf8(text.to_vec()).ok()?))
     }
 
-    fn prune(&self, now: u64) -> Result<(), HistoryError> {
+    pub fn prune(&self, now: u64) -> Result<(), HistoryError> {
         let oldest = i64::try_from(now.saturating_sub(self.max_age)).unwrap_or(i64::MAX);
         self.db
             .execute("DELETE FROM received WHERE at < ?1", params![oldest])?;

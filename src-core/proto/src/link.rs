@@ -17,6 +17,7 @@ use crate::tls::{Fingerprint, Pins, SERVER_NAME, Tls, peer_fingerprint};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransportError {
     Untrusted,
+    Refused,
     Timeout,
     Closed,
     Io,
@@ -29,6 +30,7 @@ impl fmt::Display for TransportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Untrusted => "untrusted peer",
+            Self::Refused => "refused by peer",
             Self::Timeout => "timed out",
             Self::Closed => "closed",
             Self::Io => "i/o error",
@@ -53,27 +55,22 @@ fn ws_config() -> WebSocketConfig {
         .max_frame_size(Some(MAX_FRAME))
 }
 
-fn untrusted(io: &io::Error) -> bool {
-    matches!(
-        io.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()),
-        Some(
-            rustls::Error::InvalidCertificate(_)
-                | rustls::Error::NoCertificatesPresented
-                | rustls::Error::AlertReceived(
-                    AlertDescription::BadCertificate
-                        | AlertDescription::CertificateRequired
-                        | AlertDescription::UnknownCA
-                )
-        )
-    )
+fn trust_err(io: &io::Error) -> Option<TransportError> {
+    match io.get_ref()?.downcast_ref::<rustls::Error>()? {
+        rustls::Error::InvalidCertificate(_) | rustls::Error::NoCertificatesPresented => {
+            Some(TransportError::Untrusted)
+        }
+        rustls::Error::AlertReceived(
+            AlertDescription::BadCertificate
+            | AlertDescription::CertificateRequired
+            | AlertDescription::UnknownCA,
+        ) => Some(TransportError::Refused),
+        _ => None,
+    }
 }
 
 pub fn io_err(io: io::Error) -> TransportError {
-    if untrusted(&io) {
-        TransportError::Untrusted
-    } else {
-        TransportError::Io
-    }
+    trust_err(&io).unwrap_or(TransportError::Io)
 }
 
 fn map_err(e: WsError) -> TransportError {
@@ -81,7 +78,7 @@ fn map_err(e: WsError) -> TransportError {
         WsError::ConnectionClosed
         | WsError::AlreadyClosed
         | WsError::Protocol(ProtocolError::ResetWithoutClosingHandshake) => TransportError::Closed,
-        WsError::Io(io) if untrusted(&io) => TransportError::Untrusted,
+        WsError::Io(io) if let Some(e) = trust_err(&io) => e,
         WsError::Io(io)
             if matches!(
                 io.kind(),

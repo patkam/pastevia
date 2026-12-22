@@ -187,9 +187,9 @@ pub fn file_label(e: SendError) -> &'static str {
 }
 
 pub fn label(e: SendError) -> &'static str {
-    use TransportError::{Closed, Io, Rejected, Timeout, Untrusted};
+    use TransportError::{Closed, Io, Refused, Rejected, Timeout, Untrusted};
     match (e.sent, e.error) {
-        (_, Untrusted) => "device not trusted",
+        (_, Untrusted | Refused) => "device not trusted",
         (_, Rejected(Reason::TooLarge)) => "text exceeds 64 KiB",
         (false, Io | Timeout | Closed) => "device offline",
         (true, Io | Timeout | Closed) => "no reply from device",
@@ -459,6 +459,17 @@ impl Inbox {
         let items = self.items();
         let entry = items.1.iter().find(|e| e.item.id == id).ok_or(NO_ITEM)?;
         Ok(held(&entry.slot).clone())
+    }
+}
+
+const PRUNE_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+pub async fn prune_history(inbox: Arc<Inbox>) {
+    loop {
+        tokio::time::sleep(PRUNE_EVERY).await;
+        if let Some(history) = &inbox.stored().0 {
+            let _ = history.prune(unix_now());
+        }
     }
 }
 
@@ -824,7 +835,7 @@ impl Seen {
 pub type Writer = Box<dyn Fn(&str, &str) + Send + Sync>;
 
 pub fn serial_writer(
-    allowed: impl Fn(&str) -> bool + Send + 'static,
+    claim: impl Fn(&str, &str) -> bool + Send + 'static,
     write: impl Fn(&str) + Send + 'static,
 ) -> Writer {
     let newest = Arc::new(Mutex::new(None::<(String, String)>));
@@ -834,7 +845,7 @@ pub fn serial_writer(
         for () in woken {
             let next = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
             if let Some((from_id, text)) = next
-                && allowed(&from_id)
+                && claim(&from_id, &text)
             {
                 write(&text);
             }
@@ -1053,7 +1064,7 @@ fn relay_outcome(
         Err(e)
             if matches!(
                 e.error,
-                TransportError::Rejected(_) | TransportError::Untrusted
+                TransportError::Rejected(_) | TransportError::Untrusted | TransportError::Refused
             ) =>
         {
             Err(RelayTry::Final(label(e)))
@@ -1142,6 +1153,20 @@ pub async fn send_content_relay(
     relay_outcome(links, peer, sent, content.label())
 }
 
+async fn dial_expected(
+    addr: SocketAddr,
+    expected: Fingerprint,
+    own_id: &str,
+    tls: &Tls,
+    cfg: &Config,
+) -> Result<WsLink, &'static str> {
+    match dial(addr, own_id, tls, cfg).await {
+        Ok(link) if link.peer_fingerprint() == expected => Ok(link),
+        Ok(_) | Err(TransportError::Untrusted) => Err("device offline"),
+        Err(error) => Err(label(SendError { sent: false, error })),
+    }
+}
+
 pub async fn send_to(
     addr: SocketAddr,
     expected: Fingerprint,
@@ -1151,12 +1176,7 @@ pub async fn send_to(
     text: String,
     cfg: &Config,
 ) -> Result<(), &'static str> {
-    let mut link = dial(addr, own_id, tls, cfg)
-        .await
-        .map_err(|error| label(SendError { sent: false, error }))?;
-    if link.peer_fingerprint() != expected {
-        return Err("device not trusted");
-    }
+    let mut link = dial_expected(addr, expected, own_id, tls, cfg).await?;
     send_once(&mut link, own_id, id, text, cfg)
         .await
         .map_err(label)
@@ -1171,12 +1191,7 @@ pub async fn send_content_to(
     content: impl Into<Content<'_>>,
     cfg: &Config,
 ) -> Result<(), &'static str> {
-    let mut link = dial(addr, own_id, tls, cfg)
-        .await
-        .map_err(|error| label(SendError { sent: false, error }))?;
-    if link.peer_fingerprint() != expected {
-        return Err("device not trusted");
-    }
+    let mut link = dial_expected(addr, expected, own_id, tls, cfg).await?;
     let content = content.into();
     send_content_once(&mut link, own_id, id, content, cfg)
         .await
@@ -2033,7 +2048,34 @@ mod net_tests {
     }
 
     #[tokio::test]
-    async fn other_paired_device_is_not_trusted() {
+    async fn unpaired_by_the_other_side_reads_as_not_trusted() {
+        use crate::commands::{SEND_LIMIT, send_hybrid};
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let (addr, inbox, pb) = receiver(&a, &b).await;
+        assert_eq!(pb.revoke(&a.fingerprint()), Ok(true));
+        let ta = Tls::pinned(&a, peers_with(&[(&b, "PC-B")]));
+        let (own_id, cfg) = (a.device_id(), Config::default());
+        let lan = |to| {
+            send_to(
+                to,
+                b.fingerprint(),
+                &own_id,
+                &ta,
+                Uuid::new_v4(),
+                "x".into(),
+                &cfg,
+            )
+        };
+        let no_relay = None::<fn() -> std::future::Ready<Result<(), crate::commands::RelayTry>>>;
+        assert_eq!(
+            send_hybrid(&[addr], SEND_LIMIT, lan, no_relay).await,
+            Err("device not trusted".to_owned())
+        );
+        assert!(inbox.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn other_paired_device_at_the_address_reads_as_offline() {
         let (a, b, c) = (
             Identity::generate(),
             Identity::generate(),
@@ -2051,7 +2093,7 @@ mod net_tests {
             &Config::default(),
         )
         .await;
-        assert_eq!(r, Err("device not trusted"));
+        assert_eq!(r, Err("device offline"));
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(inbox.list().is_empty());
     }
@@ -2515,7 +2557,7 @@ mod tests {
         let got: Arc<Mutex<Vec<String>>> = Arc::default();
         let g = Arc::clone(&got);
         let write = serial_writer(
-            |_| true,
+            |_, _| true,
             move |t: &str| {
                 if t == "1" {
                     std::thread::sleep(std::time::Duration::from_millis(50));
@@ -2567,7 +2609,7 @@ mod tests {
         autosync.set_on(true);
         let current = Arc::clone(&autosync);
         let writer = serial_writer(
-            move |id| current.allows(id),
+            move |id, text| current.claim(id, text),
             move |t: &str| {
                 let _ = started_tx.send(());
                 let _ = gate.recv();
@@ -2611,6 +2653,29 @@ mod tests {
             stop(&sink.autosync);
             drop(release);
             assert_eq!(settled(&writes), ["first"]);
+        }
+    }
+
+    #[test]
+    fn text_dropped_by_a_stop_is_forgotten() {
+        type Step = fn(&AutoSync);
+        let stops: [(Step, Step); 2] = [
+            (|a| a.set_paused("b", true), |a| a.set_paused("b", false)),
+            (|a| a.set_on(false), |a| a.set_on(true)),
+        ];
+        for (stop, resume) in stops {
+            let (sink, started, release, writes) = blocked_sink();
+            sink.accept("PC", "b", Uuid::new_v4(), "first".into());
+            started.recv().unwrap();
+            sink.accept("PC", "b", Uuid::new_v4(), "queued".into());
+            stop(&sink.autosync);
+            resume(&sink.autosync);
+            drop(release);
+            assert_eq!(settled(&writes), ["first"]);
+            assert!(!sink.autosync.outgoing("first"));
+            sink.accept("PC", "b", Uuid::new_v4(), "queued".into());
+            assert_eq!(settled(&writes), ["first", "queued"]);
+            assert!(!sink.autosync.outgoing("queued"));
         }
     }
 
@@ -2689,6 +2754,29 @@ mod tests {
         let again = Inbox::new(INBOX_CAP);
         again.attach(History::open(&p, [1; 32], 7).unwrap(), true);
         assert_eq!(texts(&again), ["a"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn expired_history_leaves_the_disk_while_the_app_is_idle() {
+        let p = history_file();
+        let inbox = Arc::new(Inbox::new(INBOX_CAP));
+        inbox.attach(History::open(&p, [1; 32], 7).unwrap(), true);
+        inbox.push("pc-2", "PC-2".into(), "new".into());
+        let file = History::open(&p, [1; 32], 7).unwrap();
+        let eight_days_ago = unix_now() - 8 * 24 * 60 * 60;
+        let on_disk = || -> Vec<String> {
+            let rows = file.load(eight_days_ago).unwrap();
+            rows.into_iter().map(|r| r.text).collect()
+        };
+        let task = tokio::spawn(prune_history(Arc::clone(&inbox)));
+        for _ in 0..2 {
+            file.push("pc-2", "PC-2", "old", eight_days_ago).unwrap();
+            assert_eq!(on_disk(), ["old", "new"]);
+            tokio::time::sleep(PRUNE_EVERY + std::time::Duration::from_secs(1)).await;
+            assert_eq!(on_disk(), ["new"]);
+        }
+        task.abort();
+        assert_eq!(texts(&inbox), ["new"]);
     }
 
     #[test]
