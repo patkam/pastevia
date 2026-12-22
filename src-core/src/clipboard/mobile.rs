@@ -17,14 +17,10 @@ fn rejected(err: PluginInvokeError) -> ClipboardError {
     }
 }
 
-#[cfg(target_os = "android")]
-const READ_FOR_SYNC: &str = "readTextForSync";
-#[cfg(target_os = "ios")]
-const READ_FOR_SYNC: &str = "readText";
-
 impl MobileClipboard {
+    #[cfg(target_os = "android")]
     pub fn read_for_sync(&self) -> Result<String, ClipboardError> {
-        self.read(READ_FOR_SYNC)
+        self.read("readTextForSync")
     }
 
     fn read(&self, command: &str) -> Result<String, ClipboardError> {

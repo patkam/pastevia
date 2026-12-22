@@ -663,13 +663,13 @@ fn favorite_incoming(inbox: State<Arc<Inbox>>, id: u64, on: bool) -> Result<(), 
     inbox.favorite(id, on).map_err(str::to_owned)
 }
 
-#[cfg(desktop)]
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn sync_clipboard_now() -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(mobile)]
+#[cfg(target_os = "android")]
 #[tauri::command]
 async fn sync_clipboard_now(app: AppHandle) -> Result<(), String> {
     let queued = commands::queue_outgoing(&app.state::<Arc<AutoSync>>(), || {
@@ -1323,6 +1323,24 @@ mod close_to_tray_tests {
         let run = run_code();
         assert!(!run.contains("Closing the window keeps the app running"));
         assert!(run.contains("api.prevent_close();"));
+    }
+}
+
+#[cfg(test)]
+mod ios_auto_send_tests {
+    fn compact(src: &str) -> String {
+        src.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+
+    #[test]
+    fn only_android_reads_the_clipboard_without_a_tap() {
+        let lib = compact(include_str!("lib.rs"));
+        let mobile = compact(include_str!("clipboard/mobile.rs"));
+        let reader = "asyncfnsync_clipboard_now(app:AppHandle)";
+        let android = "#[cfg(target_os=\"android\")]";
+        assert_eq!(lib.matches(&format!("{reader}->")).count(), 1);
+        assert!(lib.contains(&format!("{android}#[tauri::command]{reader}->")));
+        assert!(mobile.contains(&format!("{android}pubfnread_for_sync(")));
     }
 }
 

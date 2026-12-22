@@ -1,4 +1,4 @@
-import { webPairingFor, windowsFor } from "./platform";
+import { autoSendFor, webPairingFor, windowsFor } from "./platform";
 
 it("offers web pairing on desktop builds only", () => {
   expect(webPairingFor("android")).toBe(false);
@@ -7,6 +7,13 @@ it("offers web pairing on desktop builds only", () => {
   expect(webPairingFor("macos")).toBe(true);
   expect(webPairingFor("linux")).toBe(true);
   expect(webPairingFor(undefined)).toBe(true);
+});
+
+it("sends the clipboard by itself everywhere but iOS", () => {
+  expect(autoSendFor("ios")).toBe(false);
+  for (const other of ["windows", "macos", "linux", "android", undefined]) {
+    expect(autoSendFor(other)).toBe(true);
+  }
 });
 
 it("offers formatted text and files on Windows only", () => {

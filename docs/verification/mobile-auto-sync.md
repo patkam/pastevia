@@ -23,3 +23,30 @@ Date: 2026-12-08. Branch `mobile-auto-sync`. Spec:
 - iPhone device run (foreground send, clipboard write on receive, paste
   prompt behaviour): not run.
 - Two-machine LAN delivery through a manual address with Auto Sync: not run.
+
+## Change on 2026-12-22 (PV-32b): iOS only receives
+
+On iOS, Auto Sync no longer reads or sends the clipboard by itself. Text from
+other devices is still received, and Paste and Send still work by hand. The
+switch reads "Auto Sync (receive only)". Android and desktop are unchanged.
+
+The first plan was to skip clipboard content marked as concealed. The source of
+five iOS password managers, read on 2026-12-22, shows that this would not help:
+
+| App         | Marks a copied password on iPhone             |
+| ----------- | --------------------------------------------- |
+| KeePassium  | No; only when it runs on a Mac (`2711bc3`)    |
+| Bitwarden   | No; sets local-only and an expiry (`1345cf4`) |
+| Proton Pass | No; sets local-only and an expiry (`c986949`) |
+| Strongbox   | No; only its Mac version marks it             |
+| Pass        | No                                            |
+
+1Password and Apple Passwords are closed source and were not checked.
+
+Tests: `only_android_reads_the_clipboard_without_a_tap` checks the source,
+because the iOS code does not compile on Windows. `sends the clipboard by itself
+everywhere but iOS` and `only receives where the clipboard is not sent by itself`
+cover the UI. All three failed before the change.
+
+Not verified: the iOS build, `cargo clippy` for iOS and a run on an iPhone. CI is
+blocked by GitHub billing and there is no Mac.

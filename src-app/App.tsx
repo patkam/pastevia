@@ -31,7 +31,7 @@ type AutoSyncState = { on: boolean; paused: string[] };
 
 type View = "send" | "devices" | "settings";
 
-function App() {
+function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
   const [lang, setLang] = useState<Lang>(() => systemLang(navigator.language));
   const m = MESSAGES[lang];
   const [text, setText] = useState("");
@@ -118,7 +118,7 @@ function App() {
   }, [refresh]);
 
   useEffect(() => {
-    if (!autoOn) return;
+    if (!autoOn || !autoSend) return;
     const sync = () => {
       if (document.visibilityState === "hidden") return;
       invoke("sync_clipboard_now").catch(() => {});
@@ -126,7 +126,7 @@ function App() {
     sync();
     document.addEventListener("visibilitychange", sync);
     return () => document.removeEventListener("visibilitychange", sync);
-  }, [autoOn]);
+  }, [autoOn, autoSend]);
 
   async function run(
     action: () => Promise<void>,
@@ -367,7 +367,7 @@ function App() {
                       checked={autoOn}
                       onChange={(e) => toggleAuto(e.target.checked)}
                     />
-                    Auto Sync
+                    {autoSend ? "Auto Sync" : m.autoReceiveOnly}
                   </label>
                 }
               />

@@ -1334,6 +1334,18 @@ describe("clipboard sync on open", () => {
     expect(syncCalls()).toBe(2);
   });
 
+  it("only receives where the clipboard is not sent by itself", async () => {
+    handlers.auto_sync_state = () => ({ on: true, paused: [] });
+    handlers.sync_clipboard_now = () => undefined;
+    render(<App autoSend={false} />);
+    const box = await screen.findByRole("checkbox", {
+      name: "Auto Sync (รับอย่างเดียว)",
+    });
+    await waitFor(() => expect(box).toBeChecked());
+    await show();
+    expect(syncCalls()).toBe(0);
+  });
+
   it("does not touch the clipboard while Auto Sync is off", async () => {
     render(<App />);
     await act(async () => {});
