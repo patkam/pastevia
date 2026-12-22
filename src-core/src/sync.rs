@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
@@ -12,7 +12,7 @@ use crate::autosync::AutoSync;
 use crate::budget::{Budget, Charge, Space};
 use crate::commands::RelayTry;
 use crate::files::ReceivedFile;
-use crate::history::{History, HistoryError};
+use crate::history::{History, HistoryError, Row};
 use crate::picture::{Mime, Picture};
 use crate::protocol::{Body, Envelope, MAX_TEXT_BYTES, Reason, chunks};
 use crate::transport::gate::Gate;
@@ -197,7 +197,7 @@ pub fn label(e: SendError) -> &'static str {
     }
 }
 
-pub const INBOX_CAP: usize = crate::history::HISTORY_CAP;
+pub const INBOX_CAP: usize = 50;
 pub const FAV_CAP: usize = 50;
 pub const NO_ITEM: &str = "item not found";
 pub const FAV_FULL: &str = "favorite limit";
@@ -250,6 +250,7 @@ fn held(slot: &Slot) -> MutexGuard<'_, Option<Arc<Rich>>> {
 }
 
 struct Entry {
+    from_id: String,
     item: Incoming,
     slot: Arc<Slot>,
 }
@@ -277,6 +278,16 @@ fn write_row(
     }
 }
 
+fn next_out(q: &VecDeque<Entry>, incoming: &str) -> Option<usize> {
+    let mut held = HashMap::from([(incoming, 1)]);
+    for e in q.iter().filter(|e| !e.item.fav) {
+        *held.entry(e.from_id.as_str()).or_insert(0) += 1;
+    }
+    let most = held.values().max()?;
+    q.iter()
+        .rposition(|e| !e.item.fav && held.get(e.from_id.as_str()) == Some(most))
+}
+
 impl Inbox {
     pub fn new(cap: usize) -> Self {
         Self {
@@ -290,52 +301,70 @@ impl Inbox {
         self.history.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn push(&self, from: String, text: String) {
-        self.store(from, text, None);
+    pub fn push(&self, from_id: &str, from: String, text: String) {
+        self.store(from_id, from, text, None);
     }
 
-    pub(crate) fn push_doc(&self, from: &str, doc: &Doc, charge: Charge) -> Weak<Slot> {
+    pub(crate) fn push_doc(
+        &self,
+        from_id: &str,
+        from: &str,
+        doc: &Doc,
+        charge: Charge,
+    ) -> Weak<Slot> {
         let rich = Rich::new(doc, charge);
         let text = &rich.text;
         let kept = text[..text.floor_char_boundary(MAX_TEXT_BYTES)].to_owned();
-        self.store(from.to_owned(), kept, Some(rich))
+        self.store(from_id, from.to_owned(), kept, Some(rich))
     }
 
-    fn store(&self, from: String, text: String, rich: Option<Rich>) -> Weak<Slot> {
-        let row = match &*self.stored() {
-            (Some(h), true) => h.push(&from, &text, unix_now()).ok(),
-            _ => None,
+    fn store(&self, from_id: &str, from: String, text: String, rich: Option<Rich>) -> Weak<Slot> {
+        let stored = self.stored();
+        let history = stored.0.as_ref().filter(|_| stored.1);
+        let row = history.and_then(|h| h.push(from_id, &from, &text, unix_now()).ok());
+        let received = Row {
+            id: row.unwrap_or_default(),
+            from_id: from_id.to_owned(),
+            from,
+            text,
+            fav: false,
         };
-        self.remember(from, text, row, false, rich)
+        self.remember(received, row, rich, history)
     }
 
     fn remember(
         &self,
-        from: String,
-        text: String,
+        received: Row,
         row: Option<i64>,
-        fav: bool,
         rich: Option<Rich>,
+        history: Option<&History>,
     ) -> Weak<Slot> {
         let slot = Arc::new(Mutex::new(rich.map(Arc::new)));
         let weak = Arc::downgrade(&slot);
         let mut guard = self.items();
         let (next, q) = &mut *guard;
         *next += 1;
-        while q.iter().filter(|e| !e.item.fav).count() >= self.cap
-            && let Some(oldest) = q.iter().rposition(|e| !e.item.fav)
+        while !received.fav
+            && q.iter().filter(|e| !e.item.fav).count() >= self.cap
+            && let Some(gone) = next_out(q, &received.from_id).and_then(|at| q.remove(at))
         {
-            q.remove(oldest);
+            if let (Some(h), Some(row)) = (history, gone.item.row) {
+                let _ = h.delete(row);
+            }
         }
         let item = Incoming {
             id: *next,
-            from,
-            text,
-            fav,
+            from: received.from,
+            text: received.text,
+            fav: received.fav,
             links: None,
             row,
         };
-        q.push_front(Entry { item, slot });
+        q.push_front(Entry {
+            from_id: received.from_id,
+            item,
+            slot,
+        });
         weak
     }
 
@@ -374,7 +403,8 @@ impl Inbox {
                 .into_iter()
                 .rev()
             {
-                self.remember(row.from, row.text, Some(row.id), row.fav, None);
+                let id = row.id;
+                self.remember(row, Some(id), None, Some(&history));
             }
         } else {
             let _ = history.clear();
@@ -889,7 +919,9 @@ impl Sink {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(id);
         if fresh {
-            let slot = self.inbox.push_doc(from_name, &doc, charge);
+            let slot = self
+                .inbox
+                .push_doc(&peer.device_id(), from_name, &doc, charge);
             self.images.push_rich(peer, slot);
         }
     }
@@ -928,7 +960,7 @@ impl Sink {
             (self.write)(from_id, &text);
         }
         drop(one_at_a_time);
-        self.inbox.push(from_name.to_owned(), text);
+        self.inbox.push(from_id, from_name.to_owned(), text);
     }
 }
 
@@ -2594,10 +2626,10 @@ mod tests {
 
     #[test]
     fn inbox_keeps_newest_cap_first() {
-        assert_eq!(INBOX_CAP, crate::history::HISTORY_CAP);
+        assert_eq!(INBOX_CAP, 50);
         let inbox = Inbox::new(3);
         for n in 0..4 {
-            inbox.push("PC-2".into(), n.to_string());
+            inbox.push("pc-2", "PC-2".into(), n.to_string());
         }
         let list = inbox.list();
         assert_eq!(list.len(), 3);
@@ -2622,13 +2654,13 @@ mod tests {
         let p = history_file();
         let first = Inbox::new(INBOX_CAP);
         first.attach(History::open(&p, [1; 32], 7).unwrap(), true);
-        first.push("PC-2".into(), "a".into());
-        first.push("PC-2".into(), "b".into());
+        first.push("pc-2", "PC-2".into(), "a".into());
+        first.push("pc-2", "PC-2".into(), "b".into());
         let again = Inbox::new(INBOX_CAP);
         again.attach(History::open(&p, [1; 32], 7).unwrap(), true);
         assert_eq!(texts(&again), ["b", "a"]);
         assert_eq!(again.list()[0].from, "PC-2");
-        again.push("PC-3".into(), "c".into());
+        again.push("pc-3", "PC-3".into(), "c".into());
         assert!(again.list().windows(2).all(|w| w[0].id > w[1].id));
     }
 
@@ -2637,10 +2669,10 @@ mod tests {
         let p = history_file();
         let inbox = Inbox::new(INBOX_CAP);
         inbox.attach(History::open(&p, [1; 32], 7).unwrap(), true);
-        inbox.push("PC-2".into(), "a".into());
+        inbox.push("pc-2", "PC-2".into(), "a".into());
         inbox.set_history(false).unwrap();
         assert!(!inbox.history_on());
-        inbox.push("PC-2".into(), "b".into());
+        inbox.push("pc-2", "PC-2".into(), "b".into());
         assert_eq!(texts(&inbox), ["b", "a"]);
         let again = Inbox::new(INBOX_CAP);
         again.attach(History::open(&p, [1; 32], 7).unwrap(), true);
@@ -2652,7 +2684,7 @@ mod tests {
         let p = history_file();
         let inbox = Inbox::new(INBOX_CAP);
         inbox.attach(History::open(&p, [1; 32], 7).unwrap(), true);
-        inbox.push("PC-2".into(), "a".into());
+        inbox.push("pc-2", "PC-2".into(), "a".into());
         inbox.set_history_days(1).unwrap();
         let again = Inbox::new(INBOX_CAP);
         again.attach(History::open(&p, [1; 32], 7).unwrap(), true);
@@ -2669,13 +2701,13 @@ mod tests {
         let p = history_file();
         let first = Inbox::new(INBOX_CAP);
         first.attach(History::open(&p, [1; 32], 7).unwrap(), true);
-        first.push("PC-2".into(), "a".into());
+        first.push("pc-2", "PC-2".into(), "a".into());
         let off = Inbox::new(INBOX_CAP);
         off.attach(History::open(&p, [1; 32], 7).unwrap(), false);
         assert!(off.list().is_empty());
         off.set_history(true).unwrap();
         assert!(off.history_on());
-        off.push("PC-2".into(), "b".into());
+        off.push("pc-2", "PC-2".into(), "b".into());
         let again = Inbox::new(INBOX_CAP);
         again.attach(History::open(&p, [1; 32], 7).unwrap(), true);
         assert_eq!(texts(&again), ["b"]);
@@ -2686,7 +2718,7 @@ mod tests {
         let p = history_file();
         let inbox = Inbox::new(INBOX_CAP);
         inbox.attach(History::open(&p, [1; 32], 7).unwrap(), true);
-        inbox.push("PC-2".into(), "a".into());
+        inbox.push("pc-2", "PC-2".into(), "a".into());
         inbox.clear().unwrap();
         assert!(inbox.list().is_empty());
         let again = Inbox::new(INBOX_CAP);
@@ -2701,7 +2733,7 @@ mod tests {
         assert_eq!(inbox.set_history(true), Err(HistoryError));
         assert!(!inbox.history_on());
         assert_eq!(inbox.set_history(false), Ok(()));
-        inbox.push("PC-2".into(), "a".into());
+        inbox.push("pc-2", "PC-2".into(), "a".into());
         inbox.clear().unwrap();
         assert!(inbox.list().is_empty());
     }
@@ -2737,12 +2769,89 @@ mod tests {
             .id
     }
 
+    fn count_from(inbox: &Inbox, prefix: &str) -> usize {
+        texts(inbox)
+            .iter()
+            .filter(|t| t.starts_with(prefix))
+            .count()
+    }
+
+    #[test]
+    fn flood_from_one_device_keeps_another_devices_items() {
+        let p = history_file();
+        let inbox = on_disk(&p);
+        for n in 0..10 {
+            inbox.push("victim", "PC".into(), format!("mine {n}"));
+        }
+        for n in 0..200 {
+            inbox.push("flooder", "PC".into(), format!("flood {n}"));
+        }
+        assert_eq!(count_from(&inbox, "mine"), 10);
+        assert_eq!(inbox.list().len(), INBOX_CAP);
+        let again = on_disk(&p);
+        assert_eq!(texts(&again), texts(&inbox));
+        for n in 200..400 {
+            again.push("flooder", "PC".into(), format!("flood {n}"));
+        }
+        assert_eq!(count_from(&again, "mine"), 10);
+        assert_eq!(texts(&on_disk(&p)), texts(&again));
+        assert_eq!(texts(&again)[0], "flood 399");
+    }
+
+    #[test]
+    fn full_list_from_one_device_shrinks_to_an_equal_share() {
+        let inbox = Inbox::new(INBOX_CAP);
+        for n in 0..INBOX_CAP {
+            inbox.push("victim", "PC".into(), format!("mine {n}"));
+        }
+        for n in 0..200 {
+            inbox.push("flooder", "PC".into(), format!("flood {n}"));
+        }
+        assert_eq!(count_from(&inbox, "mine"), INBOX_CAP / 2);
+        assert_eq!(texts(&inbox).last().unwrap(), "mine 25");
+    }
+
+    #[test]
+    fn unmarked_favorite_leaves_the_file_when_the_list_is_full() {
+        let p = history_file();
+        let inbox = on_disk(&p);
+        inbox.push("pc-2", "PC-2".into(), "keep".into());
+        let id = id_of(&inbox, "keep");
+        inbox.favorite(id, true).unwrap();
+        for n in 0..INBOX_CAP {
+            inbox.push("pc-2", "PC-2".into(), n.to_string());
+        }
+        assert_eq!(on_disk(&p).list().len(), INBOX_CAP + 1);
+        inbox.favorite(id, false).unwrap();
+        inbox.push("pc-2", "PC-2".into(), "more".into());
+        assert_eq!(count_from(&on_disk(&p), "keep"), 0);
+        assert_eq!(texts(&on_disk(&p)), texts(&inbox));
+    }
+
+    #[test]
+    fn restart_with_a_full_list_and_a_newer_favorite_keeps_every_item() {
+        let p = history_file();
+        let inbox = on_disk(&p);
+        for n in 0..INBOX_CAP {
+            inbox.push("pc-2", "PC-2".into(), n.to_string());
+            if n == 0 {
+                inbox.favorite(id_of(&inbox, "0"), true).unwrap();
+            }
+        }
+        inbox.push("pc-2", "PC-2".into(), "newest".into());
+        inbox.favorite(id_of(&inbox, "newest"), true).unwrap();
+        inbox.favorite(id_of(&inbox, "0"), false).unwrap();
+        assert_eq!(texts(&inbox).len(), INBOX_CAP + 1);
+        assert_eq!(texts(&on_disk(&p)), texts(&inbox));
+        assert_eq!(texts(&on_disk(&p)), texts(&inbox));
+    }
+
     #[test]
     fn remove_drops_one_item_and_its_row() {
         let p = history_file();
         let inbox = on_disk(&p);
-        inbox.push("PC-2".into(), "a".into());
-        inbox.push("PC-2".into(), "b".into());
+        inbox.push("pc-2", "PC-2".into(), "a".into());
+        inbox.push("pc-2", "PC-2".into(), "b".into());
         inbox.remove(id_of(&inbox, "a")).unwrap();
         assert_eq!(texts(&inbox), ["b"]);
         assert_eq!(texts(&on_disk(&p)), ["b"]);
@@ -2751,7 +2860,7 @@ mod tests {
     #[test]
     fn remove_unknown_id_is_refused() {
         let inbox = Inbox::new(INBOX_CAP);
-        inbox.push("PC-2".into(), "a".into());
+        inbox.push("pc-2", "PC-2".into(), "a".into());
         assert_eq!(inbox.remove(99), Err(NO_ITEM));
         assert_eq!(inbox.favorite(99, true), Err(NO_ITEM));
         assert_eq!(texts(&inbox), ["a"]);
@@ -2762,10 +2871,10 @@ mod tests {
         let p = history_file();
         let inbox = Inbox::new(3);
         inbox.attach(History::open(&p, [1; 32], 7).unwrap(), true);
-        inbox.push("PC-2".into(), "x".into());
+        inbox.push("pc-2", "PC-2".into(), "x".into());
         inbox.favorite(id_of(&inbox, "x"), true).unwrap();
         for n in 0..3 {
-            inbox.push("PC-2".into(), n.to_string());
+            inbox.push("pc-2", "PC-2".into(), n.to_string());
         }
         assert_eq!(texts(&inbox), ["2", "1", "0", "x"]);
         assert!(inbox.list()[3].fav);
@@ -2777,14 +2886,14 @@ mod tests {
     #[test]
     fn favorite_in_memory_when_history_off() {
         let inbox = Inbox::new(2);
-        inbox.push("PC-2".into(), "x".into());
+        inbox.push("pc-2", "PC-2".into(), "x".into());
         inbox.favorite(id_of(&inbox, "x"), true).unwrap();
         for n in 0..3 {
-            inbox.push("PC-2".into(), n.to_string());
+            inbox.push("pc-2", "PC-2".into(), n.to_string());
         }
         assert_eq!(texts(&inbox), ["2", "1", "x"]);
         inbox.favorite(id_of(&inbox, "x"), false).unwrap();
-        inbox.push("PC-2".into(), "3".into());
+        inbox.push("pc-2", "PC-2".into(), "3".into());
         assert_eq!(texts(&inbox), ["3", "2"]);
     }
 
@@ -2792,7 +2901,7 @@ mod tests {
     fn fifty_first_favorite_is_refused() {
         let inbox = Inbox::new(INBOX_CAP);
         for n in 0..=FAV_CAP {
-            inbox.push("PC-2".into(), n.to_string());
+            inbox.push("pc-2", "PC-2".into(), n.to_string());
             if n < FAV_CAP {
                 inbox.favorite(id_of(&inbox, &n.to_string()), true).unwrap();
             }
@@ -2808,7 +2917,7 @@ mod tests {
     fn disk_failure_leaves_memory_unchanged() {
         let p = history_file();
         let inbox = on_disk(&p);
-        inbox.push("PC-2".into(), "x".into());
+        inbox.push("pc-2", "PC-2".into(), "x".into());
         rusqlite::Connection::open(&p)
             .unwrap()
             .execute_batch("DROP TABLE received")
@@ -2823,7 +2932,7 @@ mod tests {
     #[test]
     fn incoming_json_has_fav_but_no_row() {
         let inbox = on_disk(&history_file());
-        inbox.push("PC-2".into(), "x".into());
+        inbox.push("pc-2", "PC-2".into(), "x".into());
         let json = serde_json::to_string(&inbox.list()[0]).unwrap();
         assert!(json.contains("\"fav\":false"));
         assert!(!json.contains("row"));
@@ -2832,10 +2941,10 @@ mod tests {
     #[test]
     fn removing_an_item_the_cap_dropped_is_refused() {
         let inbox = Inbox::new(2);
-        inbox.push("PC-2".into(), "a".into());
+        inbox.push("pc-2", "PC-2".into(), "a".into());
         let a = id_of(&inbox, "a");
-        inbox.push("PC-2".into(), "b".into());
-        inbox.push("PC-2".into(), "c".into());
+        inbox.push("pc-2", "PC-2".into(), "b".into());
+        inbox.push("pc-2", "PC-2".into(), "c".into());
         assert_eq!(inbox.remove(a), Err(NO_ITEM));
         assert_eq!(texts(&inbox), ["c", "b"]);
     }
@@ -3487,6 +3596,23 @@ mod image_tests {
         sink.accept_rich(fp(peer), "PC", id, doc(text), charge);
     }
 
+    #[test]
+    fn plain_and_rich_text_from_one_device_share_one_part_of_the_list() {
+        let (sink, _) = recording(false);
+        for n in 0..INBOX_CAP / 2 {
+            let text = format!("mine {n}");
+            sink.accept("PC", &fp(2).device_id(), Uuid::new_v4(), text);
+        }
+        for n in 0..INBOX_CAP {
+            let text = format!("flood {n}");
+            sink.accept("PC", &fp(1).device_id(), Uuid::new_v4(), text);
+            give(&sink, 1, "flood");
+        }
+        let list = sink.inbox.list();
+        let mine = list.iter().filter(|i| i.text.starts_with("mine")).count();
+        assert_eq!((mine, list.len()), (INBOX_CAP / 2, INBOX_CAP));
+    }
+
     fn formatted(sink: &Sink) -> Vec<u64> {
         let list = sink.inbox.list();
         let kept = list.iter().filter(|i| i.links.is_some());
@@ -3502,7 +3628,7 @@ mod image_tests {
         let (sink, _) = recording(false);
         let long = "a".repeat(100_000);
         give(&sink, 1, &long);
-        sink.inbox.push("PC".into(), "plain".into());
+        sink.inbox.push("pc", "PC".into(), "plain".into());
         let list = sink.inbox.list();
         assert_eq!(list[0].links, None);
         assert_eq!(list[1].text, long);

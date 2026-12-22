@@ -1346,8 +1346,8 @@ b"
         };
         let doc = pastevia_rich::parse(&pastevia_rich::encode(vec![block]).unwrap()).unwrap();
         let inbox = crate::sync::Inbox::new(5);
-        inbox.push_doc("PC", &doc, crate::budget::fresh(1).unwrap());
-        inbox.push("PC".into(), "plain".into());
+        inbox.push_doc("pc", "PC", &doc, crate::budget::fresh(1).unwrap());
+        inbox.push("pc", "PC".into(), "plain".into());
         inbox
     }
 

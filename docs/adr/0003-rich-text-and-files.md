@@ -133,6 +133,19 @@ headings, bold, italic, links, lists, tables) and nothing it dropped
   Copy run in Rust; nothing but the plain text and the link list crosses
   IPC. History stores the plain text only, cut to 64 KiB (`MAX_TEXT_BYTES`)
   on a character boundary.
+- **Shared list and history (added 2026-12-22, PV-32a).** Received texts and
+  rich text share one list of 50, not counting favourites, and the history
+  file follows that list. When it is full, the item removed is the oldest one
+  of the device that holds the most, counting the arriving item. A device that
+  sends without limit therefore pushes out its own items once it holds as many
+  as any other device; with two devices each keeps at least 25. Devices are
+  told apart by the ID from the inner TLS session, not by name, and that ID is
+  stored inside the encrypted history row. Rows written before this change
+  carry no ID and count together as one device until they expire, so a flood
+  can still remove some of them. If a delete or a load of the file fails, rows
+  can stay in the file beyond 50 until the next start that loads it or until
+  they expire. An older
+  version of the app cannot read the new rows and deletes them.
 - **Transport.** `clipboard.chunk` with the structured form as the
   transferred bytes, the same chunk size, ordering, one-transfer-per-
   connection and receive budget as images and files (see Files). No field
@@ -177,9 +190,10 @@ headings, bold, italic, links, lists, tables) and nothing it dropped
   capacity equals the charge and never doubles. The budget is what makes
   this safe; PV-25 grew the buffer by arrival because it had none. A transfer that ends or
   fails returns only the part not held: a delivered item stays charged until
-  Clear, its timeout, or eviction. Eviction drops the oldest image or
+  Clear, its timeout, or eviction. Eviction for memory drops the oldest image or
   rich text of the same peer only, so one peer cannot push out another
-  peer's items. A file is never evicted: a transfer that does not fit beside
+  peer's items this way; the 50-item list has its own rule (see Shared list
+  and history). A file is never evicted: a transfer that does not fit beside
   it is refused (amended with the owner's approval on 2026-12-22, PV-31b;
   before, only a file with an open save dialog was safe). A transfer past the peer's share first
   evicts that peer's own oldest items when that is enough to make room;
