@@ -246,6 +246,11 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
       setAddr("");
       await refresh();
     }, "deviceAdded");
+  const removeAddr = (addr: string) =>
+    run(async () => {
+      await invoke("remove_device", { addr });
+      await refresh();
+    }, "deviceRemoved");
 
   const tab = (v: View, label: string) => (
     <Button
@@ -428,6 +433,16 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
                           onClick={() => pairing.connect(d.addr)}
                         >
                           {m.pair}
+                        </Button>
+                      )}
+                      {d.manual && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          aria-label={m.removeAddress(d.addr)}
+                          onClick={() => removeAddr(d.addr)}
+                        >
+                          ✕
                         </Button>
                       )}
                     </li>

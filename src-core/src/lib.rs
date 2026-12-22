@@ -169,8 +169,21 @@ fn list_devices(state: State<Discovery>) -> Vec<Device> {
 }
 
 #[tauri::command]
-fn add_device(state: State<Discovery>, addr: String) -> Result<(), String> {
-    commands::add_to(&state.list, &addr)
+fn add_device(
+    state: State<Discovery>,
+    store: State<SettingsStore>,
+    addr: String,
+) -> Result<(), String> {
+    commands::add_manual(&state.list, &store, &addr)
+}
+
+#[tauri::command]
+fn remove_device(
+    state: State<Discovery>,
+    store: State<SettingsStore>,
+    addr: String,
+) -> Result<(), String> {
+    commands::remove_manual(&state.list, &store, &addr)
 }
 
 #[tauri::command]
@@ -1073,6 +1086,7 @@ pub fn run() {
                 .as_deref()
                 .map(settings::load)
                 .unwrap_or_default();
+            commands::restore_manual(&app.state::<Discovery>().list, &saved.manual);
             if let Ok(t) = &trust {
                 saved.paused = settings::paired_only(saved.paused, &t.peers);
             }
@@ -1168,6 +1182,7 @@ pub fn run() {
             write_clipboard,
             list_devices,
             add_device,
+            remove_device,
             pairing_wait,
             pairing_connect,
             pairing_status,

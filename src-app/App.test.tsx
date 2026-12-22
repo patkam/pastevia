@@ -139,6 +139,33 @@ it("adds a device by IP", async () => {
   expect(await screen.findByText("192.168.1.9:47321")).toBeInTheDocument();
 });
 
+it("removes a typed address but offers no remove for a found device", async () => {
+  const typed = {
+    id: "manual-192.168.1.9:47321",
+    addr: "192.168.1.9:47321",
+    manual: true,
+  };
+  const found = { id: "b".repeat(32), addr: "10.0.0.2:47321", manual: false };
+  handlers.list_devices = () => [typed, found];
+  handlers.remove_device = () => undefined;
+  const user = userEvent.setup();
+  render(<App />);
+  await go("อุปกรณ์");
+  const remove = await screen.findByRole("button", {
+    name: "ลบที่อยู่ 192.168.1.9:47321",
+  });
+  expect(
+    screen.queryByRole("button", { name: "ลบที่อยู่ 10.0.0.2:47321" }),
+  ).toBeNull();
+  handlers.list_devices = () => [found];
+  await user.click(remove);
+  expect(invokeMock).toHaveBeenCalledWith("remove_device", {
+    addr: "192.168.1.9:47321",
+  });
+  expect(await screen.findByText("ลบที่อยู่แล้ว")).toBeInTheDocument();
+  expect(screen.queryByText("192.168.1.9:47321")).toBeNull();
+});
+
 it("shows a Thai error for a bad IP", async () => {
   handlers.add_device = reject("invalid address");
   const user = userEvent.setup();

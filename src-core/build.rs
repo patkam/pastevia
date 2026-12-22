@@ -5,6 +5,7 @@ fn main() {
             "write_clipboard",
             "list_devices",
             "add_device",
+            "remove_device",
             "pairing_wait",
             "pairing_connect",
             "pairing_status",

@@ -8,6 +8,7 @@
     "allow-write-clipboard",
     "allow-list-devices",
     "allow-add-device",
+    "allow-remove-device",
     "allow-pairing-wait",
     "allow-pairing-connect",
     "allow-pairing-status",

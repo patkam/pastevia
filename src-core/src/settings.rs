@@ -93,6 +93,8 @@ pub struct Settings {
     pub history_days: u8,
     #[serde(default, deserialize_with = "lenient_relay")]
     pub relay: Option<Relay>,
+    #[serde(default)]
+    pub manual: Vec<String>,
 }
 
 fn lenient_relay<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Relay>, D::Error> {
@@ -120,6 +122,7 @@ impl Default for Settings {
             history_off: history_off_default(),
             history_days: history_days_default(),
             relay: None,
+            manual: Vec::new(),
         }
     }
 }
@@ -286,6 +289,14 @@ mod tests {
         let s = load(&p);
         assert_eq!(s.relay, None);
         assert_eq!(s.name.as_deref(), Some("Desk"));
+    }
+
+    #[test]
+    fn old_settings_file_without_manual_addresses_loads() {
+        let p = file_with(br#"{"name":"Desk","auto_sync":true,"paused":[]}"#);
+        let s = load(&p);
+        assert!(s.manual.is_empty());
+        assert!(s.auto_sync);
     }
 
     #[test]

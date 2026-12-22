@@ -4,6 +4,7 @@ use crate::discovery::{Device, DeviceList, is_device_id, parse_manual};
 use crate::files;
 use crate::keystore::{SecretStore, load_or_create};
 use crate::picture::Picture;
+use crate::settings::SettingsStore;
 use crate::sync::{Images, Inbox, NO_ITEM, NO_RICH_TEXT};
 use crate::transport::{Config, Fingerprint, Identity, Kind, Peer, Peers};
 use std::net::{Ipv4Addr, SocketAddr};
@@ -139,6 +140,41 @@ pub fn list_from(list: &Mutex<DeviceList>) -> Vec<Device> {
 pub fn add_to(list: &Mutex<DeviceList>, input: &str) -> Result<(), String> {
     let addr = parse_manual(input).map_err(|e| e.to_string())?;
     lock(list).add_manual(addr).map_err(|e| e.to_string())
+}
+
+fn save_manual(list: &Mutex<DeviceList>, store: &SettingsStore) -> Result<(), String> {
+    store.update(|s| {
+        s.manual = list_from(list)
+            .into_iter()
+            .filter(|d| d.manual)
+            .map(|d| d.addr)
+            .collect();
+    })
+}
+
+pub fn add_manual(
+    list: &Mutex<DeviceList>,
+    store: &SettingsStore,
+    input: &str,
+) -> Result<(), String> {
+    add_to(list, input)?;
+    save_manual(list, store)
+}
+
+pub fn remove_manual(
+    list: &Mutex<DeviceList>,
+    store: &SettingsStore,
+    input: &str,
+) -> Result<(), String> {
+    let addr = parse_manual(input).map_err(|e| e.to_string())?;
+    lock(list).remove_manual(addr);
+    save_manual(list, store)
+}
+
+pub fn restore_manual(list: &Mutex<DeviceList>, saved: &[String]) {
+    for addr in saved {
+        let _ = add_to(list, addr);
+    }
 }
 
 pub struct Trust {
@@ -438,6 +474,73 @@ mod tests {
         let list = Mutex::new(DeviceList::new("a".repeat(32)));
         assert_eq!(add_to(&list, "nope"), Err("invalid address".to_owned()));
         assert!(list_from(&list).is_empty());
+    }
+
+    fn empty_list() -> Mutex<DeviceList> {
+        Mutex::new(DeviceList::new("a".repeat(32)))
+    }
+
+    fn settings_file() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("manual-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("settings.json")
+    }
+
+    fn after_restart(path: &std::path::Path) -> Vec<String> {
+        let list = empty_list();
+        restore_manual(&list, &crate::settings::load(path).manual);
+        list_from(&list).into_iter().map(|d| d.addr).collect()
+    }
+
+    #[test]
+    fn typed_addresses_survive_a_restart_until_removed() {
+        let path = settings_file();
+        let store = SettingsStore::new(Some(path.clone()), Default::default());
+        let list = empty_list();
+        list.lock()
+            .unwrap()
+            .found(&"b".repeat(32), "10.0.0.9:47321".parse().unwrap());
+        add_manual(&list, &store, "192.168.1.5").unwrap();
+        add_manual(&list, &store, "[fe80::1]:5000").unwrap();
+        assert_eq!(
+            after_restart(&path),
+            ["192.168.1.5:47321", "[fe80::1]:5000"]
+        );
+
+        remove_manual(&list, &store, "192.168.1.5:47321").unwrap();
+        assert_eq!(after_restart(&path), ["[fe80::1]:5000"]);
+        remove_manual(&list, &store, "10.0.0.9:47321").unwrap();
+        assert_eq!(list_from(&list).len(), 2);
+    }
+
+    #[test]
+    fn refused_address_is_not_saved() {
+        let path = settings_file();
+        let store = SettingsStore::new(Some(path.clone()), Default::default());
+        let bad = Err("invalid address".to_owned());
+        assert_eq!(add_manual(&empty_list(), &store, "nope"), bad);
+        assert_eq!(remove_manual(&empty_list(), &store, "nope"), bad);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn unsaved_address_works_until_exit_and_says_so() {
+        let list = empty_list();
+        let store = SettingsStore::new(None, Default::default());
+        assert_eq!(
+            add_manual(&list, &store, "192.168.1.5"),
+            Err(crate::settings::NOT_SAVED.to_owned())
+        );
+        assert_eq!(list_from(&list).len(), 1);
+    }
+
+    #[test]
+    fn restore_skips_bad_and_surplus_addresses() {
+        let list = empty_list();
+        let mut saved = vec!["nope".to_owned(), "0.0.0.0:1".to_owned()];
+        saved.extend((1..=20).map(|n| format!("10.0.0.{n}:47321")));
+        restore_manual(&list, &saved);
+        assert_eq!(list_from(&list).len(), crate::discovery::MAX_MANUAL);
     }
 
     #[test]
