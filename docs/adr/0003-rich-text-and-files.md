@@ -51,8 +51,10 @@ throwaway prototype; the prototype was deleted.
   sanitizing"). So the receiver never parses HTML from a peer.
 - **Sender.** It reads the HTML fragment with `arboard` `get().html()`.
   `arboard` strips the `CF_HTML` header, so the `SourceURL:` line (the page
-  address) is never read; the raw clipboard format must not be read
-  instead. It converts the fragment into the structured form below, in
+  address) is normally not read; the raw clipboard format must not be read
+  instead. When the header is malformed `arboard` can return it as well, so
+  HTML that still carries a header is refused and the plain text is sent
+  (changed on 2026-12-22, PV-32 N7). It converts the fragment into the structured form below, in
   Rust, off the UI thread. Raw HTML over 1 MiB, or a conversion that does
   not fit the limits, is sent as plain text instead (`clipboard.sync`,
   64 KiB) with a notice. The conversion parses only the user's own

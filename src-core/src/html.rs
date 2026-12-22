@@ -424,12 +424,31 @@ fn parse_until(html: &str, until: Instant) -> Option<Document> {
     Some(tokenizer.sink.0.sink)
 }
 
+fn has_clipboard_header(html: &str) -> bool {
+    let (head, rest) = html.split_at(html.find('<').unwrap_or(html.len()));
+    let named = head.lines().any(|line| {
+        line.split_once(':').is_some_and(|(key, _)| {
+            matches!(
+                key,
+                "StartHTML" | "EndHTML" | "StartFragment" | "EndFragment" | "SourceURL"
+            )
+        })
+    });
+    let before_the_page = ["<html", "<!doctype", "<!--startfragment-->"]
+        .iter()
+        .any(|p| {
+            rest.get(..p.len())
+                .is_some_and(|r| r.eq_ignore_ascii_case(p))
+        });
+    named || (before_the_page && !head.trim().is_empty())
+}
+
 pub fn convert(html: &str) -> Option<Vec<u8>> {
     convert_until(html, Instant::now() + CONVERT_LIMIT)
 }
 
 fn convert_until(html: &str, until: Instant) -> Option<Vec<u8>> {
-    if html.len() > MAX_HTML {
+    if html.len() > MAX_HTML || has_clipboard_header(html) {
         return None;
     }
     let doc = parse_until(html, until)?;
@@ -572,6 +591,39 @@ mod tests {
         let source = |len: usize| format!("x<!--{}-->", "a".repeat(len - 8));
         assert!(convert_until(&source(MAX_HTML), far).is_some());
         assert!(convert_until(&source(MAX_HTML + 1), far).is_none());
+    }
+
+    #[test]
+    fn html_that_still_has_its_clipboard_header_is_refused() {
+        let page = "<html>\r\n<body>\r\n<!--StartFragment--><p>a</p><!--EndFragment-->\r\n</body>\r\n</html>";
+        let url = "SourceURL:https://example.com/private?token=1\r\n";
+        for source in [
+            format!("Version:0.9\r\nStartHTML:0000000105\r\nEndHTML:0000000187\r\n{url}{page}"),
+            format!("Version:0.9\r\nStartFragment:-1\r\nEndFragment:-1\r\n{url}{page}"),
+            format!("{url}<p>a</p>"),
+            format!("{url}a"),
+            format!("ate?token=1\r\n{page}"),
+            "ate?token=1\r\n<!DOCTYPE html><p>a</p>".to_owned(),
+            "ate?token=1\r\n<!--StartFragment--><p>a</p>".to_owned(),
+        ] {
+            assert!(convert(&source).is_none(), "{source}");
+        }
+    }
+
+    #[test]
+    fn fragments_that_look_a_little_like_a_header_are_kept() {
+        for (source, want) in [
+            (
+                "Note: see https://example.com",
+                "<p>Note: see https://example.com</p>",
+            ),
+            ("Version: 2<br>b", "<p>Version: 2<br>b</p>"),
+            ("<p>SourceURL:x</p>", "<p>SourceURL:x</p>"),
+            ("\r\n<html><body><p>a</p></body></html>", "<p>a</p>"),
+            ("<!--StartFragment--><p>a</p><!--EndFragment-->", "<p>a</p>"),
+        ] {
+            assert_eq!(html(source), want);
+        }
     }
 
     #[test]
