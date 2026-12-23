@@ -1,5 +1,6 @@
 @import "tailwindcss";
+@import "../src-app/tokens.css";
 
-html {
-  font-family: "Leelawadee UI", "Noto Sans Thai", system-ui, sans-serif;
+@theme inline {
+  --font-sans: "Leelawadee UI", "Noto Sans Thai", system-ui, sans-serif;
 }

@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { Settings } from "lucide-react";
+import { Settings, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { FileList, HistorySetting, ImageList, IncomingList } from "./Incoming";
@@ -256,7 +256,7 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
     <Button
       variant="ghost"
       aria-current={view === v ? "page" : undefined}
-      className="relative rounded-none border-b-2 border-transparent px-3 pointer-coarse:h-12 aria-[current=page]:border-b-primary aria-[current=page]:text-foreground"
+      className="h-7 rounded-xs px-2 text-[0.9375rem] aria-[current=page]:bg-selection aria-[current=page]:text-selection-foreground"
       onClick={() => setView(v)}
     >
       {label}
@@ -286,14 +286,14 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
   return (
     <MessagesContext.Provider value={m}>
       <main className="mx-auto flex min-h-screen max-w-5xl flex-col">
-        <header className="flex items-end gap-3 border-b bg-card px-4 pt-2 sm:gap-6 sm:px-6">
+        <header className="flex items-center gap-4 px-4 py-4 sm:gap-8 sm:px-8">
           <h1
             tabIndex={-1}
-            className="pb-2.5 text-lg font-semibold tracking-tight"
+            className="text-lg font-semibold tracking-tight outline-none"
           >
             Pastevia
           </h1>
-          <nav aria-label={m.views} className="flex flex-1 items-end">
+          <nav aria-label={m.views} className="flex flex-1 items-center gap-1">
             {tab("send", m.tabSend)}
             {tab("devices", m.tabDevices)}
             <Button
@@ -301,7 +301,7 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
               size="icon"
               aria-label={m.settings}
               aria-current={view === "settings" ? "page" : undefined}
-              className="mb-1 ml-auto text-muted-foreground pointer-coarse:mb-0 pointer-coarse:size-12 aria-[current=page]:bg-muted aria-[current=page]:text-foreground"
+              className="ml-auto aria-[current=page]:rounded-xs aria-[current=page]:bg-selection aria-[current=page]:text-selection-foreground"
               onClick={() => setView("settings")}
             >
               <Settings aria-hidden />
@@ -310,20 +310,21 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
         </header>
 
         {view === "send" && (
-          <div className="grid flex-1 grid-cols-1 content-start md:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] md:content-stretch">
-            <div className="flex flex-col gap-6 bg-card p-6 md:border-r">
-              <div className="flex flex-col gap-2">
-                <label htmlFor="clip-text" className="text-sm font-semibold">
+          <div className="grid flex-1 grid-cols-1 content-start gap-10 px-4 pb-8 sm:px-8 md:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] md:content-stretch">
+            <div className="flex flex-col gap-8 md:sticky md:top-6 md:min-h-[calc(100vh-6.5rem)] md:self-start">
+              <div className="flex flex-1 flex-col rounded-xl bg-muted focus-within:ring-1 focus-within:ring-ring">
+                <label htmlFor="clip-text" className="sr-only">
                   {m.text}
                 </label>
                 <textarea
                   ref={textBox}
                   id="clip-text"
-                  className="min-h-44 resize-y leading-relaxed"
+                  className="min-h-44 flex-1 resize-none px-5 pt-4 text-xl leading-relaxed focus-visible:border-transparent focus-visible:ring-0"
+                  placeholder={m.textHint}
                   value={text}
                   onChange={(e) => setText(e.target.value)}
                 />
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2 p-3">
                   <Button onClick={paste}>{m.paste}</Button>
                   <Button
                     variant="outline"
@@ -337,7 +338,7 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
                       {m.cancelShare}
                     </Button>
                   )}
-                  <div className="ml-auto text-sm">
+                  <div className="ml-auto px-2 text-sm">
                     {feedback}
                     {!text.trim() && !status && !error && (
                       <p className="text-muted-foreground">{m.noText}</p>
@@ -362,14 +363,14 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
                   <Button
                     variant="link"
                     size="sm"
-                    className="px-0"
+                    className="px-0 text-sm"
                     onClick={() => setView("devices")}
                   >
                     {m.goToDevices}
                   </Button>
                 }
                 action={
-                  <label className="flex items-center gap-2 text-sm pointer-coarse:min-h-12">
+                  <label className="flex cursor-pointer items-center gap-2.5 text-sm pointer-coarse:min-h-11">
                     <input
                       type="checkbox"
                       checked={autoOn}
@@ -381,7 +382,7 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
               />
             </div>
 
-            <div className="flex flex-col gap-6 p-6">
+            <div className="flex flex-col gap-8">
               <FileList />
               <ImageList />
               <IncomingList />
@@ -390,8 +391,8 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
         )}
 
         {view === "devices" && (
-          <div className="grid flex-1 grid-cols-1 content-start md:grid-cols-2 md:content-stretch">
-            <div className="flex flex-col gap-8 bg-card p-6 md:border-r">
+          <div className="grid flex-1 grid-cols-1 content-start gap-10 px-4 pt-2 pb-8 sm:px-8 md:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] md:content-stretch">
+            <div className="flex flex-col gap-10">
               <PairingPanel
                 pairing={pairing}
                 offerAuto={autoOn ? undefined : () => toggleAuto(true)}
@@ -411,22 +412,24 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
 
             <section
               aria-labelledby="devices-heading"
-              className="flex flex-col gap-2 p-6"
+              className="flex flex-col gap-3"
             >
               <h2 id="devices-heading">{m.devices}</h2>
               {devices.length === 0 ? (
                 <p className="text-sm text-muted-foreground">{m.noDevices}</p>
               ) : (
-                <ul className="flex flex-col border-t text-sm">
+                <ul className="flex flex-col text-sm">
                   {devices.map((d) => (
                     <li
                       key={d.id}
-                      className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b py-1.5"
+                      className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5"
                     >
-                      <span className="w-24 text-muted-foreground tabular-nums">
-                        {d.manual ? m.manual : d.id.slice(0, 8)}
-                      </span>
-                      <span className="flex-1 tabular-nums">{d.addr}</span>
+                      <div className="flex min-w-0 flex-1 flex-col leading-snug tabular-nums">
+                        <span className="break-all">{d.addr}</span>
+                        <span className="text-xs text-muted-foreground">
+                          {d.manual ? m.manual : d.id.slice(0, 8)}
+                        </span>
+                      </div>
                       {canPair(d.addr) && (
                         <Button
                           variant="outline"
@@ -445,7 +448,7 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
                           aria-label={m.removeAddress(d.addr)}
                           onClick={() => removeAddr(d.addr)}
                         >
-                          ✕
+                          <X aria-hidden />
                         </Button>
                       )}
                     </li>
@@ -458,7 +461,7 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
                 </label>
                 <input
                   id="device-addr"
-                  className="h-8 min-w-0 flex-1 py-1 tabular-nums"
+                  className="h-8 min-w-0 flex-1 text-sm tabular-nums"
                   placeholder={m.address}
                   value={addr}
                   onChange={(e) => setAddr(e.target.value)}
@@ -472,8 +475,8 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
         )}
 
         {view === "settings" && (
-          <div className="flex max-w-xl flex-col gap-8 p-6">
-            <h2 className="text-base">{m.settings}</h2>
+          <div className="flex max-w-xl flex-col gap-10 px-4 pt-2 pb-12 sm:px-8">
+            <h2 className="sr-only">{m.settings}</h2>
             <div className="flex flex-col gap-2">
               <label htmlFor="device-name" className="text-sm font-semibold">
                 {m.deviceName}
@@ -557,12 +560,13 @@ function Segmented<T extends string>({
   onChange: (o: T) => void;
 }) {
   return (
-    <div className="flex self-start rounded-md border p-0.5">
+    <div className="flex gap-1 self-start">
       {options.map((o) => (
         <Button
           key={o}
           lang={lang?.(o)}
-          variant={o === value ? "secondary" : "ghost"}
+          variant="ghost"
+          className="aria-pressed:rounded-xs aria-pressed:bg-selection aria-pressed:text-selection-foreground"
           aria-pressed={o === value}
           onClick={() => o !== value && onChange(o)}
         >

@@ -140,7 +140,7 @@ function QrCode({ image }: { image: QrImage }) {
       role="img"
       aria-label={m.qrLabel}
       viewBox={`0 0 ${full} ${full}`}
-      className="size-48 self-start rounded-lg"
+      className="size-48 self-start rounded-md"
       shapeRendering="crispEdges"
     >
       <rect width={full} height={full} fill="#fff" />
@@ -167,7 +167,7 @@ function CodeSlot({ code }: { code: string }) {
   return (
     <output
       aria-label={m.code}
-      className="inline-flex gap-4 self-start rounded-lg border border-primary/30 bg-code px-6 py-3 text-5xl font-semibold tabular-nums tracking-[0.12em] text-accent-foreground"
+      className="inline-flex gap-4 self-start rounded-xs bg-selection px-3 py-1 text-6xl leading-tight font-medium tabular-nums text-selection-foreground"
     >
       <span>{code.slice(0, half)}</span>
       <span>{code.slice(half)}</span>
@@ -229,7 +229,7 @@ export function PairingPanel({
         <div className="flex flex-col gap-3">
           <output
             aria-label={m.pairingString}
-            className="self-start rounded-lg border border-primary/30 bg-code px-4 py-3 font-mono text-2xl font-semibold tracking-wider text-accent-foreground"
+            className="self-start rounded-xs bg-selection px-2 py-1 font-mono text-2xl font-medium break-all text-selection-foreground"
           >
             {status.string}
           </output>
@@ -334,7 +334,7 @@ function PairedRows({
 }) {
   const m = useMessages();
   return (
-    <section aria-labelledby="paired-heading" className="flex flex-col gap-2">
+    <section aria-labelledby="paired-heading" className="flex flex-col gap-3">
       <div className="flex items-center gap-3">
         <h2 id="paired-heading" tabIndex={-1} className="flex-1">
           {m.paired}
@@ -347,7 +347,7 @@ function PairedRows({
           {empty}
         </div>
       ) : (
-        <ul className="flex flex-col border-t">
+        <ul className="flex flex-col gap-3">
           {pairing.paired.map((d) => {
             const isOnline = online.has(d.id);
             const isPaused = paused.has(d.id);
@@ -355,35 +355,35 @@ function PairedRows({
             return (
               <li
                 key={d.id}
-                className="flex flex-wrap items-center gap-2 border-b py-2"
+                className="flex flex-wrap items-center gap-x-1 gap-y-1"
               >
                 <span
                   aria-hidden
                   className={cn(
-                    "size-2 shrink-0 rounded-full",
+                    "mr-2 size-2 shrink-0 rounded-full",
                     isOnline ? "bg-online" : "border border-muted-foreground",
                   )}
                 />
-                <span className="min-w-40 flex-1 truncate font-medium">
-                  {d.name}
-                </span>
-                {d.kind === "web" && (
-                  <span className="text-xs text-muted-foreground">
-                    {m.webKind}
+                <div className="flex min-w-32 flex-1 flex-col leading-snug">
+                  <span className="truncate font-medium">{d.name}</span>
+                  <span className="flex flex-wrap gap-x-2 text-xs text-muted-foreground">
+                    <span>
+                      {isPaused
+                        ? m.isPaused
+                        : isOnline
+                          ? m.online
+                          : byAddress
+                            ? m.viaManual
+                            : viaRelay
+                              ? m.viaRelay
+                              : m.offline}
+                    </span>
+                    {d.kind === "web" && <span>{m.webKind}</span>}
                   </span>
-                )}
-                <span className="text-xs text-muted-foreground">
-                  {isPaused
-                    ? m.isPaused
-                    : isOnline
-                      ? m.online
-                      : byAddress
-                        ? m.viaManual
-                        : viaRelay
-                          ? m.viaRelay
-                          : m.offline}
-                </span>
-                {buttons(d, isOnline || byAddress || viaRelay, isPaused)}
+                </div>
+                <div className="ml-auto flex flex-wrap gap-1">
+                  {buttons(d, isOnline || byAddress || viaRelay, isPaused)}
+                </div>
               </li>
             );
           })}
@@ -435,7 +435,7 @@ export function PairedList({
       buttons={(d, reachable) => (
         <>
           <Button
-            variant="outline"
+            variant="ghost"
             size="sm"
             aria-label={m.sendImageTo(d.name)}
             disabled={!canSendImage || !reachable || d.kind === "web"}
@@ -445,7 +445,7 @@ export function PairedList({
           </Button>
           {onSendRich && (
             <Button
-              variant="outline"
+              variant="ghost"
               size="sm"
               aria-label={m.sendRichTo(d.name)}
               disabled={!canSendImage || !reachable || d.kind === "web"}
@@ -456,7 +456,7 @@ export function PairedList({
           )}
           {onSendFile && (
             <Button
-              variant="outline"
+              variant="ghost"
               size="sm"
               aria-label={m.sendFileTo(d.name)}
               disabled={!canSendImage || !reachable || d.kind === "web"}
@@ -516,7 +516,7 @@ export function PairedManager({
           <Button
             variant="ghost"
             size="sm"
-            className="text-muted-foreground hover:text-destructive"
+            className="hover:text-destructive"
             aria-label={`${m.revoke} ${d.name}`}
             onClick={() => pairing.revoke(d.id)}
           >

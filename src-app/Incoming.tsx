@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { Star, X } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -33,7 +34,7 @@ function brief(text: string) {
 
 const SHOWN_LINES = 6;
 
-function IncomingText({ text }: { text: string }) {
+function IncomingText({ text, selected }: { text: string; selected: boolean }) {
   const m = useMessages();
   const box = useRef<HTMLParagraphElement>(null);
   const [open, setOpen] = useState(false);
@@ -63,7 +64,13 @@ function IncomingText({ text }: { text: string }) {
         ref={box}
         className={`whitespace-pre-wrap break-words ${open ? "" : "line-clamp-6"}`}
       >
-        {text}
+        {selected ? (
+          <mark className="rounded-xs bg-selection box-decoration-clone text-selection-foreground">
+            {text}
+          </mark>
+        ) : (
+          text
+        )}
       </p>
       {hidden > 0 && (
         <Button
@@ -84,7 +91,7 @@ export function IncomingList() {
   const m = useMessages();
   const [items, setItems] = useState<Incoming[]>([]);
   const [unavailable, setUnavailable] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
   const [clearFailed, setClearFailed] = useState(false);
   const [query, setQuery] = useState("");
@@ -131,9 +138,9 @@ export function IncomingList() {
         ? invoke("copy_incoming", { id })
         : invoke("write_clipboard", { text }));
       setFailed(false);
-      setCopied(true);
+      setCopied(id);
     } catch {
-      setCopied(false);
+      setCopied(null);
       setFailed(true);
     }
   }
@@ -143,7 +150,7 @@ export function IncomingList() {
     try {
       await invoke("clear_incoming");
       setItems([]);
-      setCopied(false);
+      setCopied(null);
       setClearFailed(false);
       setItemError(null);
     } catch {
@@ -152,8 +159,8 @@ export function IncomingList() {
   }
 
   return (
-    <section aria-labelledby="incoming-heading" className="flex flex-col gap-2">
-      <div className="flex items-center gap-2">
+    <section aria-labelledby="incoming-heading" className="flex flex-col gap-3">
+      <div className="flex min-h-7 items-center gap-2">
         <h2 id="incoming-heading" tabIndex={-1} className="flex-1">
           {m.incoming}
         </h2>
@@ -170,7 +177,7 @@ export function IncomingList() {
           placeholder={m.searchIncoming}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          className="rounded-md border px-2 py-1 text-sm"
+          className="text-sm"
         />
       )}
       {items.length === 0 ? (
@@ -178,57 +185,57 @@ export function IncomingList() {
       ) : shown.length === 0 ? (
         <p className="text-sm text-muted-foreground">{m.noSearchMatch}</p>
       ) : (
-        <ul className="flex flex-col border-t">
+        <ul className="flex flex-col gap-5">
           {shown.map((msg) => (
-            <li key={msg.id} className="flex items-start gap-2 border-b py-3">
-              <div className="min-w-0 flex-1">
-                <p className="text-xs font-medium text-muted-foreground">
+            <li key={msg.id}>
+              <div className="flex items-center gap-1">
+                <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
                   {msg.from}
                 </p>
-                <IncomingText text={msg.text} />
-                {msg.links && msg.links.length > 0 && (
-                  <div className="mt-2 text-xs text-muted-foreground">
-                    <p>{m.links(msg.links.length)}</p>
-                    <ul className="max-h-24 overflow-y-auto break-all">
-                      {msg.links.map((target) => (
-                        <li key={target}>{target}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label={m.favoriteFrom(msg.from, brief(msg.text))}
+                  aria-pressed={msg.fav}
+                  onClick={() =>
+                    change("favorite_incoming", { id: msg.id, on: !msg.fav })
+                  }
+                >
+                  <Star aria-hidden className={msg.fav ? "fill-current" : ""} />
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  aria-label={m.copyFrom(msg.from)}
+                  onClick={() => copy(msg)}
+                >
+                  {m.copy}
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label={m.deleteFrom(msg.from, brief(msg.text))}
+                  onClick={() => change("remove_incoming", { id: msg.id })}
+                >
+                  <X aria-hidden />
+                </Button>
               </div>
-              <Button
-                variant="ghost"
-                size="sm"
-                aria-label={m.favoriteFrom(msg.from, brief(msg.text))}
-                aria-pressed={msg.fav}
-                onClick={() =>
-                  change("favorite_incoming", { id: msg.id, on: !msg.fav })
-                }
-              >
-                {msg.fav ? "★" : "☆"}
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                aria-label={m.copyFrom(msg.from)}
-                onClick={() => copy(msg)}
-              >
-                {m.copy}
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                aria-label={m.deleteFrom(msg.from, brief(msg.text))}
-                onClick={() => change("remove_incoming", { id: msg.id })}
-              >
-                ✕
-              </Button>
+              <IncomingText text={msg.text} selected={msg.id === copied} />
+              {msg.links && msg.links.length > 0 && (
+                <div className="mt-2 text-xs text-muted-foreground">
+                  <p>{m.links(msg.links.length)}</p>
+                  <ul className="max-h-24 overflow-y-auto break-all">
+                    {msg.links.map((target) => (
+                      <li key={target}>{target}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </li>
           ))}
         </ul>
       )}
-      {copied && (
+      {copied !== null && (
         <p role="status" className="text-sm">
           {m.copied}
         </p>
@@ -323,19 +330,17 @@ export function ImageList() {
       <h2 id="images-heading" tabIndex={-1}>
         {m.images}
       </h2>
-      <ul className="flex flex-col border-t">
+      <ul className="flex flex-col gap-5">
         {items.map((img) => (
-          <li key={img.id} className="flex items-start gap-2 border-b py-3">
+          <li key={img.id} className="flex items-start gap-1">
             <img
               alt={m.imageFrom(img.from)}
               src={previews[img.id]}
-              className="h-20 w-20 rounded object-contain"
+              className="mr-2 size-20 rounded-md bg-muted object-contain"
             />
             <div className="min-w-0 flex-1">
-              <p className="text-xs font-medium text-muted-foreground">
-                {img.from}
-              </p>
-              <p className="text-sm">
+              <p className="text-xs text-muted-foreground">{img.from}</p>
+              <p className="text-sm text-muted-foreground">
                 {`${img.width}×${img.height} · ${Math.ceil(img.size / 1024)} KiB`}
               </p>
             </div>
@@ -353,7 +358,7 @@ export function ImageList() {
               aria-label={m.deleteImageFrom(img.from)}
               onClick={() => act("remove_image", img.id)}
             >
-              ✕
+              <X aria-hidden />
             </Button>
           </li>
         ))}
@@ -414,13 +419,11 @@ export function FileList() {
         {m.files}
       </h2>
       {items.length > 0 && (
-        <ul className="flex flex-col border-t">
+        <ul className="flex flex-col gap-5">
           {items.map((file) => (
-            <li key={file.id} className="flex items-start gap-2 border-b py-3">
+            <li key={file.id} className="flex items-start gap-1">
               <div className="min-w-0 flex-1">
-                <p className="text-xs font-medium text-muted-foreground">
-                  {file.from}
-                </p>
+                <p className="text-xs text-muted-foreground">{file.from}</p>
                 <p className="break-all">{file.name}</p>
                 <p className="text-sm text-muted-foreground">
                   {`${Math.ceil(file.size / 1024)} KiB`}
@@ -442,7 +445,7 @@ export function FileList() {
                 disabled={busy}
                 onClick={() => act("remove_file", file)}
               >
-                ✕
+                <X aria-hidden />
               </Button>
             </li>
           ))}
@@ -495,7 +498,7 @@ export function HistorySetting() {
 
   return (
     <div className="flex flex-col gap-2">
-      <label className="flex items-center gap-2 text-sm font-semibold">
+      <label className="flex cursor-pointer flex-row-reverse items-center justify-between gap-4 text-sm font-semibold">
         <input
           type="checkbox"
           aria-describedby="history-hint"

@@ -48,7 +48,6 @@ export function RelaySetting({
       <label className="flex flex-col gap-1 text-sm">
         {m.relayAddr}
         <input
-          className="rounded-md border px-2 py-1"
           aria-describedby="relay-hint"
           value={addr}
           onChange={(e) => setAddr(e.target.value)}
@@ -57,7 +56,7 @@ export function RelaySetting({
       <label className="flex flex-col gap-1 text-sm">
         {m.relayPin}
         <input
-          className="rounded-md border px-2 py-1 font-mono"
+          className="font-mono"
           spellCheck={false}
           value={pin}
           onChange={(e) => setPin(e.target.value)}
@@ -65,12 +64,11 @@ export function RelaySetting({
       </label>
       <div className="flex gap-2">
         <Button
-          size="sm"
           onClick={() => save(addr.trim() || pin.trim() ? { addr, pin } : null)}
         >
           {m.relaySave}
         </Button>
-        <Button variant="outline" size="sm" onClick={() => save(null)}>
+        <Button variant="outline" onClick={() => save(null)}>
           {m.relayClear}
         </Button>
       </div>
