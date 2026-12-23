@@ -29,7 +29,7 @@ Home IP addresses can change. If sending stops working after a router restart, c
 
 You need a relay that serves the web page first. See [run your own relay](/docs/self-host-relay/).
 
-1. Open the relay's web page. It shows the browser's device id. Add that id to `allow.txt` and restart the relay
+1. Open the relay's web page. It shows the browser's device id. Add that id to `allow.txt` and wait about 5 seconds
 2. In the desktop app, press **Pair a web browser**
 3. Type the code from the app into the web page. It works once, within 2 minutes
 

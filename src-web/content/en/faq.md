@@ -50,7 +50,7 @@ Your desktop may not offer data-control, which the app needs to notice clipboard
 
 ## Why can't I connect to my relay? {#relay}
 
-Check the address, the PIN and the device list in `allow.txt`, then restart the relay. Follow the [relay steps](/docs/troubleshooting/#relay).
+Check the address, the PIN and the device list in `allow.txt`. Follow the [relay steps](/docs/troubleshooting/#relay).
 
 ## Why does Windows warn me during installation? {#smartscreen}
 

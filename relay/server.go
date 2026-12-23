@@ -310,7 +310,7 @@ func (s *Server) handle(raw net.Conn) {
 
 func (s *Server) serve(id deviceID, l link, deadline time.Time) {
 	defer l.close()
-	if _, ok := s.allow[id]; s.allow != nil && !ok {
+	if !s.allowed(id) {
 		s.log.Info("rejected", "reason", "not-allowed", "device", hex.EncodeToString(id[:]))
 		return
 	}
@@ -329,7 +329,10 @@ func (s *Server) serve(id deviceID, l link, deadline time.Time) {
 		maxBytes: s.lim.QueueBytes,
 		done:     make(chan struct{}),
 	}
-	s.register(sess)
+	if !s.register(sess) {
+		s.log.Info("rejected", "reason", "not-allowed", "device", hex.EncodeToString(id[:]))
+		return
+	}
 	go s.write(sess)
 	sess.close(s.reason(s.read(sess)))
 	s.unregister(sess)
@@ -344,14 +347,19 @@ func (s *Server) hello(l link, deadline time.Time) (map[deviceID]struct{}, error
 	return parseHello(body, s.lim.MaxPeers)
 }
 
-func (s *Server) register(sess *session) {
+func (s *Server) register(sess *session) bool {
 	s.mu.Lock()
+	if !s.lists(sess.id) {
+		s.mu.Unlock()
+		return false
+	}
 	old := s.routes[sess.id]
 	s.routes[sess.id] = sess
 	s.mu.Unlock()
 	if old != nil {
 		old.close("replaced")
 	}
+	return true
 }
 
 func (s *Server) unregister(sess *session) {
