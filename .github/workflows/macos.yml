@@ -60,10 +60,13 @@ jobs:
       - name: cargo test
         working-directory: src-core
         run: cargo test
+      - name: cargo test speed
+        working-directory: src-core
+        run: cargo test --release -p pastevia-rich --lib -- --ignored --exact output::tests::worst_case_is_fast
       - name: cargo test ignored
         working-directory: src-core
         timeout-minutes: 10
-        run: cargo test -- --ignored --test-threads=1 --skip pv18_peer
+        run: cargo test -- --ignored --test-threads=1 --skip worst_case_is_fast --skip pv18_peer
       - name: cargo cov
         working-directory: src-core
         run: cargo cov
