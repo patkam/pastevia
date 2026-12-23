@@ -34,8 +34,9 @@ reported that every step passed:
 
 ## Not verified
 
-- iOS build (`rusqlite` bundled on `aarch64-apple-ios`): iOS CI is blocked by
-  GitHub billing; not run.
+- iOS build (`rusqlite` bundled on `aarch64-apple-ios`): not run
+  at the time, because GitHub billing blocked iOS CI. It passed in CI on
+  2026-12-23 at commit `d5a8d9f`.
 - An installed (bundled) Windows build: only the `pnpm tauri dev` build was
   run.
 - Received history on the iPhone: needs a new iOS build.

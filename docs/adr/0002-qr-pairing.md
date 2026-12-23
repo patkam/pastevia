@@ -76,7 +76,8 @@ On the QR path a MITM has no guess to make; an attacker without `s` has a
 
 The iPhone Camera app opens the `pastevia://pair` link, and the app hands it
 to the core. Registering the URL scheme and receiving the link on iOS is later
-work: iOS CI is blocked by GitHub billing, so no iOS change can be built now.
+work. GitHub billing blocked iOS CI when this was decided; it runs again since
+2026-12-23.
 The link parser and `PairingSession::start_link` ship first, with their tests.
 
 The Tauri command `pairing_link` was removed on 2026-12-22 (PV-32, N16),
