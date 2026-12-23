@@ -1391,6 +1391,74 @@ mod installer_tests {
         serde_json::from_str(include_str!("../tauri.conf.json")).unwrap()
     }
 
+    #[test]
+    fn versions_agree() {
+        let package: serde_json::Value =
+            serde_json::from_str(include_str!("../../package.json")).unwrap();
+        assert_eq!(package["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(conf()["version"], env!("CARGO_PKG_VERSION"));
+    }
+
+    const RELEASE: &str = include_str!("../../.github/workflows/release.yml");
+
+    #[test]
+    fn release_uses_only_known_actions_pinned_by_commit() {
+        let names: Vec<&str> = RELEASE
+            .lines()
+            .filter_map(|l| l.trim().trim_start_matches("- ").strip_prefix("uses: "))
+            .map(|r| {
+                let (name, commit) = r.split_once('@').unwrap();
+                assert!(
+                    commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()),
+                    "not a commit: {r}"
+                );
+                name
+            })
+            .collect();
+        let known = [
+            "actions/checkout",
+            "pnpm/action-setup",
+            "actions/setup-node",
+            "dtolnay/rust-toolchain",
+            "actions/upload-artifact",
+            "actions/download-artifact",
+            "actions/attest",
+        ];
+        assert_eq!(names, known);
+    }
+
+    #[test]
+    fn release_stays_a_draft() {
+        let calls: Vec<&str> = RELEASE
+            .lines()
+            .filter(|l| l.contains("gh "))
+            .map(str::trim)
+            .collect();
+        let create = r##"run: gh release create "$GITHUB_REF_NAME" release/*.exe release/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --draft --prerelease --verify-tag --title "Pastevia ${GITHUB_REF_NAME#v}" --notes-file release/notes.md"##;
+        assert_eq!(calls, [create]);
+    }
+
+    #[test]
+    fn release_checks_tag_and_notes_before_installing() {
+        let first = RELEASE.split("pnpm install").next().unwrap();
+        for check in [
+            r#"run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")""#,
+            r##"run: test -s "docs/releases/${GITHUB_REF_NAME#v}.md""##,
+        ] {
+            assert!(first.lines().any(|l| l.trim() == check), "missing {check}");
+        }
+    }
+
+    #[test]
+    fn only_the_publish_job_can_write() {
+        let (build, publish) = RELEASE.split_once("\n  publish:").unwrap();
+        assert!(build.contains("\npermissions:\n  contents: read\n"));
+        assert_eq!(build.matches("permissions:").count(), 1);
+        assert!(!build.contains("write"));
+        assert_eq!(publish.matches(": write").count(), 3);
+        assert!(!publish.contains("actions/checkout"));
+    }
+
     type Rule = std::collections::HashMap<String, String>;
 
     fn parse_rule(line: &str) -> Rule {
