@@ -24,7 +24,7 @@ const release = (extra = {}) => ({
   ...extra,
 });
 
-const server = (releases: unknown, sums = `${SUM}  ${FILE}\n`) =>
+const server = (releases: unknown, sums = `${SUM} *${FILE}\n`) =>
   vi.fn(async (url: string) =>
     url.startsWith("https://api.github.com/")
       ? Response.json(releases)
