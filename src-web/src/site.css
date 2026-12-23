@@ -1,0 +1,287 @@
+@import "tailwindcss";
+@import "@fontsource/ibm-plex-sans-thai/400.css";
+@import "@fontsource/ibm-plex-sans-thai/500.css";
+@import "@fontsource/ibm-plex-sans-thai/600.css";
+@import "../../src-app/tokens.css";
+
+@theme inline {
+  --font-sans: "IBM Plex Sans Thai", "Leelawadee UI", sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --background: #151a23;
+    --foreground: #e9edf4;
+    --primary: #e9edf4;
+    --primary-foreground: #151a23;
+    --secondary: #2d3646;
+    --secondary-foreground: #e9edf4;
+    --muted: #1e2531;
+    --muted-foreground: #a0aabb;
+    --destructive: #f2867d;
+    --border: #2a3240;
+    --input: #79859a;
+    --ring: #7fb0ff;
+    --selection: #2b5597;
+    --selection-foreground: #ffffff;
+    --online: #4cc38a;
+  }
+}
+
+@layer base {
+  html {
+    scroll-padding-top: 1.5rem;
+  }
+  body {
+    font-size: 1.0625rem;
+    line-height: 1.7;
+  }
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+  h2,
+  h3 {
+    font-size: inherit;
+  }
+  a,
+  summary,
+  .scroll,
+  pre {
+    @apply rounded-xs outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background;
+  }
+  main {
+    outline: none;
+  }
+  footer a:hover {
+    text-decoration: underline;
+    text-underline-offset: 0.25em;
+  }
+}
+
+@layer components {
+  .wrap {
+    @apply mx-auto w-full max-w-6xl px-5 sm:px-8;
+  }
+  .band {
+    @apply mt-24;
+  }
+  .split {
+    @apply grid gap-x-12 gap-y-4 md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)];
+  }
+  .skip {
+    @apply absolute left-4 z-10 -translate-y-20 bg-primary px-4 py-2 text-primary-foreground focus:translate-y-3;
+  }
+  .wordmark {
+    @apply text-xl font-semibold tracking-tight;
+  }
+  .nav-link {
+    @apply inline-flex min-h-9 items-center px-1.5 text-sm text-muted-foreground hover:text-foreground sm:px-2 sm:text-[0.9375rem] aria-[current=page]:font-medium aria-[current=page]:text-foreground aria-[current=true]:text-foreground pointer-coarse:min-h-11;
+  }
+  .toc-link {
+    @apply inline-flex min-h-7 items-center text-muted-foreground hover:text-foreground pointer-coarse:min-h-10;
+  }
+  .page-title {
+    @apply text-4xl leading-tight font-semibold tracking-tight sm:text-5xl sm:leading-tight;
+  }
+  .section-title {
+    @apply text-2xl leading-snug font-semibold tracking-tight sm:text-3xl sm:leading-snug;
+  }
+  .lead {
+    @apply max-w-[38rem] text-lg;
+  }
+  .text-link {
+    @apply underline decoration-ring decoration-2 underline-offset-4 hover:bg-selection hover:text-selection-foreground;
+  }
+  .button {
+    @apply inline-flex min-h-11 max-w-full items-center rounded-md bg-primary px-5 py-2 font-medium break-all text-primary-foreground hover:bg-primary/85;
+  }
+  .button-quiet {
+    @apply bg-secondary text-secondary-foreground hover:bg-[color-mix(in_oklch,var(--secondary),var(--foreground)_8%)];
+  }
+  .step {
+    @apply grid size-9 shrink-0 place-items-center rounded-sm bg-selection font-semibold text-selection-foreground;
+  }
+  .sealed {
+    @apply bg-foreground px-1.5 text-background;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
+  }
+  .facts {
+    @apply grid gap-x-6 gap-y-1 sm:grid-cols-[6rem_minmax(0,1fr)];
+  }
+  .facts dt {
+    @apply text-muted-foreground;
+  }
+  .your-system {
+    @apply mt-1;
+  }
+  .results li {
+    @apply border-b py-2.5;
+  }
+  .results a {
+    @apply block font-medium;
+  }
+  .results span {
+    @apply block text-sm text-muted-foreground;
+  }
+
+  .hero {
+    @apply grid border-y lg:grid-cols-2;
+  }
+  .hero-from,
+  .hero-to {
+    @apply px-5 py-12 sm:px-8 sm:py-16 lg:px-14 lg:py-20;
+  }
+  .hero-from {
+    @apply lg:pl-[max(2rem,calc(50vw-34rem))];
+  }
+  .hero-to {
+    background: #17233b;
+    color: #ffffff;
+  }
+  .device {
+    @apply mb-5 font-medium;
+  }
+  .hero-line {
+    font-size: clamp(2.1rem, 1.35rem + 2.7vw, 3.4rem);
+    line-height: 1.5;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+  }
+  .hero-line > span {
+    display: block;
+    width: fit-content;
+  }
+  .picked {
+    color: var(--selection-foreground);
+    background:
+      linear-gradient(var(--selection), var(--selection)) no-repeat 0 0 / 100%
+      100%;
+  }
+  .caret-line::after {
+    content: "";
+    display: inline-block;
+    width: 0.07em;
+    height: 1.05em;
+    margin-left: 0.1em;
+    vertical-align: -0.16em;
+    background: #bcd7ff;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .picked {
+      animation: pick 0.4s 0.25s ease-in backwards;
+    }
+    .picked + .picked {
+      animation: pick 0.4s 0.65s ease-out backwards;
+    }
+    .pasted {
+      animation: paste 0.01s 1.35s backwards;
+    }
+    .caret-line::after {
+      animation: blink 1s 1.35s steps(1) 4;
+    }
+  }
+
+  .prose {
+    @apply max-w-[42rem];
+  }
+  .prose > * + * {
+    @apply mt-4;
+  }
+  .prose h2 {
+    @apply mt-12 text-2xl leading-snug font-semibold tracking-tight;
+  }
+  .prose h3 {
+    @apply mt-8 text-lg font-semibold;
+  }
+  .prose h4,
+  .prose strong {
+    @apply font-semibold;
+  }
+  .prose > :first-child {
+    @apply mt-0;
+  }
+  .prose ul {
+    @apply list-disc space-y-1.5 pl-6;
+  }
+  .prose ol {
+    @apply list-decimal space-y-1.5 pl-6;
+  }
+  .prose li::marker {
+    @apply text-muted-foreground;
+  }
+  .prose a {
+    @apply underline decoration-ring decoration-2 underline-offset-4 hover:bg-selection hover:text-selection-foreground;
+  }
+  .prose code {
+    @apply rounded-xs bg-muted px-1 py-0.5 font-mono text-[0.875em] break-words;
+  }
+  .prose pre {
+    @apply overflow-x-auto rounded-md bg-muted p-4 text-sm leading-relaxed;
+  }
+  .prose pre code {
+    @apply bg-transparent p-0 text-[1em] break-normal;
+  }
+  .scroll {
+    @apply overflow-x-auto;
+  }
+  .prose table {
+    @apply w-full text-left text-[0.9375rem];
+  }
+  .prose th,
+  .prose td {
+    @apply border-b py-2.5 pr-5 align-top;
+  }
+  .prose th {
+    @apply font-semibold;
+  }
+  .prose td code {
+    @apply break-normal;
+  }
+
+  .question {
+    @apply border-t last:border-b;
+  }
+  .question summary {
+    @apply flex cursor-pointer list-none items-center gap-3 py-4 font-medium;
+  }
+  .question summary::-webkit-details-marker {
+    display: none;
+  }
+  .question summary::before {
+    content: "";
+    width: 2px;
+    height: 1.25em;
+    flex: none;
+    @apply bg-input;
+  }
+  .question[open] summary::before {
+    width: 0.6em;
+    @apply bg-selection;
+  }
+  .answer {
+    @apply scroll-mt-20 pb-6 pl-6;
+  }
+  .anchor {
+    @apply mt-2 inline-block text-sm text-muted-foreground hover:underline;
+  }
+}
+
+@keyframes pick {
+  from {
+    background-size: 0 100%;
+  }
+}
+@keyframes paste {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}

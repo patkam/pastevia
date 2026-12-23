@@ -1,0 +1,42 @@
+---
+
+title: Platform limits
+summary: What Windows, macOS, Linux, Android, iOS and the web can and cannot do
+---
+
+This page follows the [test results in the repository](repo:docs/verification/PV-32.md) and the [{{version}} release notes](repo:docs/releases/{{version}}.md).
+
+## Windows 11 {#windows}
+
+- Supported, with an installer
+- Not yet tested between two physical computers on a real network
+- Accepts connections only on networks set to Private
+
+## macOS {#macos}
+
+- Experimental. The code builds and passes automated tests, but has never been opened on a real Mac
+
+## Linux: X11 and Wayland {#linux}
+
+- Experimental. Nobody has paired or synced with the packaged app yet
+- On Wayland, Auto Sync needs a desktop with data-control (`ext_data_control_manager_v1` or `zwlr_data_control_manager_v1`). Without it, the app says the desktop does not support Auto Sync
+- Not tested on a real GNOME or KDE desktop
+
+## Android {#android}
+
+- Experimental. Tested on an emulator only, never on a real phone
+- Can read the clipboard only while the app is open. Background sync is not promised
+- You can share text from another app to Pastevia, then choose a device and press Send
+
+## iOS {#ios}
+
+- Experimental. This version has only been built, never opened on an iPhone
+- You paste and send by hand. Auto Sync can only receive
+- Does not search the LAN, so you [type the IP address](/docs/pairing/#manual-ip)
+- If iOS does not allow the paste, paste into the text field yourself
+
+## Web browser {#web}
+
+- Tested on Chrome
+- Text only, without Auto Sync
+- Needs a relay that serves the web page. See [run your own relay](/docs/self-host-relay/)

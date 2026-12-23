@@ -1,0 +1,58 @@
+---
+
+title: Install
+summary: Install on Windows 11, check the file first, and see where other platforms stand
+---
+
+Only Windows 11 has an installer today. The other platforms are experimental and you have to build them yourself. The [download page](/download/) lists the files that exist.
+
+## Windows 11 {#windows}
+
+1. Download `Pastevia_{{version}}_x64-setup.exe` from the [download page](/download/)
+2. [Check the file](#verify) to confirm it came from the Pastevia repository
+3. Run the installer and accept the administrator prompt (UAC). It installs for every user on the computer
+4. Set your home network to Private in Windows
+
+The installer is not code-signed yet, so Windows SmartScreen may warn you. If you checked the file and still have doubts, don't install it.
+
+### Ports the installer opens {#ports}
+
+The installer adds inbound Windows Firewall rules for `pastevia.exe`, on Private networks only.
+
+| Port      | Used for                           |
+| --------- | ---------------------------------- |
+| TCP 47321 | Receiving text                     |
+| TCP 47322 | Pairing devices                    |
+| UDP 5353  | Finding devices on your LAN (mDNS) |
+
+On Public or Domain networks, other devices cannot connect in. On a computer joined to a company domain, an administrator has to add the rules.
+
+## Check the file before installing {#verify}
+
+The recommended way uses the [GitHub CLI](https://cli.github.com), signed in. This command checks that the file was built from the Pastevia repository:
+
+```powershell
+gh attestation verify .\Pastevia_{{version}}_x64-setup.exe --repo patkam/pastevia --signer-workflow patkam/pastevia/.github/workflows/release.yml --source-ref refs/tags/v{{version}}
+```
+
+Without a GitHub account, compare the result of this command with the SHA-256 on the [download page](/download/):
+
+```powershell
+Get-FileHash -Algorithm SHA256 .\Pastevia_{{version}}_x64-setup.exe
+```
+
+A checksum only tells you the download is not damaged. It cannot reveal someone replacing both the file and the checksum. The attestation tells you where the file came from. It does not certify that the code is safe.
+
+## macOS, Linux, Android and iOS {#other-platforms}
+
+There are no files to download yet. To try one, build it from source: start with the [README](repo:README.md) (in Thai) and read the [platform limits](/docs/platform-limits/) first.
+
+## Web browser {#web}
+
+The web client sends and receives text only, and needs a relay you run yourself. See [run your own relay](/docs/self-host-relay/).
+
+## Update and uninstall {#uninstall}
+
+Pastevia does not update itself. When a new version is out, download the new installer. Published versions are in the [changelog](/changelog/).
+
+Uninstall from Settings > Apps. That removes all three firewall rules, but the app's data may stay on the computer. [Erase it](/docs/data/#erase) before you uninstall.

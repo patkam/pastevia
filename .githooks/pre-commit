@@ -2,6 +2,7 @@
 set -e
 pnpm lint
 pnpm exec tsc
+pnpm exec tsc -p src-web
 pnpm test
 cd src-core
 cargo fmt --check
