@@ -10,6 +10,11 @@ const MAX_TEXT_BYTES = 64 * 1024;
 
 type Ctx = { wasm: Wasm; store: Store; identity: Uint8Array };
 type Session = { client: ClientApi; relay: Relay };
+const QUIET =
+  "rounded-md bg-secondary px-3 py-1.5 text-sm font-medium text-secondary-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40 pointer-coarse:min-h-11";
+const MAIN =
+  "rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40 pointer-coarse:min-h-11";
+
 type Item = { key: number; from: string; text: string; at: string };
 
 function Received({ item, labels }: { item: Item; labels: typeof strings.en }) {
@@ -19,14 +24,23 @@ function Received({ item, labels }: { item: Item; labels: typeof strings.en }) {
     if (state === "manual") manual.current?.select();
   }, [state]);
   return (
-    <li className="flex flex-col gap-1 border-b py-2">
-      <span className="text-sm text-gray-500">
-        {item.from} · {item.at}
+    <li className="flex flex-col gap-1.5">
+      <span className="flex gap-2 text-xs text-muted-foreground">
+        <span>{item.from}</span>
+        <time>{item.at}</time>
       </span>
-      <span className="whitespace-pre-wrap">{item.text}</span>
+      <span className="break-words whitespace-pre-wrap">
+        {state === "copied" ? (
+          <mark className="rounded-xs bg-selection box-decoration-clone text-selection-foreground">
+            {item.text}
+          </mark>
+        ) : (
+          item.text
+        )}
+      </span>
       <button
         type="button"
-        className="self-start rounded border px-2"
+        className={`self-start ${QUIET}`}
         onClick={async () =>
           setState((await writeClipboard(item.text)) ? "copied" : "manual")
         }
@@ -36,12 +50,7 @@ function Received({ item, labels }: { item: Item; labels: typeof strings.en }) {
       {state === "copied" && <span>{labels.copied}</span>}
       {state === "manual" && (
         <>
-          <textarea
-            ref={manual}
-            readOnly
-            value={item.text}
-            className="border"
-          />
+          <textarea ref={manual} readOnly value={item.text} />
           <span>{labels.pressCopy}</span>
         </>
       )}
@@ -189,20 +198,22 @@ export default function App() {
   const to = target || pins[0]?.id || "";
 
   return (
-    <main className="mx-auto flex max-w-xl flex-col gap-6 p-4">
+    <main className="mx-auto flex max-w-xl flex-col gap-10 px-4 py-6 sm:px-6">
       <header className="flex items-baseline justify-between">
-        <h1 className="text-xl font-semibold">{t.title}</h1>
-        <span className="text-sm">{connected ? t.connected : t.offline}</span>
+        <h1 className="text-lg font-semibold tracking-tight">{t.title}</h1>
+        <span className="text-sm text-muted-foreground">
+          {connected ? t.connected : t.offline}
+        </span>
       </header>
 
       {pins.length > 0 && (
-        <section className="flex flex-col gap-2">
-          <label className="flex gap-2">
+        <section className="flex flex-col gap-3">
+          <label className="flex items-center gap-3 text-sm">
             {t.sendTo}
             <select
               value={to}
               onChange={(e) => setTarget(e.target.value)}
-              className="border"
+              className="min-w-0 flex-1"
             >
               {pins.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -213,7 +224,7 @@ export default function App() {
           </label>
           <button
             type="button"
-            className="rounded border px-3 py-1"
+            className={MAIN}
             onClick={async () => {
               const text = await readClipboard();
               if (text === undefined) {
@@ -232,18 +243,18 @@ export default function App() {
             placeholder={t.typeHere}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            className="min-h-24 border p-2"
+            className="min-h-32 rounded-xl px-5 py-4 text-xl leading-relaxed"
           />
           <button
             type="button"
-            className="self-start rounded border px-3 py-1"
+            className={`self-start ${QUIET}`}
             onClick={() => send(s, to, draft)}
           >
             {t.send}
           </button>
           {status && <p role="status">{status}</p>}
-          <h2 className="font-semibold">{t.received}</h2>
-          <ul>
+          <h2 className="mt-5">{t.received}</h2>
+          <ul className="flex flex-col gap-5">
             {items.map((item) => (
               <Received key={item.key} item={item} labels={t} />
             ))}
@@ -251,8 +262,8 @@ export default function App() {
         </section>
       )}
 
-      <section className="flex flex-col gap-2">
-        <h2 className="font-semibold">{t.pairTitle}</h2>
+      <section className="flex flex-col gap-3">
+        <h2>{t.pairTitle}</h2>
         {pins.length === 0 && (
           <>
             <p>{t.yourId}</p>
@@ -260,8 +271,8 @@ export default function App() {
             <p>{t.allowHint}</p>
           </>
         )}
-        <p className="text-sm">{t.pairHint}</p>
-        <label className="flex flex-col gap-1">
+        <p className="text-sm text-muted-foreground">{t.pairHint}</p>
+        <label className="flex flex-col gap-1 text-sm">
           {t.pairingCode}
           <input
             value={code}
@@ -270,13 +281,13 @@ export default function App() {
             spellCheck={false}
             autoCapitalize="off"
             autoCorrect="off"
-            className="border p-1 font-mono"
+            className="font-mono text-base"
           />
         </label>
         <button
           type="button"
           disabled={pairing || !connected}
-          className="self-start rounded border px-3 py-1"
+          className={`self-start ${QUIET}`}
           onClick={() => pair(c, s)}
         >
           {t.pair}
@@ -295,22 +306,22 @@ export default function App() {
         )}
       </section>
 
-      <section className="flex flex-col gap-2">
-        <h2 className="font-semibold">{t.devices}</h2>
+      <section className="flex flex-col gap-3">
+        <h2>{t.devices}</h2>
         <ul>
           {pins.map((p) => (
             <li key={p.id}>{p.name}</li>
           ))}
         </ul>
         {pins.length > 0 && (
-          <p className="text-sm">
+          <p className="text-sm text-muted-foreground">
             {t.yourId}: <code className="break-all">{deviceId}</code>
           </p>
         )}
-        <p className="text-sm">{t.risk}</p>
+        <p className="text-sm text-muted-foreground">{t.risk}</p>
         <button
           type="button"
-          className="self-start rounded border px-3 py-1"
+          className={`self-start ${QUIET}`}
           onClick={() => forget(c)}
         >
           {t.forget}

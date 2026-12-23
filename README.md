@@ -1,19 +1,34 @@
 # Pastevia
 
-Pastevia ซิงก์ข้อความในคลิปบอร์ดระหว่างอุปกรณ์ในเครือข่ายเดียวกัน รุ่นแรกเริ่มบน Windows เฉพาะข้อความ ไม่มีเซิร์ฟเวอร์หรือบัญชี ข้อความที่ได้รับเก็บแบบเข้ารหัสบนเครื่องได้สูงสุด 50 รายการ 7 วัน และปิดได้
+Pastevia ส่งข้อความในคลิปบอร์ดระหว่างอุปกรณ์ที่จับคู่กันแล้ว โดยตรงและเข้ารหัสในวง LAN ไม่ต้องมีบัญชี
 
-สถานะ: MVP 0.1.0 สำหรับ Windows 11 (build ในเครื่อง ยังไม่เผยแพร่) จับคู่อุปกรณ์ ซิงก์ข้อความด้วยมือหรืออัตโนมัติผ่าน LAN ที่เข้ารหัส
+สถานะ: `1.0.0-beta.1` รุ่นทดลองสำหรับผู้ทดลองกลุ่มเล็ก อ่าน[สิ่งที่ทำได้และข้อจำกัด](docs/releases/1.0.0-beta.1.md)ก่อนใช้
+
+| แพลตฟอร์ม            | สถานะ | วิธีใช้                                                              |
+| ------------------- | ----- | ----------------------------------------------------------------- |
+| Windows 11          | รองรับ | ตัวติดตั้งจาก [Releases](https://github.com/patkam/pastevia/releases) |
+| Web client (Chrome) | รองรับ | เฉพาะข้อความ ต้องตั้ง relay เอง: [relay/README.md](relay/README.md)   |
+| Linux, macOS        | ทดลอง | build เอง ยังไม่ได้ลองจับคู่ในแอปจริง                                    |
+| Android, iOS        | ทดลอง | build เอง ไม่รับประกันการซิงก์เบื้องหลัง                                  |
+
+ข้อความที่ได้รับจะไม่ถูกเก็บลงดิสก์จนกว่าคุณเปิดเอง เมื่อเปิดแล้วเก็บแบบเข้ารหัส สูงสุด 50 รายการ 1, 7 หรือ 30 วัน
 
 ## ติดตั้ง (Windows 11)
 
-1. สร้างตัวติดตั้งด้วย `pnpm tauri build` ได้ไฟล์ `src-core/target/release/bundle/nsis/Pastevia_0.1.0_x64-setup.exe`
-2. ตรวจ checksum ให้ตรงกับ `SHA256SUMS.txt` ที่อยู่ข้างไฟล์:
+1. ดาวน์โหลด `Pastevia_1.0.0-beta.1_x64-setup.exe` จาก [Releases](https://github.com/patkam/pastevia/releases)
+2. ตรวจว่าไฟล์ build จาก repo นี้จริง ด้วย [GitHub CLI](https://cli.github.com) ที่ล็อกอินแล้ว:
 
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\Pastevia_0.1.0_x64-setup.exe
+   gh attestation verify .\Pastevia_1.0.0-beta.1_x64-setup.exe --repo patkam/pastevia --signer-workflow patkam/pastevia/.github/workflows/release.yml --source-ref refs/tags/v1.0.0-beta.1
    ```
 
-   checksum ที่อยู่ข้างไฟล์ตรวจได้แค่ว่าไฟล์ดาวน์โหลดมาไม่เสียหาย ตรวจไม่ได้ว่าไฟล์ถูกสลับ เพราะผู้ที่สลับไฟล์ติดตั้งสลับ `SHA256SUMS.txt` ไปพร้อมกันได้
+   ถ้าไม่มีบัญชี GitHub ให้เทียบ checksum กับ `SHA256SUMS.txt` ในหน้าเดียวกัน:
+
+   ```powershell
+   Get-FileHash -Algorithm SHA256 .\Pastevia_1.0.0-beta.1_x64-setup.exe
+   ```
+
+   checksum ตรวจได้แค่ว่าไฟล์ดาวน์โหลดมาไม่เสียหาย ตรวจไม่ได้ว่าไฟล์ถูกสลับ เพราะผู้ที่สลับไฟล์ติดตั้งสลับ `SHA256SUMS.txt` ไปพร้อมกันได้
 
 3. รันตัวติดตั้ง ตัวติดตั้งติดตั้งให้ทุกผู้ใช้ จึงขอสิทธิ์ผู้ดูแล (UAC) ตัวติดตั้งยังไม่ได้เซ็นรหัส Windows SmartScreen จึงอาจเตือน
 4. ตัวติดตั้งเพิ่มกฎ Windows Firewall ขาเข้าเฉพาะเครือข่าย Private ผูกกับ `pastevia.exe`: TCP 47321 (ซิงก์), TCP 47322 (จับคู่), UDP 5353 (mDNS) บนเครือข่าย Public หรือ Domain จะไม่มีกฎให้แอปรับการเชื่อมต่อ ให้ตั้งเครือข่ายบ้านเป็น Private (เครื่องที่เข้าโดเมนต้องให้ผู้ดูแลเพิ่มกฎเอง)
@@ -73,6 +88,10 @@ cargo cov      # coverage ≥ 95% lines (cargo-llvm-cov)
 ## เทคโนโลยี
 
 Tauri v2, React, TypeScript, Vite, Tailwind CSS v4, shadcn/ui, Biome, Vitest, Rust
+
+## ร่วมพัฒนา
+
+อ่าน [CONTRIBUTING.md](CONTRIBUTING.md) มีวิธี build ตัวติดตั้งของรุ่นที่ปล่อยและขั้นตอนออกรุ่นด้วย
 
 ## สัญญาอนุญาต
 

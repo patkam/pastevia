@@ -53,5 +53,6 @@ scheme. The link text itself was not read back.
 ## Not verified
 
 - Scanning on a real iPhone: the iOS URL scheme and link handling are not
-  built (iOS CI is blocked by GitHub billing).
+  built. GitHub billing blocked iOS CI at the time; it runs again since
+  2026-12-23.
 - Pairing between two real machines.

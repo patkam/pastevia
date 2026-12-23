@@ -164,6 +164,8 @@ func TestRoomExceptionNotInherited(t *testing.T) {
 	b := newClientWith(t, addr, pin, certB)
 	b.hello()
 	a.open("AAAAAAAA")
+	a.ping()
+	expect(t, a, []byte{kindPong}, "opener pong")
 	b.join("AAAAAAAA")
 	expect(t, b, roomPeerFrame(a.id()), "joined")
 	again := newClientWith(t, addr, pin, certB)

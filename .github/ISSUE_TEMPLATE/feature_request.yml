@@ -1,0 +1,15 @@
+name: เสนอความคิด / Feature request
+description: บอกสิ่งที่อยากทำแต่ยังทำไม่ได้ / Tell us what you want to do and cannot do yet
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: อยากทำอะไร / What do you want to do?
+      description: เล่าสถานการณ์จริงที่เจอ / Describe the real situation
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: คิดว่าควรเป็นอย่างไร / How could it work?

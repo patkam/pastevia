@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: ช่องโหว่ความปลอดภัย / Security vulnerability
+    url: https://github.com/patkam/pastevia/security/advisories/new
+    about: แจ้งแบบส่วนตัว อย่าเปิด issue สาธารณะ / Report it privately, not in a public issue

@@ -2340,3 +2340,18 @@ describe("files", () => {
     ).not.toBeInTheDocument();
   });
 });
+
+it("highlights only the received text that was copied last", async () => {
+  handlers.list_incoming = () => [
+    { id: 2, from: "PC-2", text: "second", fav: false },
+    { id: 1, from: "PC-1", text: "first", fav: false },
+  ];
+  render(<App />);
+  expect((await screen.findByText("first")).tagName).toBe("P");
+  await go("คัดลอกข้อความจาก PC-1");
+  expect(screen.getByText("first").tagName).toBe("MARK");
+  expect(screen.getByText("second").tagName).toBe("P");
+  await go("คัดลอกข้อความจาก PC-2");
+  expect(screen.getByText("first").tagName).toBe("P");
+  expect(screen.getByText("second").tagName).toBe("MARK");
+});

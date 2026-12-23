@@ -18,8 +18,9 @@ Date: 2026-12-08. Branch `mobile-auto-sync`. Spec:
 
 ## Not verified
 
-- iOS build and `cargo clippy --target aarch64-apple-ios`: iOS CI is blocked by
-  GitHub billing; not run.
+- iOS build and `cargo clippy --target aarch64-apple-ios`: not run at the time,
+  because GitHub billing blocked iOS CI. Both passed in CI on 2026-12-23 at
+  commit `d5a8d9f`.
 - iPhone device run (foreground send, clipboard write on receive, paste
   prompt behaviour): not run.
 - Two-machine LAN delivery through a manual address with Auto Sync: not run.
@@ -48,5 +49,5 @@ because the iOS code does not compile on Windows. `sends the clipboard by itself
 everywhere but iOS` and `only receives where the clipboard is not sent by itself`
 cover the UI. All three failed before the change.
 
-Not verified: the iOS build, `cargo clippy` for iOS and a run on an iPhone. CI is
-blocked by GitHub billing and there is no Mac.
+Not verified: a run on an iPhone. The iOS build and `cargo clippy` for iOS passed
+in CI on 2026-12-23 at commit `d5a8d9f`.

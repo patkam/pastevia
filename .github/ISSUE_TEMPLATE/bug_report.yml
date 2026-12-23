@@ -1,0 +1,75 @@
+name: แจ้งปัญหา / Bug report
+description: มีบางอย่างทำงานไม่ถูกต้อง / Something does not work
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issue นี้เป็นสาธารณะ อย่าใส่เนื้อหาคลิปบอร์ด รหัสจับคู่ กุญแจ หรือที่อยู่ relay
+
+        This issue is public. Do not include clipboard content, pairing codes, keys or relay addresses.
+  - type: textarea
+    id: what
+    attributes:
+      label: เกิดอะไรขึ้น / What happened?
+      description: บอกด้วยว่าคาดว่าควรเป็นอย่างไร / Say what you expected too
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: ขั้นตอนทำซ้ำ / Steps to reproduce
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: เวอร์ชันของ Pastevia / Pastevia version
+      description: ดูได้ในหน้าตั้งค่า ถ้าใช้ web client ให้พิมพ์ web / Shown in Settings; for the web client type "web"
+      placeholder: 1.0.0-beta.1
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: เครื่องที่เกิดปัญหา / Device with the problem
+      options:
+        - Windows
+        - Web client
+        - Linux
+        - macOS
+        - Android
+        - iOS
+    validations:
+      required: true
+  - type: input
+    id: other
+    attributes:
+      label: อีกเครื่องที่จับคู่ / The other paired device
+      placeholder: Windows 11, 1.0.0-beta.1
+  - type: dropdown
+    id: connection
+    attributes:
+      label: การเชื่อมต่อ / Connection
+      options:
+        - LAN
+        - Relay
+        - ไม่แน่ใจ / Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: ภาพหน้าจอ / Screenshots
+      description: ปิดบังข้อความส่วนตัวก่อน / Hide private text first
+  - type: checkboxes
+    id: private
+    attributes:
+      label: ข้อมูลส่วนตัว / Private data
+      options:
+        - label: ไม่มีเนื้อหาคลิปบอร์ด รหัสจับคู่ กุญแจ หรือที่อยู่ relay ในนี้ / There is no clipboard content, pairing code, key or relay address here
+          required: true
