@@ -18,6 +18,11 @@ class WriteTextArgs {
 }
 
 @InvokeArg
+class OpenUrlArgs {
+    lateinit var url: String
+}
+
+@InvokeArg
 class WriteImageArgs {
     lateinit var mime: String
     lateinit var data: String
@@ -101,6 +106,27 @@ class PasteviaPlugin(private val activity: Activity) : Plugin(activity) {
             val args = invoke.parseArgs(WriteImageArgs::class.java)
             images.write(args.mime, Base64.decode(args.data, Base64.NO_WRAP))
             invoke.resolve()
+        } catch (e: Exception) {
+            invoke.reject("unavailable")
+        }
+    }
+
+    @Command
+    fun openUrl(invoke: Invoke) {
+        try {
+            activity.startActivity(WebLink.intent(invoke.parseArgs(OpenUrlArgs::class.java).url)!!)
+            invoke.resolve()
+        } catch (e: Exception) {
+            invoke.reject("unavailable")
+        }
+    }
+
+    @Command
+    fun restart(invoke: Invoke) {
+        try {
+            val launch = activity.packageManager.getLaunchIntentForPackage(activity.packageName)!!
+            activity.startActivity(Intent.makeRestartActivityTask(launch.component))
+            Runtime.getRuntime().exit(0)
         } catch (e: Exception) {
             invoke.reject("unavailable")
         }

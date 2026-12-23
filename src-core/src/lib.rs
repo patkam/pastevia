@@ -38,7 +38,7 @@ use i18n::Lang;
 use keystore::SecretStore;
 use pairing_session::{PAIR_PORT, PairingSession, Status};
 use picture::Mime;
-#[cfg(desktop)]
+#[cfg(not(target_os = "ios"))]
 use protocol::Members;
 use settings::SettingsStore;
 #[cfg(desktop)]
@@ -55,7 +55,7 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, State};
 use tokio::sync::watch;
-#[cfg(desktop)]
+#[cfg(not(target_os = "ios"))]
 use transport::approval::{Limits, Net};
 use transport::{Config, Listener, RelayControl, RelayLinks, Tls, run_relay};
 
@@ -723,7 +723,7 @@ async fn account_remove(accounts: State<'_, Accounts>, id: String) -> Result<(),
     account_of(&accounts)?.remove(&id).await
 }
 
-#[cfg(desktop)]
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
 async fn account_reset(app: AppHandle) -> Result<(), String> {
     account_of(&app.state::<Accounts>())?.forget().await?;
@@ -737,16 +737,30 @@ async fn account_reset(app: AppHandle) -> Result<(), String> {
     })
     .await
     .map_err(|e| e.to_string())??;
+    restart(&app)
+}
+
+#[cfg(desktop)]
+fn restart(app: &AppHandle) -> Result<(), String> {
     app.restart()
 }
 
-#[cfg(mobile)]
+#[cfg(target_os = "android")]
+fn restart(app: &AppHandle) -> Result<(), String> {
+    app.state::<Bridge>()
+        .0
+        .run_mobile_plugin::<serde_json::Value>("restart", ())
+        .map(|_| ())
+        .map_err(|_| "restart the app".to_owned())
+}
+
+#[cfg(target_os = "ios")]
 #[tauri::command]
 fn account_reset() -> Result<(), String> {
     Err(NO_ACCOUNTS.to_owned())
 }
 
-#[cfg(desktop)]
+#[cfg(not(target_os = "ios"))]
 async fn send_members(app: AppHandle, fp: transport::Fingerprint, msg: Members) -> bool {
     let trust = app.state::<TrustState>();
     let Ok(t) = trust.0.as_ref() else {
@@ -779,19 +793,48 @@ async fn send_members(app: AppHandle, fp: transport::Fingerprint, msg: Members) 
     sent.is_ok()
 }
 
-#[cfg(desktop)]
+#[cfg(not(target_os = "ios"))]
 const ACCOUNT_SERVER: Option<&str> = option_env!("PASTEVIA_ACCOUNT_SERVER");
 
 #[cfg(desktop)]
+fn web_roots() -> Option<Arc<dyn rustls::client::danger::ServerCertVerifier>> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let roots = rustls_platform_verifier::Verifier::new(provider).ok()?;
+    Some(Arc::new(roots))
+}
+
+#[cfg(target_os = "android")]
+fn web_roots() -> Option<Arc<dyn rustls::client::danger::ServerCertVerifier>> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let roots = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    let roots = rustls::client::WebPkiServerVerifier::builder_with_provider(roots.into(), provider);
+    Some(roots.build().ok()?)
+}
+
+#[cfg(desktop)]
+fn open_browser(_app: &AppHandle, url: &str) -> bool {
+    open::that_detached(url).is_ok()
+}
+
+#[cfg(target_os = "android")]
+fn open_browser(app: &AppHandle, url: &str) -> bool {
+    app.state::<Bridge>()
+        .0
+        .run_mobile_plugin::<serde_json::Value>("openUrl", serde_json::json!({ "url": url }))
+        .is_ok()
+}
+
+#[cfg(not(target_os = "ios"))]
 fn start_account(app: &AppHandle, data_dir: Option<&Path>) -> Option<Arc<Account>> {
     let trust = app.state::<TrustState>();
     let t = trust.0.as_ref().ok()?;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let roots = Arc::new(rustls_platform_verifier::Verifier::new(provider).ok()?);
-    let client = account::client::Client::new(ACCOUNT_SERVER?, &t.identity, roots)?;
+    let client = account::client::Client::new(ACCOUNT_SERVER?, &t.identity, web_roots()?)?;
+    let opening = app.clone();
     let (named, relayed, sending, trusting) = (app.clone(), app.clone(), app.clone(), app.clone());
     let hooks = account::Hooks {
-        open: Box::new(|url| open::that_detached(url).is_ok()),
+        open: Box::new(move |url| open_browser(&opening, url)),
         name: Box::new(move || current_name(&named.state::<DeviceName>())),
         relay: Box::new(move |relay| {
             if relayed.state::<SettingsStore>().get().relay.is_none() {
@@ -820,7 +863,7 @@ fn start_account(app: &AppHandle, data_dir: Option<&Path>) -> Option<Arc<Account
     Some(account)
 }
 
-#[cfg(mobile)]
+#[cfg(target_os = "ios")]
 fn start_account(_app: &AppHandle, _data_dir: Option<&Path>) -> Option<Arc<Account>> {
     None
 }

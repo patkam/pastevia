@@ -247,6 +247,7 @@ const th = {
       "ติดต่อเครื่องใหม่ไม่ได้ ตรวจว่าเครื่องนั้นกดรออนุมัติและต่ออินเทอร์เน็ตอยู่",
     "approval wait expired": "หมดเวลารอ ไม่มีเครื่องไหนอนุมัติ",
     "approval timed out": "หมดเวลาอนุมัติ ลองใหม่",
+    "restart the app": "รีเซ็ตตัวตนแล้ว ปิดแอปแล้วเปิดใหม่เพื่อใช้ตัวตนใหม่",
     "invalid relay": "ที่อยู่หรือ PIN ของ relay ไม่ถูกต้อง",
     "item not found": "ไม่พบรายการนี้แล้ว",
     "favorite limit": "รายการโปรดเต็ม 50 รายการ",
@@ -577,6 +578,8 @@ const en: Messages = {
       "Can't reach the new device. Check that it's waiting for approval and online",
     "approval wait expired": "No device approved this one in time",
     "approval timed out": "Approval timed out. Try again",
+    "restart the app":
+      "Identity reset. Close the app and open it again to use the new one",
     "invalid relay": "Invalid relay address or PIN",
     "item not found": "This item is gone",
     "favorite limit": "50 favorites is the limit",

@@ -75,6 +75,9 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSEnumerator", "NSLocale", "NSString"] }
 
+[target.'cfg(target_os = "android")'.dependencies]
+webpki-roots = "1"
+
 [target.'cfg(target_os = "ios")'.dependencies]
 tauri-plugin-pastevia-ios = { path = "plugins/pastevia-ios" }
 
