@@ -308,3 +308,28 @@ func TestWebAuthDeadline(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 }
+
+func TestWebPingsAreRateLimited(t *testing.T) {
+	lim := roomLimits()
+	lim.Burst, lim.Refill, lim.MinCost = 10*1024, 10*1024, 1024
+	env := startWeb(t, lim, nil)
+	c := webJoined(t, env)
+	start := time.Now()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _, _ = c.conn.Read(context.Background())
+	}()
+	for range 20 {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := c.conn.Ping(ctx); err != nil {
+			t.Fatal(err)
+		}
+		cancel()
+	}
+	if took := time.Since(start); took < 800*time.Millisecond {
+		t.Fatalf("20 pings at 10 a second after a burst of 10 took only %v", took)
+	}
+	_ = c.conn.CloseNow()
+	<-done
+}

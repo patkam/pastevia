@@ -24,6 +24,11 @@ it("puts the argument into every message that takes one", () => {
       m.sendTo,
       m.copyFrom,
       m.sendImageTo,
+      m.sendRichTo,
+      m.sendFileTo,
+      m.saveFile,
+      m.savedFile,
+      m.deleteFile,
       m.imageFrom,
       m.copyImageFrom,
       m.deleteImageFrom,
@@ -52,6 +57,7 @@ it("explains a known code and falls back for an unknown one", () => {
 it("explains every image error in English", () => {
   const codes = [
     "image exceeds 10 MiB",
+    "device has no room for the image",
     "unsupported image",
     "device does not support images",
     "images not supported on this device",
@@ -61,5 +67,44 @@ it("explains every image error in English", () => {
     expect(en.errors[code]).toBeTruthy();
     expect(th.errors[code]).toBeTruthy();
   }
-  expect(en.sendImageTo("PC-2")).toBe("Send clipboard image to PC-2");
+  expect(en.sendImageTo("PC-2")).toBe("Image: send from clipboard to PC-2");
+});
+
+it("starts each English send button's name with its visible text", () => {
+  for (const [shown, name] of [
+    [en.sendImage, en.sendImageTo("PC-2")],
+    [en.sendRich, en.sendRichTo("PC-2")],
+    [en.sendFile, en.sendFileTo("PC-2")],
+    [en.send, en.sendTo("PC-2")],
+  ]) {
+    expect(name.startsWith(shown)).toBe(true);
+  }
+});
+
+it("counts hidden lines in English", () => {
+  expect(en.showMore(1)).toBe("Show 1 more line");
+  expect(en.showMore(3)).toBe("Show 3 more lines");
+});
+
+it("explains every file error in both languages", () => {
+  const codes = [
+    "clipboard has no file",
+    "only one file can be sent",
+    "file exceeds 25 MiB",
+    "file cannot be read",
+    "files not supported on this device",
+    "files are not sent to a web browser",
+    "device has no room for the file",
+    "device does not support files",
+    "file refused",
+    "sending took too long",
+    "a save dialog is already open",
+    "file cannot be saved there",
+    "a file with the safe name already exists",
+  ];
+  for (const m of [th, en]) {
+    for (const code of codes) {
+      expect(m.errors[code], code).toBeTruthy();
+    }
+  }
 });

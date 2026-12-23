@@ -523,7 +523,7 @@ pub(crate) mod tests {
     }
 
     use crate::picture::Picture;
-    use crate::sync::{send_image_once, send_once};
+    use crate::sync::{send_content_once, send_once};
     use crate::transport::{Delivery, Link, Peer, Peers, run_receiver};
     use std::sync::Mutex as StdMutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -686,8 +686,8 @@ pub(crate) mod tests {
             c.fetch_add(1, Ordering::SeqCst);
             let (tx, own_id, tls) = (tx.clone(), own_id.clone(), Arc::clone(&tls));
             tokio::spawn(async move {
-                if let Ok(link) = super::super::accept_stream(io, &own_id, &tls, &cfg).await {
-                    run_receiver(link, &own_id, &cfg, tx).await;
+                if let Ok(link) = super::super::accept_stream(io, &own_id, &tls).await {
+                    run_receiver(link, &own_id, &cfg, crate::budget::space, tx).await;
                 }
             });
         };
@@ -1103,13 +1103,14 @@ pub(crate) mod tests {
             .await
             .unwrap();
         let id = Uuid::new_v4();
-        send_image_once(&mut link, &a.id.device_id(), id, &picture, &cfg)
+        send_content_once(&mut link, &a.id.device_id(), id, &picture, &cfg)
             .await
             .unwrap();
         match next(&mut b).await {
             Delivery::Image {
                 id: got,
                 picture: p,
+                ..
             } => {
                 assert_eq!(got, id);
                 assert_eq!(p.bytes, picture.bytes);

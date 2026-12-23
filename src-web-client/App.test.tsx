@@ -432,3 +432,15 @@ it("forget_failure_is_shown", async () => {
   expect(await screen.findByText(t.loadFailed)).toBeInTheDocument();
   vi.restoreAllMocks();
 });
+
+it("declares the language it is shown in", async () => {
+  for (const [language, lang] of [
+    ["en-GB", "en"],
+    ["th-TH", "th"],
+  ]) {
+    vi.spyOn(navigator, "language", "get").mockReturnValue(language);
+    const { view } = await boot();
+    expect(document.documentElement.lang).toBe(lang);
+    view.unmount();
+  }
+});

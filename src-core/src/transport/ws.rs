@@ -1,4 +1,6 @@
-use std::net::SocketAddr;
+use std::future::ready;
+use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
 
 use pastevia_proto::link::{self, io_err, tls_client, ws_client, ws_server};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -7,6 +9,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_rustls::{TlsAcceptor, TlsStream};
 
+use super::gate::Gate;
 use super::tls::{Identity, Tls, Trust};
 use super::{Config, Pins, TransportError};
 
@@ -44,7 +47,7 @@ pub async fn dial_stream<S: AsyncRead + AsyncWrite + Unpin>(
     tls: &Tls,
     cfg: &Config,
 ) -> Result<WsLink<S>, TransportError> {
-    timeout(cfg.connect_timeout, link::client(io, own_id, tls))
+    timeout(cfg.relay_timeout, link::client(io, own_id, tls))
         .await
         .map_err(|_| TransportError::Timeout)?
 }
@@ -53,11 +56,8 @@ pub async fn accept_stream<S: AsyncRead + AsyncWrite + Unpin>(
     io: S,
     own_id: &str,
     tls: &Tls,
-    cfg: &Config,
 ) -> Result<WsLink<S>, TransportError> {
-    timeout(cfg.connect_timeout, link::server(io, own_id, tls))
-        .await
-        .map_err(|_| TransportError::Timeout)?
+    link::server(io, own_id, tls).await
 }
 
 pub async fn dial_pairing(
@@ -72,38 +72,20 @@ pub async fn dial_pairing(
     PairingLink::new(TlsStream::Client(stream))
 }
 
-pub struct PairingListener(pub(crate) Listener);
-
-impl PairingListener {
-    pub async fn bind(addr: SocketAddr, identity: &Identity) -> Result<Self, TransportError> {
-        Listener::bind(addr, &Tls::new(identity, Trust::Pairing))
-            .await
-            .map(Self)
-    }
-
-    pub fn local_addr(&self) -> SocketAddr {
-        self.0.local_addr()
-    }
-
-    pub async fn accept(&self, cfg: &Config) -> Result<PairingLink, TransportError> {
-        PairingLink::new(TlsStream::Server(self.0.tls_accept(cfg).await?))
-    }
+fn source(addr: SocketAddr) -> IpAddr {
+    addr.ip().to_canonical()
 }
 
-const MAX_HANDSHAKES: usize = 16;
-
-type Handshake = Result<tokio_rustls::server::TlsStream<TcpStream>, TransportError>;
-
-pub struct Listener {
+struct Front<T> {
     tcp: TcpListener,
     addr: SocketAddr,
     acceptor: TlsAcceptor,
-    peers: Option<Pins>,
-    pending: tokio::sync::Mutex<JoinSet<Handshake>>,
+    gate: Gate<IpAddr>,
+    pending: tokio::sync::Mutex<JoinSet<Result<T, TransportError>>>,
 }
 
-impl Listener {
-    pub async fn bind(addr: SocketAddr, tls: &Tls) -> Result<Self, TransportError> {
+impl<T: Send + 'static> Front<T> {
+    async fn bind(addr: SocketAddr, tls: &Tls) -> Result<Self, TransportError> {
         let tcp = TcpListener::bind(addr)
             .await
             .map_err(|_| TransportError::Io)?;
@@ -112,50 +94,90 @@ impl Listener {
             tcp,
             addr,
             acceptor: TlsAcceptor::from(tls.server()),
-            peers: tls.peers(),
+            gate: Gate::default(),
             pending: tokio::sync::Mutex::new(JoinSet::new()),
         })
     }
 
-    pub fn local_addr(&self) -> SocketAddr {
-        self.addr
-    }
-
-    pub(crate) async fn tls_accept(&self, cfg: &Config) -> Handshake {
+    async fn accept<F>(
+        &self,
+        limit: Duration,
+        finish: impl Fn(TlsStream<TcpStream>) -> F + Clone + Send + 'static,
+    ) -> Result<T, TransportError>
+    where
+        F: Future<Output = Result<T, TransportError>> + Send + 'static,
+    {
         let mut pending = self.pending.lock().await;
         loop {
-            let room = pending.len() < MAX_HANDSHAKES;
             tokio::select! {
                 Some(done) = pending.join_next() => return done.unwrap_or(Err(TransportError::Io)),
-                r = self.tcp.accept(), if room => {
-                    let (tcp, _) = r.map_err(|_| TransportError::Io)?;
-                    let acceptor = self.acceptor.clone();
-                    let limit = cfg.connect_timeout;
-                    pending.spawn(async move {
-                        timeout(limit, acceptor.accept(tcp))
-                            .await
-                            .map_err(|_| TransportError::Timeout)?
-                            .map_err(io_err)
-                    });
+                r = self.tcp.accept() => {
+                    let (tcp, from) = r.map_err(|_| TransportError::Io)?;
+                    let Some(pass) = self.gate.enter(source(from)) else {
+                        continue;
+                    };
+                    let tls = self.acceptor.accept(tcp);
+                    let finish = finish.clone();
+                    pending.spawn(pass.run(limit, async move {
+                        let stream = tls.await.map_err(io_err)?;
+                        finish(TlsStream::Server(stream)).await
+                    }));
                 }
             }
         }
     }
+}
+
+pub struct PairingListener(Front<PairingLink>);
+
+impl PairingListener {
+    pub async fn bind(addr: SocketAddr, identity: &Identity) -> Result<Self, TransportError> {
+        Front::bind(addr, &Tls::new(identity, Trust::Pairing))
+            .await
+            .map(Self)
+    }
+
+    pub fn local_addr(&self) -> SocketAddr {
+        self.0.addr
+    }
+
+    pub async fn accept(&self, cfg: &Config) -> Result<PairingLink, TransportError> {
+        let finish = |stream| ready(PairingLink::new(stream));
+        self.0.accept(cfg.accept_timeout, finish).await
+    }
+}
+
+pub struct Listener {
+    front: Front<WsLink>,
+    peers: Option<Pins>,
+}
+
+impl Listener {
+    pub async fn bind(addr: SocketAddr, tls: &Tls) -> Result<Self, TransportError> {
+        Ok(Self {
+            front: Front::bind(addr, tls).await?,
+            peers: tls.peers(),
+        })
+    }
+
+    pub fn local_addr(&self) -> SocketAddr {
+        self.front.addr
+    }
 
     pub async fn accept(&self, own_id: &str, cfg: &Config) -> Result<WsLink, TransportError> {
-        let stream = TlsStream::Server(self.tls_accept(cfg).await?);
-        timeout(
-            cfg.connect_timeout,
-            ws_server(stream, own_id, self.peers.clone()),
-        )
-        .await
-        .map_err(|_| TransportError::Timeout)?
+        let (own_id, peers) = (own_id.to_owned(), self.peers.clone());
+        let finish = move |stream| {
+            let (own_id, peers) = (own_id.clone(), peers.clone());
+            async move { ws_server(stream, &own_id, peers).await }
+        };
+        self.front.accept(cfg.accept_timeout, finish).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::budget::space;
     use crate::protocol::{Body, Envelope, Reason, decode, encode};
     use crate::transport::peers::pins;
     use crate::transport::tls::{Fingerprint, Identity, SERVER_NAME, Tls, Trust, Verifier};
@@ -247,7 +269,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(4);
         tokio::spawn(async move {
             let link = listener.accept(&idb, &cfg).await.unwrap();
-            run_receiver(link, &idb, &cfg, tx).await
+            run_receiver(link, &idb, &cfg, space, tx).await
         });
         let outbox = Outbox::new(4);
         outbox.push("สวัสดี\r\n🙂".into()).unwrap();
@@ -302,7 +324,7 @@ mod tests {
         assert_eq!(b_peers.revoke(&a.fingerprint()), Ok(true));
         assert!(matches!(
             dial(addr, ID, &ta, &cfg).await,
-            Err(TransportError::Untrusted)
+            Err(TransportError::Refused)
         ));
     }
 
@@ -410,7 +432,7 @@ mod tests {
         let server = tokio::spawn(async move { listener.accept(PEER, &cfg).await });
         assert!(matches!(
             dial(addr, ID, &tc, &cfg).await,
-            Err(TransportError::Untrusted)
+            Err(TransportError::Refused)
         ));
         assert!(matches!(
             server.await.unwrap(),
@@ -637,7 +659,7 @@ mod tests {
         let tx1 = tx.clone();
         tokio::spawn(async move {
             let link = first.accept(&idb, &cfg).await.unwrap();
-            run_receiver(link, &idb, &cfg, tx1).await
+            run_receiver(link, &idb, &cfg, space, tx1).await
         });
         let outbox = Outbox::new(4);
         outbox.push("secret".into()).unwrap();
@@ -655,7 +677,7 @@ mod tests {
         assert!(!recorded.is_empty());
         let second = tokio::spawn(async move {
             match listener.accept(&idb2, &cfg).await {
-                Ok(link) => run_receiver(link, &idb2, &cfg, tx).await,
+                Ok(link) => run_receiver(link, &idb2, &cfg, space, tx).await,
                 Err(e) => e,
             }
         });
@@ -715,7 +737,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(4);
         tokio::spawn(async move {
             let link = listener.accept(&idb2, &cfg).await.unwrap();
-            run_receiver(link, &idb2, &cfg, tx).await
+            run_receiver(link, &idb2, &cfg, space, tx).await
         });
         let outbox = Outbox::new(4);
         outbox.push(MARKER.into()).unwrap();
@@ -772,6 +794,123 @@ mod tests {
         assert!(client.expect("dial blocked by a silent peer").is_ok());
         let accepted = tokio::time::timeout(Duration::from_secs(1), server).await;
         assert!(accepted.expect("accept blocked").unwrap().is_ok());
+    }
+
+    async fn closed(mut tcp: TcpStream, within: Duration) -> bool {
+        use tokio::io::AsyncReadExt;
+        let read = tokio::time::timeout(within, tcp.read(&mut [0; 1])).await;
+        matches!(read, Ok(Ok(0) | Err(_)))
+    }
+
+    fn keep_accepting(listener: Listener, cfg: Config) -> mpsc::UnboundedReceiver<WsLink> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            loop {
+                if let Ok(link) = listener.accept(PEER, &cfg).await {
+                    let _ = tx.send(link);
+                }
+            }
+        });
+        rx
+    }
+
+    async fn delayed(
+        mut from: impl AsyncRead + Unpin + Send + 'static,
+        mut to: impl AsyncWrite + Unpin + Send + 'static,
+        delay: Duration,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some((due, bytes)) = rx.recv().await {
+                tokio::time::sleep_until(due).await;
+                let bytes: Vec<u8> = bytes;
+                if to.write_all(&bytes).await.is_err() {
+                    return;
+                }
+            }
+        });
+        let mut buf = vec![0; 16 * 1024];
+        while let Ok(n @ 1..) = from.read(&mut buf).await {
+            let due = tokio::time::Instant::now() + delay;
+            if tx.send((due, buf[..n].to_vec())).is_err() {
+                return;
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_relay_handshake_completes() {
+        let one_way = Duration::from_millis(150 + 1_350);
+        let (_, _, ta, tb) = pinned_pair();
+        let cfg = Config::default();
+        let (near, a) = duplex(64 * 1024);
+        let (far, b) = duplex(64 * 1024);
+        let ((ar, aw), (br, bw)) = (tokio::io::split(a), tokio::io::split(b));
+        tokio::spawn(delayed(ar, bw, one_way));
+        tokio::spawn(delayed(br, aw, one_way));
+        let start = tokio::time::Instant::now();
+        let pass = Gate::default().enter(1).unwrap();
+        let (dialed, accepted) = tokio::join!(
+            dial_stream(near, ID, &ta, &cfg),
+            pass.run(cfg.relay_timeout, accept_stream(far, PEER, &tb))
+        );
+        assert!(dialed.is_ok() && accepted.is_ok());
+        let took = start.elapsed();
+        assert!(took > Duration::from_secs(5) && took < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn source_is_the_full_canonical_address() {
+        let of = |s: &str| super::source(s.parse().unwrap());
+        assert_eq!(of("[::ffff:192.168.1.5]:1"), of("192.168.1.5:2"));
+        assert_ne!(of("[fe80::1]:1"), of("[fe80::2]:1"));
+    }
+
+    #[tokio::test]
+    async fn third_pending_connection_from_one_address_is_closed() {
+        let (_, _, _, tb) = pinned_pair();
+        let listener = Listener::bind(local(), &tb).await.unwrap();
+        let addr = listener.local_addr();
+        let _links = keep_accepting(listener, Config::default());
+        let one = TcpStream::connect(addr).await.unwrap();
+        let _two = TcpStream::connect(addr).await.unwrap();
+        let three = TcpStream::connect(addr).await.unwrap();
+        assert!(closed(three, Duration::from_millis(500)).await);
+        assert!(!closed(one, Duration::from_millis(100)).await);
+    }
+
+    #[tokio::test]
+    async fn peer_stalled_before_websocket_does_not_block_accept() {
+        let cfg = Config::default();
+        let (_, _, ta, tb) = pinned_pair();
+        let listener = Listener::bind(local(), &tb).await.unwrap();
+        let addr = listener.local_addr();
+        let mut links = keep_accepting(listener, cfg);
+        let _stalled = tls_connect(addr, &ta).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let client = tokio::time::timeout(Duration::from_secs(1), dial(addr, ID, &ta, &cfg)).await;
+        assert!(client.expect("blocked by a stalled peer").is_ok());
+        assert!(links.recv().await.is_some());
+    }
+
+    #[tokio::test]
+    async fn stalled_handshakes_are_closed_at_the_deadline() {
+        use tokio::io::AsyncWriteExt;
+        let cfg = Config {
+            accept_timeout: Duration::from_millis(200),
+            ..Config::default()
+        };
+        let (_, _, _, tb) = pinned_pair();
+        let listener = Listener::bind(local(), &tb).await.unwrap();
+        let addr = listener.local_addr();
+        let _links = keep_accepting(listener, cfg);
+        let silent = TcpStream::connect(addr).await.unwrap();
+        let mut half = TcpStream::connect(addr).await.unwrap();
+        half.write_all(&[0x16, 3, 1, 2, 0, 1]).await.unwrap();
+        let within = Duration::from_secs(1);
+        let ended = tokio::join!(closed(silent, within), closed(half, within));
+        assert_eq!(ended, (true, true));
     }
 
     use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, duplex};
@@ -878,10 +1017,7 @@ mod tests {
         let (br, bw) = tokio::io::split(b_relay);
         tokio::spawn(forward_records(ar, bw, relay.clone()));
         tokio::spawn(copy_recording(br, aw, relay.down.clone()));
-        let (la, lb) = tokio::join!(
-            dial_stream(a, ida, ta, &cfg),
-            accept_stream(b, idb, tb, &cfg)
-        );
+        let (la, lb) = tokio::join!(dial_stream(a, ida, ta, &cfg), accept_stream(b, idb, tb));
         (la.unwrap(), lb.unwrap())
     }
 
@@ -920,21 +1056,14 @@ mod tests {
     #[tokio::test]
     async fn silent_stream_times_out() {
         let cfg = Config {
-            connect_timeout: Duration::from_millis(100),
+            relay_timeout: Duration::from_millis(100),
             ..Config::default()
         };
-        let (_, _, ta, tb) = pinned_pair();
+        let (_, _, ta, _) = pinned_pair();
         let (a, _held_a) = duplex(1024);
         let dialed = tokio::time::timeout(Duration::from_secs(1), dial_stream(a, ID, &ta, &cfg));
         assert!(matches!(
             dialed.await.expect("dial_stream ignored its timeout"),
-            Err(TransportError::Timeout)
-        ));
-        let (b, _held_b) = duplex(1024);
-        let accepted =
-            tokio::time::timeout(Duration::from_secs(1), accept_stream(b, PEER, &tb, &cfg));
-        assert!(matches!(
-            accepted.await.expect("accept_stream ignored its timeout"),
             Err(TransportError::Timeout)
         ));
     }
@@ -1072,10 +1201,10 @@ mod tests {
         let (at_a, a_relay, b_relay, at_b) = relay_ends(RELAY_BUF);
         let (idm, ida, idb) = (m.device_id(), a.device_id(), b.device_id());
         let (from_a, to_b, dialed, accepted) = tokio::join!(
-            accept_stream(a_relay, &idm, &m_to_a, &cfg),
+            accept_stream(a_relay, &idm, &m_to_a),
             dial_stream(b_relay, &idm, &m_to_b, &cfg),
             dial_stream(at_a, &ida, &ta, &cfg),
-            accept_stream(at_b, &idb, &tb, &cfg)
+            accept_stream(at_b, &idb, &tb)
         );
         assert!(from_a.is_err() && to_b.is_err());
         assert!(matches!(dialed, Err(TransportError::Untrusted)));
@@ -1084,10 +1213,6 @@ mod tests {
 
     #[tokio::test]
     async fn replayed_session_is_refused() {
-        let cfg = Config {
-            connect_timeout: Duration::from_secs(1),
-            ..Config::default()
-        };
         let (a, b, ta, tb) = pinned_pair();
         let (ida, idb) = (a.device_id(), b.device_id());
         let relay = Relay::default();
@@ -1099,7 +1224,7 @@ mod tests {
         tokio::io::AsyncWriteExt::write_all(&mut attacker, &recorded)
             .await
             .unwrap();
-        let replay = accept_stream(victim, &idb, &tb, &cfg);
+        let replay = accept_stream(victim, &idb, &tb);
         let result = tokio::time::timeout(Duration::from_secs(2), replay).await;
         assert!(matches!(
             result.expect("replay neither failed nor timed out"),
@@ -1166,8 +1291,7 @@ mod tests {
         tokio::io::AsyncWriteExt::write_all(&mut attacker, b"GET / HTTP/1.1\r\n\r\n")
             .await
             .unwrap();
-        let cfg = Config::default();
-        let accepted = accept_stream(victim, PEER, &tb, &cfg);
+        let accepted = accept_stream(victim, PEER, &tb);
         let result = tokio::time::timeout(Duration::from_secs(2), accepted).await;
         assert!(result.expect("garbage stalled the handshake").is_err());
     }

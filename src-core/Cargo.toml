@@ -6,8 +6,8 @@ authors = ["Weerapat Phupiam"]
 edition = "2024"
 
 [workspace]
-members = ["proto", "wasm"]
-default-members = [".", "proto", "wasm"]
+members = ["proto", "rich", "wasm"]
+default-members = [".", "proto", "rich", "wasm"]
 exclude = ["plugins"]
 
 [lib]
@@ -19,6 +19,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 pastevia-proto = { path = "proto" }
+pastevia-rich = { path = "rich" }
 tauri = { version = "2", features = [] }
 mdns-sd = "0.22"
 serde = { version = "1", features = ["derive"] }
@@ -46,6 +47,9 @@ arboard = { version = "3.7", default-features = false, features = ["image-data"]
 tauri-plugin-single-instance = "2"
 
 [target.'cfg(windows)'.dependencies]
+dom_query = { version = "0.30", default-features = false }
+html5ever = "0.40"
+rfd = { version = "0.18", default-features = false }
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Globalization",

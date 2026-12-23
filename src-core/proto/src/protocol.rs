@@ -6,7 +6,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::is_device_id;
-use crate::mime::{MAX_IMAGE_BYTES, Mime};
+use crate::mime::Mime;
 
 pub const VERSION: u32 = 1;
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
@@ -342,7 +342,7 @@ fn body_of(kind: &str, payload: Value) -> Result<Body, Reason> {
 
 fn chunk_of(p: ChunkPayload) -> Result<Body, Reason> {
     let mime = Mime::parse(&p.mime_type).ok_or(Reason::UnsupportedMime)?;
-    if p.size > MAX_IMAGE_BYTES as u64 {
+    if p.size > mime.max_bytes() as u64 {
         return Err(Reason::TooLarge);
     }
     let chunk = CHUNK_BYTES as u64;

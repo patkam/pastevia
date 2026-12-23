@@ -35,6 +35,7 @@ const th = {
   sending: "กำลังส่ง…",
   sent: "ส่งแล้ว",
   autoOn: "เปิด Auto Sync แล้ว",
+  autoReceiveOnly: "Auto Sync (รับอย่างเดียว)",
   turnOnAuto: "เปิด Auto Sync",
   autoOff: "ปิด Auto Sync แล้ว",
   pausedDone: "หยุดชั่วคราวแล้ว",
@@ -86,6 +87,19 @@ const th = {
   sendTo: (name: string) => `ส่งไปยัง ${name}`,
   sendImage: "ส่งภาพ",
   sendImageTo: (name: string) => `ส่งภาพจากคลิปบอร์ดไปยัง ${name}`,
+  sendRich: "คงรูปแบบ",
+  sendRichTo: (name: string) => `ส่งแบบคงรูปแบบจากคลิปบอร์ดไปยัง ${name}`,
+  sendFile: "ไฟล์",
+  sendFileTo: (name: string) => `ส่งไฟล์จากคลิปบอร์ดไปยัง ${name}`,
+  files: "ไฟล์ที่ได้รับ (เก็บไว้ 10 นาที)",
+  save: "บันทึก",
+  savedFile: (name: string) => `บันทึก ${name} แล้ว`,
+  saveFile: (name: string) => `บันทึกไฟล์ ${name}`,
+  deleteFile: (name: string) => `ลบไฟล์ ${name}`,
+  removeAddress: (addr: string) => `ลบที่อยู่ ${addr}`,
+  deviceRemoved: "ลบที่อยู่แล้ว",
+  sentPlain: "ส่งเป็นข้อความล้วน เพราะคงรูปแบบไม่ได้",
+  links: (count: number) => `ลิงก์ ${count} รายการ`,
   images: "ภาพที่ได้รับ (เฉพาะรอบนี้)",
   imageFrom: (name: string) => `ภาพจาก ${name}`,
   copyImageFrom: (name: string) => `คัดลอกภาพจาก ${name}`,
@@ -95,6 +109,8 @@ const th = {
   revoke: "ยกเลิกการจับคู่",
   incoming: "ข้อความเข้า",
   noIncoming: "ยังไม่มีข้อความเข้า",
+  showMore: (lines: number) => `แสดงอีก ${lines} บรรทัด`,
+  showLess: "ย่อ",
   clearIncoming: "ล้าง",
   clearFailed: "ล้างข้อความเข้าไม่ได้",
   searchIncoming: "ค้นหาข้อความเข้า",
@@ -128,6 +144,8 @@ const th = {
       "ระบบไม่อนุญาตให้วาง วางข้อความลงในช่องด้วยตัวเอง",
     "text exceeds 64 KiB": "ข้อความยาวเกิน 64 KiB",
     "image exceeds 10 MiB": "ภาพใหญ่เกิน 10 MiB",
+    "device has no room for the image":
+      "อุปกรณ์ปลายทางไม่มีที่ว่างสำหรับภาพนี้ ให้ลบภาพที่ปลายทางก่อน",
     "unsupported image": "รองรับเฉพาะภาพ PNG หรือ JPEG",
     "device does not support images": "อุปกรณ์ปลายทางยังรับภาพไม่ได้",
     "images not supported on this device": "อุปกรณ์นี้ยังไม่รองรับภาพ",
@@ -150,6 +168,28 @@ const th = {
     "favorite limit": "รายการโปรดเต็ม 50 รายการ",
     "invalid language": "ภาษาไม่ถูกต้อง",
     "images are not sent to a web browser": "ส่งภาพไปยังเว็บเบราว์เซอร์ไม่ได้",
+    "formatted text is not sent to a web browser":
+      "ส่งแบบคงรูปแบบไปยังเว็บเบราว์เซอร์ไม่ได้",
+    "device does not support formatted text":
+      "อุปกรณ์ปลายทางยังรับแบบคงรูปแบบไม่ได้ กดส่งแทนได้",
+    "device has no room for the text":
+      "อุปกรณ์ปลายทางไม่มีที่ว่างสำหรับข้อความนี้ ให้ลบรายการที่ปลายทางก่อน",
+    "formatted text refused": "อุปกรณ์ปลายทางไม่รับรูปแบบนี้ กดส่งแทนได้",
+    "clipboard has no file": "คลิปบอร์ดไม่มีไฟล์ คัดลอกไฟล์ก่อน",
+    "only one file can be sent": "ส่งได้ครั้งละหนึ่งไฟล์ และส่งโฟลเดอร์ไม่ได้",
+    "file exceeds 25 MiB": "ไฟล์ใหญ่เกิน 25 MiB",
+    "file cannot be read": "อ่านไฟล์นี้ไม่ได้",
+    "files not supported on this device": "อุปกรณ์นี้ยังไม่รองรับไฟล์",
+    "files are not sent to a web browser": "ส่งไฟล์ไปยังเว็บเบราว์เซอร์ไม่ได้",
+    "device has no room for the file":
+      "อุปกรณ์ปลายทางรับไฟล์นี้ตอนนี้ไม่ได้ ให้บันทึกหรือลบไฟล์ที่ปลายทาง หรือรอสักครู่แล้วส่งใหม่",
+    "device does not support files": "อุปกรณ์ปลายทางยังรับไฟล์ไม่ได้",
+    "sending took too long":
+      "ส่งไม่เสร็จใน 60 วินาที เครือข่ายอาจช้าหรืออุปกรณ์ปลายทางไม่ตอบ",
+    "file refused": "อุปกรณ์ปลายทางไม่รับไฟล์นี้",
+    "a save dialog is already open": "หน้าต่างบันทึกเปิดอยู่แล้ว",
+    "file cannot be saved there": "บันทึกไฟล์ที่นั่นไม่ได้ เลือกที่อื่น",
+    "a file with the safe name already exists": "มีไฟล์ชื่อที่ปลอดภัยนี้อยู่แล้ว เลือกชื่ออื่น",
   } as Record<string, string>,
   pairErrors: {
     "key store unavailable": "ใช้การจับคู่ไม่ได้: เข้าถึงที่เก็บกุญแจไม่ได้",
@@ -218,6 +258,7 @@ const en: Messages = {
   sending: "Sending…",
   sent: "Sent",
   autoOn: "Auto Sync is on",
+  autoReceiveOnly: "Auto Sync (receive only)",
   turnOnAuto: "Turn on Auto Sync",
   autoOff: "Auto Sync is off",
   pausedDone: "Paused",
@@ -270,7 +311,20 @@ const en: Messages = {
   send: "Send",
   sendTo: (name) => `Send to ${name}`,
   sendImage: "Image",
-  sendImageTo: (name) => `Send clipboard image to ${name}`,
+  sendImageTo: (name) => `Image: send from clipboard to ${name}`,
+  sendRich: "Keep format",
+  sendRichTo: (name) => `Keep format: send clipboard to ${name}`,
+  sendFile: "File",
+  sendFileTo: (name) => `File: send from clipboard to ${name}`,
+  files: "Received files (kept for 10 minutes)",
+  save: "Save",
+  savedFile: (name) => `Saved ${name}`,
+  saveFile: (name) => `Save file ${name}`,
+  deleteFile: (name) => `Delete file ${name}`,
+  removeAddress: (addr) => `Remove address ${addr}`,
+  deviceRemoved: "Address removed",
+  sentPlain: "Sent as plain text because the format could not be kept",
+  links: (count) => `${count} links`,
   images: "Received images (this session only)",
   imageFrom: (name) => `Image from ${name}`,
   copyImageFrom: (name) => `Copy image from ${name}`,
@@ -280,6 +334,9 @@ const en: Messages = {
   revoke: "Unpair",
   incoming: "Received",
   noIncoming: "Nothing received yet",
+  showMore: (lines) =>
+    lines === 1 ? "Show 1 more line" : `Show ${lines} more lines`,
+  showLess: "Show less",
   clearIncoming: "Clear",
   clearFailed: "Can't clear received text",
   searchIncoming: "Search received",
@@ -312,6 +369,8 @@ const en: Messages = {
       "Paste was not allowed. Paste into the text field by hand.",
     "text exceeds 64 KiB": "Text is longer than 64 KiB",
     "image exceeds 10 MiB": "The image is larger than 10 MiB",
+    "device has no room for the image":
+      "The other device has no room for this image. Remove images there first.",
     "unsupported image": "Only PNG or JPEG images are supported",
     "device does not support images":
       "The other device cannot receive images yet",
@@ -339,6 +398,35 @@ const en: Messages = {
     "invalid language": "Unsupported language",
     "images are not sent to a web browser":
       "Images can't be sent to a web browser",
+    "formatted text is not sent to a web browser":
+      "Formatted text can't be sent to a web browser",
+    "device does not support formatted text":
+      "The other device cannot receive formatted text yet. Use Send instead.",
+    "device has no room for the text":
+      "The other device has no room for this text. Remove items there first.",
+    "formatted text refused":
+      "The other device refused this format. Use Send instead.",
+    "clipboard has no file": "The clipboard has no file. Copy a file first.",
+    "only one file can be sent":
+      "Only one file can be sent at a time, not a folder",
+    "file exceeds 25 MiB": "The file is larger than 25 MiB",
+    "file cannot be read": "This file can't be read",
+    "files not supported on this device":
+      "Files are not supported on this device yet",
+    "files are not sent to a web browser":
+      "Files can't be sent to a web browser",
+    "device has no room for the file":
+      "The other device has no room for this file now. Save or remove files there, or wait a moment and send again.",
+    "device does not support files":
+      "The other device cannot receive files yet",
+    "sending took too long":
+      "Not sent within 60 seconds. The network may be slow or the other device is not answering.",
+    "file refused": "The other device refused this file",
+    "a save dialog is already open": "A save dialog is already open",
+    "file cannot be saved there":
+      "The file can't be saved there. Choose another place.",
+    "a file with the safe name already exists":
+      "A file with this safe name already exists. Choose another name.",
   },
   pairErrors: {
     "key store unavailable": "Pairing unavailable: can't open the key store",

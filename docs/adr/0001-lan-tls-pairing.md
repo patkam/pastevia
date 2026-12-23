@@ -96,14 +96,16 @@ listener), the other connects once. After TLS in pairing mode, with
 2. R to I `nonce { name, nonce: Nr }`.
 3. I to R `reveal { nonce: Ni }`; R checks the commit.
 4. Both show `code = (first 8 bytes of SHA-256("pastevia-pair-code-v1" || B || Ni || Nr), big-endian) mod 10^6` as six digits.
-5. Each user accepts or rejects; each side saves the pin before sending
-   `confirm { accepted }` and removes it again unless both accepted.
+5. Each user accepts or rejects; each side sends `confirm { accepted }` and
+   saves the pin only after both accepted.
 
-The pin is saved when the local user accepts, before the peer's decision
-arrives, and is removed unless both accept; until then (at most 60 s), or
-after a crash in that window, the device trusts a peer whose code its own
-user accepted. If the removal cannot be written, pairing reports a storage
-error rather than a rejection.
+Changed on 2026-12-22 (PV-32 N10). The pin used to be saved when the local
+user accepted and removed unless both accepted, so a crash or a failed write
+in between could leave a peer trusted that never confirmed. Now nothing is
+saved until both confirms are in. Before accepting, a side checks that its
+list can be written and rejects if it cannot. If the save still fails after
+both accepted, that side reports a storage error and trusts nobody, while the
+other side may keep the pin; pairing again repairs it.
 
 Frames are a big-endian `u16` length (at most 1024) and strict JSON. The
 arming expires after 2 minutes; the exchange must finish within 60 s of

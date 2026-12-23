@@ -66,7 +66,7 @@ Markdown.
       writing a temp file and calling `loadAllow`:
   - `TestLoadAllowAcceptsIdsNamesAndBlankLines`: lines
     `"<id1 upper case> laptop"`, `""`, `"<id2>"`, `"<id2>"` (duplicate),
-    with CRLF line ends and a leading `"﻿"` → map has exactly id1 and
+    with CRLF line ends and a leading `"\ufeff"` → map has exactly id1 and
     id2 (lowercase decoded).
   - `TestLoadAllowRefuses`: table, each case's error message contains the
     want text: short id on line 2 → `"line 2"`; non-hex 64 chars on line 1

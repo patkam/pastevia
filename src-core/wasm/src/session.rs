@@ -259,7 +259,15 @@ impl<R: Runtime> WebSession<R> {
         let mux = self.mux().ok_or("relay not connected")?;
         self.inner.nacks.borrow_mut().remove(&to.0);
         let tls = Tls::pinned(&self.inner.identity, self.inner.pins.clone());
-        let sent = text::send(&self.inner.rt, mux.dial(to), &self.inner.own_id, &tls, text).await;
+        let sent = text::send(
+            &self.inner.rt,
+            mux.dial(to),
+            to,
+            &self.inner.own_id,
+            &tls,
+            text,
+        )
+        .await;
         sent.map_err(|f| match f {
             Fail::Untrusted => "device not trusted",
             _ if self.inner.nacks.borrow_mut().remove(&to.0) == Some(1) => "device offline",

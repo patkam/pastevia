@@ -71,6 +71,10 @@ impl Peers {
         })
     }
 
+    pub fn check_writable(&self) -> Result<(), PeersError> {
+        self.change(|_| ())
+    }
+
     pub fn add(&self, peer: Peer) -> Result<(), PeersError> {
         if !valid_name(&peer.name) {
             return Err(PeersError::Invalid);
@@ -78,6 +82,17 @@ impl Peers {
         self.change(|list| {
             list.retain(|p| p.fingerprint != peer.fingerprint);
             list.push(peer);
+        })
+    }
+
+    pub fn replace(&self, peer: Peer) -> Result<bool, PeersError> {
+        self.change(|list| {
+            let at = list.iter().position(|p| p.fingerprint == peer.fingerprint);
+            if let Some(at) = at {
+                list.remove(at);
+                list.push(peer);
+            }
+            at.is_some()
         })
     }
 

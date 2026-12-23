@@ -9,7 +9,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "./App";
-import { PairingPanel, usePairing } from "./Pairing";
+import { PairedList, PairingPanel, usePairing } from "./Pairing";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 const invokeMock = vi.mocked(invoke);
@@ -24,6 +24,7 @@ beforeEach(() => {
     pairing_status: () => ({ state: "idle" }),
     list_incoming: () => [],
     list_images: () => [],
+    list_files: () => [],
     auto_sync_state: () => ({ on: false, paused: [] }),
     device_name: () => "PC-1",
     language: () => "th",
@@ -136,6 +137,33 @@ it("adds a device by IP", async () => {
   });
   expect(screen.getByLabelText("IP:พอร์ต")).toHaveValue("");
   expect(await screen.findByText("192.168.1.9:47321")).toBeInTheDocument();
+});
+
+it("removes a typed address but offers no remove for a found device", async () => {
+  const typed = {
+    id: "manual-192.168.1.9:47321",
+    addr: "192.168.1.9:47321",
+    manual: true,
+  };
+  const found = { id: "b".repeat(32), addr: "10.0.0.2:47321", manual: false };
+  handlers.list_devices = () => [typed, found];
+  handlers.remove_device = () => undefined;
+  const user = userEvent.setup();
+  render(<App />);
+  await go("อุปกรณ์");
+  const remove = await screen.findByRole("button", {
+    name: "ลบที่อยู่ 192.168.1.9:47321",
+  });
+  expect(
+    screen.queryByRole("button", { name: "ลบที่อยู่ 10.0.0.2:47321" }),
+  ).toBeNull();
+  handlers.list_devices = () => [found];
+  await user.click(remove);
+  expect(invokeMock).toHaveBeenCalledWith("remove_device", {
+    addr: "192.168.1.9:47321",
+  });
+  expect(await screen.findByText("ลบที่อยู่แล้ว")).toBeInTheDocument();
+  expect(screen.queryByText("192.168.1.9:47321")).toBeNull();
 });
 
 it("shows a Thai error for a bad IP", async () => {
@@ -290,10 +318,34 @@ describe("pairing", () => {
     await tick();
   }
 
+  it("keeps the focus where it is when pairing cannot start", async () => {
+    handlers.pairing_wait = reject("key store unavailable");
+    await setup();
+    const wait = screen.getByRole("button", { name: "รออุปกรณ์" });
+    wait.focus();
+    await click(wait);
+    await tick();
+    expect(wait).toHaveFocus();
+  });
+
+  it("does not pull the focus back after the user moved it", async () => {
+    await setup();
+    const wait = screen.getByRole("button", { name: "รออุปกรณ์" });
+    wait.focus();
+    fireEvent.click(wait);
+    const other = screen.getByRole("textbox", { name: "IP:พอร์ต" });
+    other.focus();
+    await tick();
+    expect(other).toHaveFocus();
+  });
+
   it("arms and shows the code", async () => {
     await setup();
-    await click(screen.getByRole("button", { name: "รออุปกรณ์" }));
+    const wait = screen.getByRole("button", { name: "รออุปกรณ์" });
+    wait.focus();
+    await click(wait);
     expect(invokeMock).toHaveBeenCalledWith("pairing_wait");
+    expect(screen.getByRole("heading", { name: "จับคู่อุปกรณ์" })).toHaveFocus();
     await tick();
     expect(screen.getByText("กำลังรออุปกรณ์อีกเครื่อง")).toBeInTheDocument();
     setStatus({ state: "code", code: "012345", peer: "PC-2" });
@@ -529,10 +581,13 @@ describe("pairing", () => {
     };
     await setup();
     await tick(0);
-    await click(screen.getByRole("button", { name: "ยกเลิกการจับคู่ PC-2" }));
+    const unpair = screen.getByRole("button", { name: "ยกเลิกการจับคู่ PC-2" });
+    unpair.focus();
+    await click(unpair);
     expect(invokeMock).toHaveBeenCalledWith("revoke_device", { id: ID });
     await tick(0);
     expect(screen.getByText("ยังไม่มีอุปกรณ์ที่จับคู่")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "อุปกรณ์ที่จับคู่แล้ว" })).toHaveFocus();
   });
 
   it("explains a revoke of a device that is gone", async () => {
@@ -697,6 +752,24 @@ describe("web pairing", () => {
       screen.queryByRole("button", { name: "จับคู่เว็บเบราว์เซอร์" }),
     ).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "รออุปกรณ์" })).toBeEnabled();
+  });
+
+  it("a typed address says nothing about a web peer", async () => {
+    const WEB = "fedcba9876543210fedcba9876543210";
+    handlers.list_paired = () => [
+      { id: ID, name: "PC-2", kind: "app" },
+      { id: WEB, name: "Laptop Chrome", kind: "web" },
+    ];
+    handlers.list_devices = () => [
+      { id: "manual-10.0.0.7:5000", addr: "10.0.0.7:5000", manual: true },
+    ];
+    render(<App />);
+    await tick(0);
+    const paired = screen.getByRole("region", { name: "อุปกรณ์ที่จับคู่แล้ว" });
+    const row = (name: string) =>
+      within(within(paired).getByText(name).closest("li") as HTMLElement);
+    expect(row("PC-2").getByText("ผ่าน IP ที่กรอก")).toBeInTheDocument();
+    expect(row("Laptop Chrome").getByText("ผ่าน relay")).toBeInTheDocument();
   });
 
   it("web peer shows its kind and gets no image button", async () => {
@@ -959,6 +1032,65 @@ describe("incoming texts", () => {
     expect(await within(section).findByRole("status")).toHaveTextContent(
       "คัดลอกแล้ว",
     );
+  });
+
+  describe("text longer than six lines", () => {
+    let lines = 0;
+    let resized = () => {};
+
+    beforeEach(() => {
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(callback: () => void) {
+            resized = callback;
+          }
+          observe() {}
+          disconnect() {}
+        },
+      );
+      vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(
+        () => Math.min(lines, 6) * 24,
+      );
+      vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(
+        () => lines * 24,
+      );
+      handlers.list_incoming = () => [{ id: 1, from: "PC-2", text: "long" }];
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    });
+
+    it("says how many lines are hidden and shows them", async () => {
+      lines = 9;
+      const user = userEvent.setup();
+      render(<App />);
+      const more = await screen.findByRole("button", {
+        name: "แสดงอีก 3 บรรทัด",
+      });
+      expect(more).toHaveAttribute("aria-expanded", "false");
+      expect(screen.getByText("long")).toHaveClass("line-clamp-6");
+      await user.click(more);
+      expect(screen.getByText("long")).not.toHaveClass("line-clamp-6");
+      const less = screen.getByRole("button", { name: "ย่อ" });
+      expect(less).toHaveAttribute("aria-expanded", "true");
+      await user.click(less);
+      expect(screen.getByText("long")).toHaveClass("line-clamp-6");
+    });
+
+    it("offers nothing when every line is visible, until a resize cuts it", async () => {
+      lines = 6;
+      render(<App />);
+      await screen.findByText("long");
+      expect(screen.queryByRole("button", { name: /บรรทัด/ })).toBeNull();
+      lines = 8;
+      act(() => resized());
+      expect(
+        screen.getByRole("button", { name: "แสดงอีก 2 บรรทัด" }),
+      ).toBeInTheDocument();
+    });
   });
 
   it("shows the empty incoming state", async () => {
@@ -1333,6 +1465,18 @@ describe("clipboard sync on open", () => {
     expect(syncCalls()).toBe(2);
   });
 
+  it("only receives where the clipboard is not sent by itself", async () => {
+    handlers.auto_sync_state = () => ({ on: true, paused: [] });
+    handlers.sync_clipboard_now = () => undefined;
+    render(<App autoSend={false} />);
+    const box = await screen.findByRole("checkbox", {
+      name: "Auto Sync (รับอย่างเดียว)",
+    });
+    await waitFor(() => expect(box).toBeChecked());
+    await show();
+    expect(syncCalls()).toBe(0);
+  });
+
   it("does not touch the clipboard while Auto Sync is off", async () => {
     render(<App />);
     await act(async () => {});
@@ -1633,6 +1777,7 @@ describe("history search and favorites", () => {
       expect(screen.queryByText("hello")).not.toBeInTheDocument(),
     );
     expect(screen.getByText("สวัสดีครับ")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "ข้อความเข้า" })).toHaveFocus();
   });
 
   it("stars an item", async () => {
@@ -1809,6 +1954,10 @@ describe("images", () => {
 
   it.each([
     ["image exceeds 10 MiB", "ภาพใหญ่เกิน 10 MiB"],
+    [
+      "device has no room for the image",
+      "อุปกรณ์ปลายทางไม่มีที่ว่างสำหรับภาพนี้ ให้ลบภาพที่ปลายทางก่อน",
+    ],
     ["unsupported image", "รองรับเฉพาะภาพ PNG หรือ JPEG"],
     ["device does not support images", "อุปกรณ์ปลายทางยังรับภาพไม่ได้"],
     ["images not supported on this device", "อุปกรณ์นี้ยังไม่รองรับภาพ"],
@@ -1861,6 +2010,7 @@ describe("images", () => {
         screen.queryByRole("img", { name: "ภาพจาก PC-2" }),
       ).not.toBeInTheDocument(),
     );
+    expect(screen.getByRole("heading", { name: "Pastevia" })).toHaveFocus();
   });
 
   it("explains a failed image copy", async () => {
@@ -1892,6 +2042,301 @@ describe("images", () => {
     await screen.findByText("ยังไม่มีข้อความเข้า");
     expect(
       screen.queryByRole("heading", { name: "ภาพที่ได้รับ (เฉพาะรอบนี้)" }),
+    ).not.toBeInTheDocument();
+  });
+});
+
+function Rows() {
+  return (
+    <PairedList
+      pairing={usePairing()}
+      online={new Set([ID])}
+      viaManual={false}
+      viaRelay={false}
+      paused={new Set()}
+      canSend
+      onSend={() => {}}
+      canSendImage
+      onSendImage={() => {}}
+    />
+  );
+}
+
+describe("formatted text", () => {
+  const WEB = "fedcba9876543210fedcba9876543210";
+  const NAME = "ส่งแบบคงรูปแบบจากคลิปบอร์ดไปยัง PC-2";
+  const RICH = {
+    id: 4,
+    from: "PC-2",
+    text: "bold link",
+    fav: false,
+    links: ["https://example.com/a", "https://example.org/b"],
+  };
+
+  async function online() {
+    handlers.list_paired = () => [
+      { id: ID, name: "PC-2" },
+      { id: WEB, name: "Chrome", kind: "web" },
+    ];
+    handlers.list_devices = () => [
+      { id: ID, addr: "192.168.1.5:47321", manual: false },
+      { id: WEB, addr: "192.168.1.6:47321", manual: false },
+    ];
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findAllByText("ออนไลน์");
+    return user;
+  }
+
+  const button = (name = NAME) => screen.getByRole("button", { name });
+
+  it("sends the clipboard with its format", async () => {
+    let finish = (_: boolean) => {};
+    handlers.send_rich = () =>
+      new Promise<boolean>((resolve) => {
+        finish = resolve;
+      });
+    const user = await online();
+    expect(button()).toHaveTextContent("คงรูปแบบ");
+    await user.click(button());
+    expect(invokeMock).toHaveBeenCalledWith("send_rich", { id: ID });
+    expect(button()).toBeDisabled();
+    await act(async () => finish(true));
+    expect(screen.getByRole("status")).toHaveTextContent(/^ส่งแล้ว$/);
+    expect(button()).toBeEnabled();
+  });
+
+  it("is disabled for a web browser", async () => {
+    await online();
+    expect(button("ส่งแบบคงรูปแบบจากคลิปบอร์ดไปยัง Chrome")).toBeDisabled();
+  });
+
+  it("is absent like the file button outside Windows", async () => {
+    handlers.list_paired = () => [{ id: ID, name: "PC-2" }];
+    render(<Rows />);
+    await screen.findByText("PC-2");
+    expect(screen.getAllByRole("button")).toHaveLength(2);
+  });
+
+  it("says when the format could not be kept", async () => {
+    handlers.send_rich = () => false;
+    const user = await online();
+    await user.click(button());
+    expect(
+      await screen.findByText("ส่งเป็นข้อความล้วน เพราะคงรูปแบบไม่ได้"),
+    ).toHaveRole("status");
+  });
+
+  it.each([
+    [
+      "formatted text is not sent to a web browser",
+      "ส่งแบบคงรูปแบบไปยังเว็บเบราว์เซอร์ไม่ได้",
+    ],
+    [
+      "device does not support formatted text",
+      "อุปกรณ์ปลายทางยังรับแบบคงรูปแบบไม่ได้ กดส่งแทนได้",
+    ],
+    [
+      "device has no room for the text",
+      "อุปกรณ์ปลายทางไม่มีที่ว่างสำหรับข้อความนี้ ให้ลบรายการที่ปลายทางก่อน",
+    ],
+    ["formatted text refused", "อุปกรณ์ปลายทางไม่รับรูปแบบนี้ กดส่งแทนได้"],
+  ])("explains %s", async (label, thai) => {
+    handlers.send_rich = reject(label);
+    const user = await online();
+    await user.click(button());
+    expect(await screen.findByRole("alert")).toHaveTextContent(thai);
+  });
+
+  it("lists every target as text and copies the item", async () => {
+    handlers.list_incoming = () => [RICH];
+    handlers.copy_incoming = () => undefined;
+    const user = userEvent.setup();
+    render(<App />);
+    expect(await screen.findByText("ลิงก์ 2 รายการ")).toBeInTheDocument();
+    for (const target of RICH.links) {
+      expect(screen.getByText(target)).toBeInTheDocument();
+    }
+    expect(screen.queryByRole("link")).toBeNull();
+    await user.click(button("คัดลอกข้อความจาก PC-2"));
+    expect(invokeMock).toHaveBeenCalledWith("copy_incoming", { id: 4 });
+    expect(invokeMock).not.toHaveBeenCalledWith(
+      "write_clipboard",
+      expect.anything(),
+    );
+    expect(await screen.findByText("คัดลอกแล้ว")).toBeInTheDocument();
+  });
+
+  it("copies an item that lost its format as plain text", async () => {
+    handlers.list_incoming = () => [{ ...RICH, links: null }];
+    handlers.write_clipboard = () => undefined;
+    const user = userEvent.setup();
+    render(<App />);
+    const copy = await screen.findByRole("button", {
+      name: "คัดลอกข้อความจาก PC-2",
+    });
+    expect(screen.queryByText(/^ลิงก์/)).toBeNull();
+    await user.click(copy);
+    expect(invokeMock).toHaveBeenCalledWith("write_clipboard", {
+      text: "bold link",
+    });
+  });
+
+  it("shows no link heading for formatted text without links", async () => {
+    handlers.list_incoming = () => [{ ...RICH, links: [] }];
+    render(<App />);
+    await screen.findByText("bold link");
+    expect(screen.queryByText(/^ลิงก์/)).toBeNull();
+  });
+});
+
+describe("files", () => {
+  const WEB = "fedcba9876543210fedcba9876543210";
+  const FILE = { id: 3, from: "PC-2", name: "report.pdf", size: 2048 };
+  const OTHER = { id: 4, from: "PC-3", name: "a.txt", size: 0 };
+  const HEADING = "ไฟล์ที่ได้รับ (เก็บไว้ 10 นาที)";
+
+  const button = (name: string) => screen.getByRole("button", { name });
+  const sendButton = (to = "PC-2") => button(`ส่งไฟล์จากคลิปบอร์ดไปยัง ${to}`);
+
+  async function online() {
+    handlers.list_paired = () => [
+      { id: ID, name: "PC-2" },
+      { id: WEB, name: "Chrome", kind: "web" },
+    ];
+    handlers.list_devices = () => [
+      { id: ID, addr: "192.168.1.5:47321", manual: false },
+      { id: WEB, addr: "192.168.1.6:47321", manual: false },
+    ];
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findAllByText("ออนไลน์");
+    return user;
+  }
+
+  async function listed(files = [FILE]) {
+    handlers.list_files = () => files;
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText(files[0].name);
+    return user;
+  }
+
+  it("sends the copied file and waits for it", async () => {
+    let finish = () => {};
+    handlers.send_file = () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    const user = await online();
+    expect(sendButton()).toHaveTextContent("ไฟล์");
+    await user.click(sendButton());
+    expect(invokeMock).toHaveBeenCalledWith("send_file", { id: ID });
+    expect(sendButton()).toBeDisabled();
+    await act(async () => finish());
+    expect(screen.getByRole("status")).toHaveTextContent(/^ส่งแล้ว$/);
+    expect(sendButton()).toBeEnabled();
+  });
+
+  it("is disabled for a web browser", async () => {
+    await online();
+    expect(sendButton("Chrome")).toBeDisabled();
+  });
+
+  it("is disabled for an unreachable device", async () => {
+    handlers.list_paired = () => [{ id: ID, name: "PC-2" }];
+    render(<App />);
+    await screen.findByText("ออฟไลน์");
+    expect(sendButton()).toBeDisabled();
+  });
+
+  it("explains a refused file", async () => {
+    handlers.send_file = reject("only one file can be sent");
+    const user = await online();
+    await user.click(sendButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "ส่งได้ครั้งละหนึ่งไฟล์ และส่งโฟลเดอร์ไม่ได้",
+    );
+  });
+
+  it("lists name, size and sender without a way to open", async () => {
+    await listed();
+    const section = screen.getByRole("region", { name: HEADING });
+    expect(section).toHaveTextContent("report.pdf");
+    expect(section).toHaveTextContent("2 KiB");
+    expect(section).toHaveTextContent("PC-2");
+    const names = within(section)
+      .getAllByRole("button")
+      .map((b) => b.getAttribute("aria-label"));
+    expect(names).toEqual(["บันทึกไฟล์ report.pdf", "ลบไฟล์ report.pdf"]);
+    expect(within(section).queryByRole("link")).not.toBeInTheDocument();
+  });
+
+  it("saves by id and says so after the file is gone", async () => {
+    let list = [FILE];
+    const user = await listed();
+    handlers.list_files = () => list;
+    handlers.save_file = () => {
+      list = [];
+      return true;
+    };
+    await user.click(button("บันทึกไฟล์ report.pdf"));
+    expect(invokeMock).toHaveBeenCalledWith("save_file", { id: 3 });
+    expect(await screen.findByText("บันทึก report.pdf แล้ว")).toHaveRole("status");
+    expect(screen.queryByText("report.pdf")).not.toBeInTheDocument();
+  });
+
+  it("disables every file button while the dialog is open", async () => {
+    let close = (_: boolean) => {};
+    handlers.save_file = () =>
+      new Promise<boolean>((resolve) => {
+        close = resolve;
+      });
+    const user = await listed([FILE, OTHER]);
+    await user.click(button("บันทึกไฟล์ report.pdf"));
+    for (const name of ["report.pdf", "a.txt"]) {
+      expect(button(`บันทึกไฟล์ ${name}`)).toBeDisabled();
+      expect(button(`ลบไฟล์ ${name}`)).toBeDisabled();
+    }
+    await act(async () => close(false));
+    expect(button("บันทึกไฟล์ report.pdf")).toBeEnabled();
+    expect(screen.queryByText(/^บันทึก .*แล้ว$/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("explains a failed save and keeps the file", async () => {
+    handlers.save_file = reject("a file with the safe name already exists");
+    const user = await listed();
+    await user.click(button("บันทึกไฟล์ report.pdf"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "มีไฟล์ชื่อที่ปลอดภัยนี้อยู่แล้ว เลือกชื่ออื่น",
+    );
+    expect(screen.getByText("report.pdf")).toBeInTheDocument();
+  });
+
+  it("deletes a file", async () => {
+    let list = [FILE];
+    const user = await listed();
+    handlers.list_files = () => list;
+    handlers.remove_file = () => {
+      list = [];
+    };
+    await user.click(button("ลบไฟล์ report.pdf"));
+    expect(invokeMock).toHaveBeenCalledWith("remove_file", { id: 3 });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("region", { name: HEADING }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole("heading", { name: "Pastevia" })).toHaveFocus();
+  });
+
+  it("shows nothing when the file list fails", async () => {
+    handlers.list_files = reject("boom");
+    render(<App />);
+    await screen.findByText("ยังไม่มีข้อความเข้า");
+    expect(
+      screen.queryByRole("region", { name: HEADING }),
     ).not.toBeInTheDocument();
   });
 });

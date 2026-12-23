@@ -8,4 +8,4 @@ pub mod room;
 pub mod tls;
 
 pub use ids::{StoreError, is_device_id, valid_name};
-pub use mime::{MAX_IMAGE_BYTES, Mime};
+pub use mime::{MAX_FILE_BYTES, MAX_IMAGE_BYTES, MAX_RICH_BYTES, Mime};

@@ -6,7 +6,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 import { configDefaults } from "vitest/config";
-import { webPairingFor } from "./src-app/platform.ts";
+import { autoSendFor, webPairingFor, windowsFor } from "./src-app/platform.ts";
 
 const host = process.env.TAURI_DEV_HOST;
 const tauriConf = JSON.parse(
@@ -20,6 +20,8 @@ export default defineConfig(() => ({
     __WEB_PAIRING__: JSON.stringify(
       webPairingFor(process.env.TAURI_ENV_PLATFORM),
     ),
+    __AUTO_SEND__: JSON.stringify(autoSendFor(process.env.TAURI_ENV_PLATFORM)),
+    __WINDOWS__: JSON.stringify(windowsFor(process.env.TAURI_ENV_PLATFORM)),
   },
   resolve: {
     alias: { "@": path.resolve(__dirname, "./src-app") },

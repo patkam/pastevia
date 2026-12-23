@@ -15,7 +15,7 @@ import (
 var (
 	logKeys    = map[string]bool{"time": true, "level": true, "msg": true, "addr": true, "peer": true, "peers": true, "reason": true, "device": true, "pin": true}
 	logMsgs    = map[string]bool{"listening": true, "connected": true, "hello": true, "closed": true, "rejected": true}
-	logReasons = map[string]bool{"bad-frame": true, "timeout": true, "replaced": true, "capacity": true, "ip-limit": true, "tls": true, "gone": true, "shutdown": true, "busy": true, "not-allowed": true, "room-abuse": true, "origin": true, "auth": true}
+	logReasons = map[string]bool{"bad-frame": true, "timeout": true, "replaced": true, "capacity": true, "ip-limit": true, "tls": true, "gone": true, "shutdown": true, "busy": true, "not-allowed": true, "room-abuse": true, "origin": true, "auth": true, "accept": true}
 	peerShape  = regexp.MustCompile(`^[0-9a-f]{8}$`)
 	fullShape  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )

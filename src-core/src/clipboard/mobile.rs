@@ -17,13 +17,24 @@ fn rejected(err: PluginInvokeError) -> ClipboardError {
     }
 }
 
-impl Clipboard for MobileClipboard {
-    fn read_text(&mut self) -> Result<String, ClipboardError> {
+impl MobileClipboard {
+    #[cfg(target_os = "android")]
+    pub fn read_for_sync(&self) -> Result<String, ClipboardError> {
+        self.read("readTextForSync")
+    }
+
+    fn read(&self, command: &str) -> Result<String, ClipboardError> {
         text_reply(
             self.0
-                .run_mobile_plugin::<serde_json::Value>("readText", ())
+                .run_mobile_plugin::<serde_json::Value>(command, ())
                 .map_err(rejected)?,
         )
+    }
+}
+
+impl Clipboard for MobileClipboard {
+    fn read_text(&mut self) -> Result<String, ClipboardError> {
+        self.read("readText")
     }
 
     fn write_text(&mut self, text: &str) -> Result<(), ClipboardError> {

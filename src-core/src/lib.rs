@@ -1,8 +1,12 @@
 pub mod autosync;
+pub mod budget;
 pub mod clipboard;
 pub mod commands;
 pub mod discovery;
+pub mod files;
 pub mod history;
+#[cfg(windows)]
+pub mod html;
 pub mod i18n;
 pub mod keystore;
 pub mod pair_link;
@@ -29,10 +33,14 @@ use discovery::{DEFAULT_PORT, Device, Discovery};
 use history::History;
 use i18n::Lang;
 use pairing_session::{PAIR_PORT, PairingSession, Status};
+use picture::Mime;
 use settings::SettingsStore;
 #[cfg(desktop)]
 use status::StatusInput;
-use sync::{HISTORY_FAILED, IMAGE_CAP, INBOX_CAP, ImageInfo, Images, Inbox, Incoming, Sink};
+use sync::{
+    Content, FileInfo, HISTORY_FAILED, IMAGE_CAP, INBOX_CAP, ImageInfo, Images, Inbox, Incoming,
+    Sink,
+};
 #[cfg(desktop)]
 use tauri::WindowEvent;
 #[cfg(desktop)]
@@ -62,7 +70,7 @@ const AUTO_SYNC_UNAVAILABLE: &str = "auto sync unavailable";
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 struct Watcher(Mutex<Option<watcher::PlatformWatcher>>);
 
-struct Outgoing(Arc<watch::Sender<Option<String>>>);
+type Outgoing = Arc<watch::Sender<Option<String>>>;
 
 #[cfg(target_os = "linux")]
 struct ClipboardOwner {
@@ -161,8 +169,21 @@ fn list_devices(state: State<Discovery>) -> Vec<Device> {
 }
 
 #[tauri::command]
-fn add_device(state: State<Discovery>, addr: String) -> Result<(), String> {
-    commands::add_to(&state.list, &addr)
+fn add_device(
+    state: State<Discovery>,
+    store: State<SettingsStore>,
+    addr: String,
+) -> Result<(), String> {
+    commands::add_manual(&state.list, &store, &addr)
+}
+
+#[tauri::command]
+fn remove_device(
+    state: State<Discovery>,
+    store: State<SettingsStore>,
+    addr: String,
+) -> Result<(), String> {
+    commands::remove_manual(&state.list, &store, &addr)
 }
 
 #[tauri::command]
@@ -191,23 +212,6 @@ fn pairing_qr(session: State<PairingSession>) -> Option<commands::QrImage> {
     session
         .qr_link()
         .and_then(|link| commands::qr_image(&link.to_uri()))
-}
-
-#[tauri::command]
-fn pairing_link(
-    trust: State<'_, TrustState>,
-    session: State<'_, PairingSession>,
-    name: State<'_, DeviceName>,
-    link: String,
-) -> Result<(), String> {
-    let t = trusted(&trust)?;
-    let link = pair_link::PairLink::parse(&link)?;
-    session.start_link(
-        link,
-        t.identity.clone(),
-        t.peers.clone(),
-        current_name(&name),
-    )
 }
 
 #[tauri::command]
@@ -324,28 +328,15 @@ fn image_clipboard(app: &AppHandle) -> Result<clipboard::MobileClipboard, String
     Ok(clipboard::MobileClipboard(app.state::<Bridge>().0.clone()))
 }
 
-#[tauri::command]
-async fn send_image(
-    app: AppHandle,
-    trust: State<'_, TrustState>,
-    discovery: State<'_, Discovery>,
-    last_good: State<'_, LastGood>,
-    relay: State<'_, Arc<RelayControl>>,
-    links: State<'_, Arc<RelayLinks>>,
-    id: String,
-) -> Result<(), String> {
+async fn send_content(app: &AppHandle, id: &str, content: Content<'_>) -> Result<(), String> {
+    let trust = app.state::<TrustState>();
     let t = trusted(&trust)?;
-    commands::image_target(&t.peers, &id)?;
-    let reader = app.clone();
-    let picture = tauri::async_runtime::spawn_blocking(move || {
-        commands::read_image_from(&mut image_clipboard(&reader)?)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    let devices = commands::list_from(&discovery.list);
-    let relay_on = relay.current().is_some();
+    let last_good = app.state::<LastGood>();
+    let links = app.state::<Arc<RelayLinks>>();
+    let devices = commands::list_from(&app.state::<Discovery>().list);
+    let relay_on = app.state::<Arc<RelayControl>>().current().is_some();
     let (fp, addrs) =
-        commands::send_candidates(&t.peers, &devices, &id, last_good.get(&id), relay_on)?;
+        commands::send_candidates(&t.peers, &devices, id, last_good.get(id), relay_on)?;
     let tls = Tls::pinned(&t.identity, t.peers.clone());
     let own_id = t.identity.device_id();
     let (lan_cfg, cfg) = (commands::lan_config(relay_on), Config::default());
@@ -353,13 +344,119 @@ async fn send_image(
     let route = commands::send_hybrid(
         &addrs,
         commands::IMAGE_SEND_LIMIT,
-        |a| sync::send_image_to(a, fp, &own_id, &tls, msg, &picture, &lan_cfg),
+        |a| sync::send_content_to(a, fp, &own_id, &tls, msg, content, &lan_cfg),
         relay_on
-            .then_some(|| sync::send_image_relay(&links, fp, &own_id, &tls, msg, &picture, &cfg)),
+            .then_some(|| sync::send_content_relay(&links, fp, &own_id, &tls, msg, content, &cfg)),
     )
     .await?;
-    remember(&last_good, &id, route);
+    remember(&last_good, id, route);
     Ok(())
+}
+
+#[tauri::command]
+async fn send_image(app: AppHandle, id: String) -> Result<(), String> {
+    commands::image_target(&trusted(&app.state::<TrustState>())?.peers, &id)?;
+    let reader = app.clone();
+    let picture = tauri::async_runtime::spawn_blocking(move || {
+        commands::read_image_from(&mut image_clipboard(&reader)?)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    send_content(&app, &id, Content::from(&picture)).await
+}
+
+#[tauri::command]
+async fn send_rich(app: AppHandle, id: String) -> Result<bool, String> {
+    commands::rich_target(&trusted(&app.state::<TrustState>())?.peers, &id)?;
+    let reader = app.clone();
+    let outgoing = tauri::async_runtime::spawn_blocking(move || {
+        commands::read_outgoing(&mut image_clipboard(&reader)?, commands::CONVERT_LIMIT)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    match outgoing {
+        commands::Outgoing::Rich(bytes) => {
+            let (mime, bytes) = (Mime::Rich, bytes.as_slice());
+            send_content(&app, &id, Content { mime, bytes }).await?;
+            Ok(true)
+        }
+        commands::Outgoing::Plain(text) => {
+            send_text(
+                app.state(),
+                app.state(),
+                app.state(),
+                app.state(),
+                app.state(),
+                id,
+                text,
+            )
+            .await?;
+            Ok(false)
+        }
+    }
+}
+
+#[tauri::command]
+async fn copy_incoming(
+    app: AppHandle,
+    inbox: State<'_, Arc<Inbox>>,
+    id: u64,
+) -> Result<(), String> {
+    let inbox = Arc::clone(&inbox);
+    tauri::async_runtime::spawn_blocking(move || {
+        commands::copy_item(&mut image_clipboard(&app)?, &inbox, id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn send_file(app: AppHandle, id: String) -> Result<(), String> {
+    commands::file_target(&trusted(&app.state::<TrustState>())?.peers, &id)?;
+    let reader = app.clone();
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        commands::read_file_from(&mut image_clipboard(&reader)?)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let (mime, bytes) = (Mime::File, bytes.as_slice());
+    send_content(&app, &id, Content { mime, bytes }).await
+}
+
+#[tauri::command]
+fn list_files(images: State<Arc<Images>>) -> Vec<FileInfo> {
+    images.files()
+}
+
+#[cfg(windows)]
+#[tauri::command]
+async fn save_file(
+    window: tauri::WebviewWindow,
+    images: State<'_, Arc<Images>>,
+    id: u64,
+) -> Result<bool, String> {
+    let images = Arc::clone(&images);
+    tauri::async_runtime::spawn_blocking(move || {
+        commands::save_with(&images, id, |name| {
+            rfd::FileDialog::new()
+                .set_file_name(name)
+                .set_parent(&window)
+                .save_file()
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+fn save_file() -> Result<bool, String> {
+    Err(files::NO_FILES_HERE.to_owned())
+}
+
+#[tauri::command]
+fn remove_file(images: State<Arc<Images>>, id: u64) -> Result<(), String> {
+    images.remove_file(id).map_err(str::to_owned)
 }
 
 #[tauri::command]
@@ -422,7 +519,7 @@ fn switch_auto_sync(app: &AppHandle, on: bool) -> Result<(), String> {
     if started {
         let (a, tx) = (
             Arc::clone(&autosync),
-            Arc::clone(&app.state::<Outgoing>().0),
+            Arc::clone(app.state::<Outgoing>().inner()),
         );
         match watcher::PlatformWatcher::start(move |text| {
             if a.outgoing(&text) {
@@ -562,22 +659,22 @@ fn favorite_incoming(inbox: State<Arc<Inbox>>, id: u64, on: bool) -> Result<(), 
     inbox.favorite(id, on).map_err(str::to_owned)
 }
 
-#[cfg(desktop)]
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 fn sync_clipboard_now() -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(mobile)]
+#[cfg(target_os = "android")]
 #[tauri::command]
 async fn sync_clipboard_now(app: AppHandle) -> Result<(), String> {
     let queued = commands::queue_outgoing(&app.state::<Arc<AutoSync>>(), || {
-        commands::read_from(&mut clipboard::MobileClipboard(
-            app.state::<Bridge>().0.clone(),
-        ))
+        clipboard::MobileClipboard(app.state::<Bridge>().0.clone())
+            .read_for_sync()
+            .map_err(|e| e.to_string())
     })?;
     if let Some(text) = queued {
-        app.state::<Outgoing>().0.send_replace(Some(text));
+        app.state::<Outgoing>().send_replace(Some(text));
     }
     Ok(())
 }
@@ -972,6 +1069,7 @@ pub fn run() {
                 .as_deref()
                 .map(settings::load)
                 .unwrap_or_default();
+            commands::restore_manual(&app.state::<Discovery>().list, &saved.manual);
             if let Ok(t) = &trust {
                 saved.paused = settings::paired_only(saved.paused, &t.peers);
             }
@@ -985,17 +1083,29 @@ pub fn run() {
             {
                 inbox.attach(h, !saved.history_off);
             }
+            tauri::async_runtime::spawn(sync::prune_history(Arc::clone(&inbox)));
             let autosync = Arc::new(AutoSync::new());
             for id in &saved.paused {
                 autosync.set_paused(id, true);
             }
             let images = Arc::new(Images::new(IMAGE_CAP));
             app.manage(Arc::clone(&images));
+            let current = Arc::clone(&autosync);
+            let peers = trust.as_ref().ok().map(|t| t.peers.clone());
+            let claim = move |id: &str, text: &str| {
+                let paired = peers
+                    .as_ref()
+                    .is_some_and(|p| commands::paired_id(p, id).is_ok());
+                if !paired {
+                    current.forget(id);
+                }
+                current.claim(id, text)
+            };
             let sink = Arc::new(Sink::new(
                 Arc::clone(&inbox),
                 images,
                 Arc::clone(&autosync),
-                sync::serial_writer(synced_writer(app.handle())),
+                sync::serial_writer(claim, synced_writer(app.handle())),
             ));
             let relay_control = Arc::new(RelayControl::new(saved.relay.clone()));
             let relay_links = Arc::new(RelayLinks::default());
@@ -1014,7 +1124,7 @@ pub fn run() {
             tauri::async_runtime::spawn(autosync::run_sender(rx, move |text| {
                 send_auto(handle.clone(), text)
             }));
-            app.manage(Outgoing(Arc::new(tx)));
+            app.manage::<Outgoing>(Arc::new(tx));
             app.manage(autosync);
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             app.manage(Watcher(Mutex::new(None)));
@@ -1059,13 +1169,13 @@ pub fn run() {
             write_clipboard,
             list_devices,
             add_device,
+            remove_device,
             pairing_wait,
             pairing_connect,
             pairing_status,
             pairing_answer,
             pairing_cancel,
             pairing_qr,
-            pairing_link,
             pairing_web,
             list_paired,
             revoke_device,
@@ -1093,7 +1203,13 @@ pub fn run() {
             list_images,
             image_preview,
             copy_image,
-            remove_image
+            remove_image,
+            send_rich,
+            copy_incoming,
+            send_file,
+            list_files,
+            save_file,
+            remove_file
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -1208,6 +1324,24 @@ mod close_to_tray_tests {
         let run = run_code();
         assert!(!run.contains("Closing the window keeps the app running"));
         assert!(run.contains("api.prevent_close();"));
+    }
+}
+
+#[cfg(test)]
+mod ios_auto_send_tests {
+    fn compact(src: &str) -> String {
+        src.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+
+    #[test]
+    fn only_android_reads_the_clipboard_without_a_tap() {
+        let lib = compact(include_str!("lib.rs"));
+        let mobile = compact(include_str!("clipboard/mobile.rs"));
+        let reader = "asyncfnsync_clipboard_now(app:AppHandle)";
+        let android = "#[cfg(target_os=\"android\")]";
+        assert_eq!(lib.matches(&format!("{reader}->")).count(), 1);
+        assert!(lib.contains(&format!("{android}#[tauri::command]{reader}->")));
+        assert!(mobile.contains(&format!("{android}pubfnread_for_sync(")));
     }
 }
 

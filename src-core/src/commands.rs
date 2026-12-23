@@ -1,9 +1,11 @@
 use crate::autosync::AutoSync;
 use crate::clipboard::{Clipboard, ClipboardError};
 use crate::discovery::{Device, DeviceList, is_device_id, parse_manual};
+use crate::files;
 use crate::keystore::{SecretStore, load_or_create};
 use crate::picture::Picture;
-use crate::sync::Images;
+use crate::settings::SettingsStore;
+use crate::sync::{Images, Inbox, NO_ITEM, NO_RICH_TEXT};
 use crate::transport::{Config, Fingerprint, Identity, Kind, Peer, Peers};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -31,6 +33,81 @@ pub fn read_image_from(cb: &mut impl Clipboard) -> Result<Picture, String> {
 pub fn write_image_to(cb: &mut impl Clipboard, images: &Images, id: u64) -> Result<(), String> {
     let picture = images.get(id).map_err(str::to_owned)?;
     cb.write_image(&picture).map_err(|e| e.to_string())
+}
+
+pub fn read_file_from(cb: &mut impl Clipboard) -> Result<Vec<u8>, String> {
+    let files = cb.read_files().map_err(|e| match e {
+        ClipboardError::Empty => files::NO_FILE.to_owned(),
+        ClipboardError::NotSupported => files::NO_FILES_HERE.to_owned(),
+        e => e.to_string(),
+    })?;
+    files::read_one(&files, pastevia_proto::MAX_FILE_BYTES).map_err(str::to_owned)
+}
+
+#[cfg(windows)]
+pub fn save_with(
+    images: &Arc<Images>,
+    id: u64,
+    ask: impl FnOnce(&str) -> Option<PathBuf>,
+) -> Result<bool, String> {
+    let saving = images.begin_save(id)?;
+    let Some(path) = ask(&saving.name().replace('%', "_")) else {
+        return Ok(false);
+    };
+    files::write_saved(&path, saving.content())?;
+    saving.done();
+    Ok(true)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outgoing {
+    Rich(Vec<u8>),
+    Plain(String),
+}
+
+pub const CONVERT_LIMIT: Duration = Duration::from_secs(5);
+
+pub fn outgoing_with(
+    cb: &mut impl Clipboard,
+    limit: Duration,
+    convert: impl FnOnce(&str) -> Option<Vec<u8>> + Send + 'static,
+) -> Result<Outgoing, String> {
+    let plain = read_from(cb);
+    let rich = match cb.read_html() {
+        Ok(html) => {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || tx.send(convert(&html)));
+            rx.recv_timeout(limit).ok().flatten()
+        }
+        Err(ClipboardError::Empty) => None,
+        Err(ClipboardError::NotSupported) => return Err(NO_RICH_TEXT.to_owned()),
+        Err(e) => return Err(e.to_string()),
+    };
+    match rich {
+        Some(bytes) => Ok(Outgoing::Rich(bytes)),
+        None => plain.map(Outgoing::Plain),
+    }
+}
+
+pub fn read_outgoing(cb: &mut impl Clipboard, limit: Duration) -> Result<Outgoing, String> {
+    #[cfg(windows)]
+    let convert = crate::html::convert;
+    #[cfg(not(windows))]
+    let convert = |_: &str| None;
+    outgoing_with(cb, limit, convert)
+}
+
+pub fn copy_item(cb: &mut impl Clipboard, inbox: &Inbox, id: u64) -> Result<(), String> {
+    let Some(rich) = inbox.rich(id).map_err(str::to_owned)? else {
+        let item = inbox.list().into_iter().find(|i| i.id == id);
+        return write_to(cb, &item.ok_or(NO_ITEM)?.text);
+    };
+    let html = rich.html.as_deref().ok_or(ClipboardError::NotSupported);
+    match html.and_then(|html| cb.write_html(html, &rich.text)) {
+        Err(ClipboardError::NotSupported) => cb.write_text(&rich.text),
+        written => written,
+    }
+    .map_err(|e| e.to_string())
 }
 
 pub fn preview_of(images: &Images, id: u64) -> Result<String, String> {
@@ -63,6 +140,41 @@ pub fn list_from(list: &Mutex<DeviceList>) -> Vec<Device> {
 pub fn add_to(list: &Mutex<DeviceList>, input: &str) -> Result<(), String> {
     let addr = parse_manual(input).map_err(|e| e.to_string())?;
     lock(list).add_manual(addr).map_err(|e| e.to_string())
+}
+
+fn save_manual(list: &Mutex<DeviceList>, store: &SettingsStore) -> Result<(), String> {
+    store.update(|s| {
+        s.manual = list_from(list)
+            .into_iter()
+            .filter(|d| d.manual)
+            .map(|d| d.addr)
+            .collect();
+    })
+}
+
+pub fn add_manual(
+    list: &Mutex<DeviceList>,
+    store: &SettingsStore,
+    input: &str,
+) -> Result<(), String> {
+    add_to(list, input)?;
+    save_manual(list, store)
+}
+
+pub fn remove_manual(
+    list: &Mutex<DeviceList>,
+    store: &SettingsStore,
+    input: &str,
+) -> Result<(), String> {
+    let addr = parse_manual(input).map_err(|e| e.to_string())?;
+    lock(list).remove_manual(addr);
+    save_manual(list, store)
+}
+
+pub fn restore_manual(list: &Mutex<DeviceList>, saved: &[String]) {
+    for addr in saved {
+        let _ = add_to(list, addr);
+    }
 }
 
 pub struct Trust {
@@ -116,11 +228,23 @@ fn find_paired(peers: &Peers, id: &str) -> Result<Peer, String> {
         .ok_or_else(|| "device not paired".to_owned())
 }
 
-pub fn image_target(peers: &Peers, id: &str) -> Result<(), String> {
+fn app_target(peers: &Peers, id: &str, refusal: &str) -> Result<(), String> {
     match find_paired(peers, id)?.kind {
-        Kind::Web => Err("images are not sent to a web browser".to_owned()),
+        Kind::Web => Err(refusal.to_owned()),
         Kind::App => Ok(()),
     }
+}
+
+pub fn image_target(peers: &Peers, id: &str) -> Result<(), String> {
+    app_target(peers, id, "images are not sent to a web browser")
+}
+
+pub fn rich_target(peers: &Peers, id: &str) -> Result<(), String> {
+    app_target(peers, id, "formatted text is not sent to a web browser")
+}
+
+pub fn file_target(peers: &Peers, id: &str) -> Result<(), String> {
+    app_target(peers, id, "files are not sent to a web browser")
 }
 
 pub fn paired_id(peers: &Peers, id: &str) -> Result<(), String> {
@@ -204,11 +328,17 @@ pub fn lan_config(relay_on: bool) -> Config {
         Config::default()
     }
 }
-pub const FINAL: [&str; 4] = [
+pub const FINAL: [&str; 10] = [
     "text exceeds 64 KiB",
-    "image exceeds 10 MiB",
+    "device has no room for the image",
     "unsupported image",
     "device does not support images",
+    "device has no room for the text",
+    NO_RICH_TEXT,
+    "formatted text refused",
+    "device has no room for the file",
+    "device does not support files",
+    "file refused",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -221,6 +351,14 @@ pub enum Route {
 pub enum RelayTry {
     Retry,
     Final(&'static str),
+}
+
+fn limit_label(limit: Duration) -> &'static str {
+    if limit == IMAGE_SEND_LIMIT {
+        "sending took too long"
+    } else {
+        "device offline"
+    }
 }
 
 pub async fn send_hybrid<L, LF, R, RF>(
@@ -240,7 +378,8 @@ where
         for addr in addrs {
             match lan(*addr).await {
                 Ok(()) => return Ok(Route::Lan(*addr)),
-                Err("device offline" | "device not trusted") => {}
+                Err("device offline") => {}
+                Err(e @ "device not trusted") => last = e,
                 Err(e) if FINAL.contains(&e) || relay.is_none() => return Err(e.to_owned()),
                 Err(e) => last = e,
             }
@@ -251,6 +390,7 @@ where
         for _ in 0..RELAY_TRIES {
             match relay().await {
                 Ok(()) => return Ok(Route::Relay),
+                Err(RelayTry::Final("device offline")) if last == "device not trusted" => break,
                 Err(RelayTry::Final(e)) => return Err(e.to_owned()),
                 Err(RelayTry::Retry) => {}
             }
@@ -259,7 +399,7 @@ where
     };
     tokio::time::timeout(limit, attempts)
         .await
-        .unwrap_or_else(|_| Err("device offline".to_owned()))
+        .unwrap_or_else(|_| Err(limit_label(limit).to_owned()))
 }
 
 #[derive(PartialEq, Eq, serde::Serialize)]
@@ -336,6 +476,73 @@ mod tests {
         let list = Mutex::new(DeviceList::new("a".repeat(32)));
         assert_eq!(add_to(&list, "nope"), Err("invalid address".to_owned()));
         assert!(list_from(&list).is_empty());
+    }
+
+    fn empty_list() -> Mutex<DeviceList> {
+        Mutex::new(DeviceList::new("a".repeat(32)))
+    }
+
+    fn settings_file() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("manual-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("settings.json")
+    }
+
+    fn after_restart(path: &std::path::Path) -> Vec<String> {
+        let list = empty_list();
+        restore_manual(&list, &crate::settings::load(path).manual);
+        list_from(&list).into_iter().map(|d| d.addr).collect()
+    }
+
+    #[test]
+    fn typed_addresses_survive_a_restart_until_removed() {
+        let path = settings_file();
+        let store = SettingsStore::new(Some(path.clone()), Default::default());
+        let list = empty_list();
+        list.lock()
+            .unwrap()
+            .found(&"b".repeat(32), "10.0.0.9:47321".parse().unwrap());
+        add_manual(&list, &store, "192.168.1.5").unwrap();
+        add_manual(&list, &store, "[fe80::1]:5000").unwrap();
+        assert_eq!(
+            after_restart(&path),
+            ["192.168.1.5:47321", "[fe80::1]:5000"]
+        );
+
+        remove_manual(&list, &store, "192.168.1.5:47321").unwrap();
+        assert_eq!(after_restart(&path), ["[fe80::1]:5000"]);
+        remove_manual(&list, &store, "10.0.0.9:47321").unwrap();
+        assert_eq!(list_from(&list).len(), 2);
+    }
+
+    #[test]
+    fn refused_address_is_not_saved() {
+        let path = settings_file();
+        let store = SettingsStore::new(Some(path.clone()), Default::default());
+        let bad = Err("invalid address".to_owned());
+        assert_eq!(add_manual(&empty_list(), &store, "nope"), bad);
+        assert_eq!(remove_manual(&empty_list(), &store, "nope"), bad);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn unsaved_address_works_until_exit_and_says_so() {
+        let list = empty_list();
+        let store = SettingsStore::new(None, Default::default());
+        assert_eq!(
+            add_manual(&list, &store, "192.168.1.5"),
+            Err(crate::settings::NOT_SAVED.to_owned())
+        );
+        assert_eq!(list_from(&list).len(), 1);
+    }
+
+    #[test]
+    fn restore_skips_bad_and_surplus_addresses() {
+        let list = empty_list();
+        let mut saved = vec!["nope".to_owned(), "0.0.0.0:1".to_owned()];
+        saved.extend((1..=20).map(|n| format!("10.0.0.{n}:47321")));
+        restore_manual(&list, &saved);
+        assert_eq!(list_from(&list).len(), crate::discovery::MAX_MANUAL);
     }
 
     #[test]
@@ -878,9 +1085,25 @@ b"
     }
 
     #[tokio::test]
+    async fn send_hybrid_reports_a_refusal_over_offline() {
+        let addrs = [sa("10.0.0.1:1"), sa("10.0.0.2:2")];
+        let refused = || scripted(vec![Err("device not trusted"), Err("device offline")]).1;
+        let expected = Err("device not trusted".to_owned());
+        assert_eq!(
+            send_hybrid(&addrs, SEND_LIMIT, refused(), NO_RELAY).await,
+            expected
+        );
+        let (_, relay) = relay_script(vec![Err(RelayTry::Final("device offline"))]);
+        assert_eq!(
+            send_hybrid(&addrs, SEND_LIMIT, refused(), Some(relay)).await,
+            expected
+        );
+    }
+
+    #[tokio::test]
     async fn send_hybrid_is_offline_when_no_address_reaches_the_device() {
         let addrs = [sa("10.0.0.1:1"), sa("10.0.0.2:2")];
-        let (_, send) = scripted(vec![Err("device offline"), Err("device not trusted")]);
+        let (_, send) = scripted(vec![Err("device offline"), Err("device offline")]);
         assert_eq!(
             send_hybrid(&addrs, SEND_LIMIT, send, NO_RELAY).await,
             Err("device offline".to_owned())
@@ -1011,7 +1234,6 @@ b"
             "pairing-answer",
             "pairing-cancel",
             "pairing-qr",
-            "pairing-link",
             "pairing-web",
             "list-paired",
             "revoke-device",
@@ -1035,6 +1257,12 @@ b"
             "image-preview",
             "copy-image",
             "remove-image",
+            "send-rich",
+            "copy-incoming",
+            "send-file",
+            "list-files",
+            "save-file",
+            "remove-file",
         ] {
             assert!(cap.contains(&format!("\"allow-{cmd}\"")), "{cmd}");
         }
@@ -1089,7 +1317,7 @@ b"
     }
 
     use crate::picture::Picture;
-    use crate::sync::{IMAGE_CAP, Images};
+    use crate::sync::IMAGE_CAP;
 
     fn pic() -> Picture {
         Picture::from_rgba(1, 1, &[1, 2, 3, 255]).unwrap()
@@ -1109,7 +1337,8 @@ b"
     #[test]
     fn write_image_to_writes_stored_picture() {
         let images = Images::new(IMAGE_CAP);
-        images.push("PC".into(), pic());
+        let charge = crate::budget::fresh(1).unwrap();
+        images.push(Fingerprint([1; 32]), "PC".into(), pic(), charge);
         let mut cb = MemoryClipboard::default();
         assert_eq!(
             write_image_to(&mut cb, &images, 9),
@@ -1123,7 +1352,8 @@ b"
     fn preview_is_a_data_url() {
         use base64::Engine;
         let images = Images::new(IMAGE_CAP);
-        images.push("PC".into(), pic());
+        let charge = crate::budget::fresh(1).unwrap();
+        images.push(Fingerprint([1; 32]), "PC".into(), pic(), charge);
         let url = preview_of(&images, 1).unwrap();
         let data = url.strip_prefix("data:image/png;base64,").unwrap();
         let bytes = base64::engine::general_purpose::STANDARD
@@ -1131,5 +1361,330 @@ b"
             .unwrap();
         assert_eq!(bytes, pic().bytes);
         assert_eq!(preview_of(&images, 2), Err("item not found".to_owned()));
+    }
+
+    #[test]
+    fn web_peers_get_no_rich_text_or_files() {
+        let peers = Peers::load(temp_peers()).unwrap();
+        let app = paired(&peers);
+        let web = web_paired(&peers);
+        assert_eq!(rich_target(&peers, &app.fingerprint.device_id()), Ok(()));
+        assert_eq!(
+            rich_target(&peers, &web.fingerprint.device_id()),
+            Err("formatted text is not sent to a web browser".to_owned())
+        );
+        assert_eq!(file_target(&peers, &app.fingerprint.device_id()), Ok(()));
+        assert_eq!(
+            file_target(&peers, &web.fingerprint.device_id()),
+            Err("files are not sent to a web browser".to_owned())
+        );
+    }
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    fn copied(html: &str) -> MemoryClipboard {
+        let mut cb = MemoryClipboard::default();
+        cb.write_html(html, "plain").unwrap();
+        cb
+    }
+
+    #[test]
+    fn outgoing_falls_back_to_plain_text() {
+        let plain = Ok(Outgoing::Plain("plain".into()));
+        let mut cb = MemoryClipboard::default();
+        cb.write_text("plain").unwrap();
+        let never = |_: &str| panic!("converted without html");
+        assert_eq!(outgoing_with(&mut cb, SECOND, never), plain);
+        let mut cb = copied("<b>a</b>");
+        assert_eq!(outgoing_with(&mut cb, SECOND, |_| None), plain);
+        let (_open, wait) = std::sync::mpsc::channel::<()>();
+        let slow = move |_: &str| {
+            let _ = wait.recv();
+            Some(vec![1])
+        };
+        let short = Duration::from_millis(50);
+        assert_eq!(outgoing_with(&mut cb, short, slow), plain);
+        let mut empty = MemoryClipboard::default();
+        assert!(outgoing_with(&mut empty, SECOND, |_| None).is_err());
+    }
+
+    #[test]
+    fn outgoing_carries_the_converted_html() {
+        let mut cb = copied("<b>a</b>");
+        let echo = |html: &str| Some(html.as_bytes().to_vec());
+        let sent = outgoing_with(&mut cb, SECOND, echo);
+        assert_eq!(sent, Ok(Outgoing::Rich(b"<b>a</b>".to_vec())));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn clipboard_html_becomes_the_wire_form() {
+        let mut cb = copied("<p><b>a</b></p>");
+        let Ok(Outgoing::Rich(bytes)) = read_outgoing(&mut cb, CONVERT_LIMIT) else {
+            panic!("not converted");
+        };
+        let doc = pastevia_rich::parse(&bytes).unwrap();
+        assert_eq!(doc.html().as_deref(), Some("<p><b>a</b></p>"));
+        let mut cb = copied(&"a".repeat(1024 * 1024 + 1));
+        let plain = Ok(Outgoing::Plain("plain".into()));
+        assert_eq!(read_outgoing(&mut cb, CONVERT_LIMIT), plain);
+    }
+
+    #[derive(Default)]
+    struct TextOnly(String);
+
+    impl Clipboard for TextOnly {
+        fn read_text(&mut self) -> Result<String, ClipboardError> {
+            Ok(self.0.clone())
+        }
+
+        fn write_text(&mut self, text: &str) -> Result<(), ClipboardError> {
+            self.0 = text.to_owned();
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn sending_needs_html_support() {
+        let none = |_: &str| None;
+        assert_eq!(
+            outgoing_with(&mut TextOnly("a".into()), SECOND, none),
+            Err("device does not support formatted text".to_owned())
+        );
+    }
+
+    fn inbox_with(text: &str) -> crate::sync::Inbox {
+        let run = pastevia_rich::Run {
+            text: text.to_owned(),
+            b: true,
+            ..Default::default()
+        };
+        let kind = pastevia_rich::Kind::P;
+        let block = pastevia_rich::Block {
+            kind,
+            runs: vec![run],
+        };
+        let doc = pastevia_rich::parse(&pastevia_rich::encode(vec![block]).unwrap()).unwrap();
+        let inbox = crate::sync::Inbox::new(5);
+        inbox.push_doc("pc", "PC", &doc, crate::budget::fresh(1).unwrap());
+        inbox.push("pc", "PC".into(), "plain".into());
+        inbox
+    }
+
+    #[test]
+    fn copy_writes_html_and_text() {
+        let long = "a".repeat(100_000);
+        let mut cb = MemoryClipboard::default();
+        assert_eq!(copy_item(&mut cb, &inbox_with(&long), 1), Ok(()));
+        assert_eq!(cb.read_html(), Ok(format!("<p><b>{long}</b></p>")));
+        assert_eq!(cb.read_text(), Ok(long));
+    }
+
+    #[test]
+    fn copy_without_html_support_writes_text() {
+        let mut cb = TextOnly::default();
+        assert_eq!(copy_item(&mut cb, &inbox_with("a"), 1), Ok(()));
+        assert_eq!(cb.0, "a");
+        let past_html_limit = "'".repeat(250_000);
+        let mut cb = MemoryClipboard::default();
+        assert_eq!(copy_item(&mut cb, &inbox_with(&past_html_limit), 1), Ok(()));
+        assert_eq!(cb.read_text(), Ok(past_html_limit));
+    }
+
+    #[test]
+    fn copy_of_a_plain_item_writes_text() {
+        let mut cb = MemoryClipboard::default();
+        assert_eq!(copy_item(&mut cb, &inbox_with("a"), 2), Ok(()));
+        assert_eq!(cb.read_text(), Ok("plain".to_owned()));
+        assert_eq!(cb.read_html(), Err(ClipboardError::Empty));
+    }
+
+    #[test]
+    fn copy_of_a_missing_item_is_an_error() {
+        let mut cb = MemoryClipboard::default();
+        let missing = copy_item(&mut cb, &inbox_with("a"), 9);
+        assert_eq!(missing, Err("item not found".to_owned()));
+        assert_eq!(cb.read_text(), Err(ClipboardError::Empty));
+    }
+
+    struct CopiedAgain(MemoryClipboard);
+
+    impl Clipboard for CopiedAgain {
+        fn read_text(&mut self) -> Result<String, ClipboardError> {
+            self.0.read_text()
+        }
+        fn write_text(&mut self, text: &str) -> Result<(), ClipboardError> {
+            self.0.write_text(text)
+        }
+        fn read_html(&mut self) -> Result<String, ClipboardError> {
+            let html = self.0.read_html();
+            self.0.write_text("copied later")?;
+            html
+        }
+    }
+
+    #[test]
+    fn fallback_sends_the_text_from_the_press() {
+        let mut cb = CopiedAgain(copied("<b>a</b>"));
+        let sent = outgoing_with(&mut cb, SECOND, |_| None);
+        assert_eq!(sent, Ok(Outgoing::Plain("plain".into())));
+    }
+
+    fn folder() -> PathBuf {
+        let d = std::env::temp_dir().join(format!("pastevia-file-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn with_files(files: Vec<PathBuf>) -> MemoryClipboard {
+        let mut cb = MemoryClipboard::default();
+        cb.files = files;
+        cb
+    }
+
+    #[test]
+    fn reads_one_file() {
+        let d = folder();
+        for content in ["hello", ""] {
+            let path = d.join("รายงาน.txt");
+            std::fs::write(&path, content).unwrap();
+            let bytes = read_file_from(&mut with_files(vec![path])).unwrap();
+            let file = crate::files::ReceivedFile::unpack(bytes).unwrap();
+            assert_eq!(file.name, "รายงาน.txt");
+            assert_eq!(file.content(), content.as_bytes());
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn refuses_other_selections() {
+        let d = folder();
+        let path = d.join("a.txt");
+        std::fs::write(&path, "hello").unwrap();
+        let read = |files: Vec<PathBuf>| read_file_from(&mut with_files(files)).unwrap_err();
+        assert_eq!(read(vec![]), "clipboard has no file");
+        assert_eq!(
+            read(vec![path.clone(), path.clone()]),
+            "only one file can be sent"
+        );
+        assert_eq!(read(vec![d.clone()]), "only one file can be sent");
+        assert_eq!(read(vec![d.join("missing")]), "file cannot be read");
+        assert_eq!(
+            read_file_from(&mut TextOnly(String::new())),
+            Err("files not supported on this device".to_owned())
+        );
+        let packed = 1 + "a.txt".len() + "hello".len();
+        let one = [path];
+        assert_eq!(
+            crate::files::read_one(&one, packed).map(|b| b.len()),
+            Ok(packed)
+        );
+        assert_eq!(
+            crate::files::read_one(&one, packed - 1),
+            Err("file exceeds 25 MiB")
+        );
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn only_a_clipboard_error_is_passed_on() {
+        struct Busy;
+        impl Clipboard for Busy {
+            fn read_text(&mut self) -> Result<String, ClipboardError> {
+                Err(ClipboardError::Empty)
+            }
+            fn write_text(&mut self, _: &str) -> Result<(), ClipboardError> {
+                Ok(())
+            }
+            fn read_files(&mut self) -> Result<Vec<PathBuf>, ClipboardError> {
+                Err(ClipboardError::Unavailable("occupied"))
+            }
+        }
+        assert_eq!(
+            read_file_from(&mut Busy),
+            Err("clipboard unavailable: occupied".to_owned())
+        );
+    }
+
+    #[cfg(windows)]
+    fn held_file(name: &str) -> Arc<Images> {
+        let images = Arc::new(Images::new(crate::sync::IMAGE_CAP));
+        let budget = Arc::new(crate::budget::Budget::default());
+        let from = Fingerprint([1; 32]);
+        let charge = budget.charge_file(from, 1).unwrap();
+        let packed = files::pack(name, b"hello");
+        let file = files::ReceivedFile::unpack(packed).unwrap();
+        images.push_file(from, "PC".into(), file, charge);
+        images
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn save_writes_once_and_drops() {
+        let (d, images) = (folder(), held_file("a.url"));
+        let saved = save_with(&images, 1, |name| {
+            assert_eq!(name, "a.url.txt");
+            Some(d.join(name))
+        });
+        assert_eq!(saved, Ok(true));
+        assert_eq!(std::fs::read(d.join("a.url.txt")).unwrap(), b"hello");
+        assert!(images.files().is_empty());
+        let again = save_with(&images, 1, |_| panic!("asked again"));
+        assert_eq!(again, Err(crate::sync::NO_ITEM.to_owned()));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn suggested_name_has_no_environment_variable() {
+        let images = held_file("%APPDATA%.txt");
+        let ask = |name: &str| {
+            assert_eq!(name, "_APPDATA_.txt");
+            None
+        };
+        assert_eq!(save_with(&images, 1, ask), Ok(false));
+        assert_eq!(images.files()[0].name, "%APPDATA%.txt");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_content_send_does_not_claim_the_device_is_offline() {
+        let addrs = [sa("10.0.0.1:1")];
+        let slow = |_| std::future::pending();
+        let sent = send_hybrid(&addrs, IMAGE_SEND_LIMIT, slow, NO_RELAY).await;
+        assert_eq!(sent, Err("sending took too long".to_owned()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cancelled_save_writes_nothing() {
+        let images = held_file("a.txt");
+        assert_eq!(save_with(&images, 1, |_| None), Ok(false));
+        assert_eq!(images.files().len(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_save_keeps_the_file() {
+        let (d, images) = (folder(), held_file("a.txt"));
+        let missing = |name: &str| Some(d.join("missing").join(name));
+        assert_eq!(
+            save_with(&images, 1, missing),
+            Err(files::NOT_SAVED.to_owned())
+        );
+        assert_eq!(images.files().len(), 1);
+        assert_eq!(save_with(&images, 1, |name| Some(d.join(name))), Ok(true));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn save_while_open_is_busy() {
+        let images = held_file("a.txt");
+        let first = save_with(&images, 1, |_| {
+            let second = save_with(&images, 1, |_| panic!("two dialogs"));
+            assert_eq!(second, Err(crate::sync::SAVE_BUSY.to_owned()));
+            None
+        });
+        assert_eq!(first, Ok(false));
     }
 }

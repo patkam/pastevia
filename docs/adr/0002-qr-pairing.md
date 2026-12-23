@@ -75,9 +75,13 @@ On the QR path a MITM has no guess to make; an attacker without `s` has a
 ## Scanning on iOS
 
 The iPhone Camera app opens the `pastevia://pair` link, and the app hands it
-to the core command `pairing_link`. Registering the URL scheme and receiving
-the link on iOS is later work: iOS CI is blocked by GitHub billing, so no
-iOS change can be built now. The core command and its tests ship first.
+to the core. Registering the URL scheme and receiving the link on iOS is later
+work: iOS CI is blocked by GitHub billing, so no iOS change can be built now.
+The link parser and `PairingSession::start_link` ship first, with their tests.
+
+The Tauri command `pairing_link` was removed on 2026-12-22 (PV-32, N16),
+because no screen called it and every allowed command is attack surface. The
+iOS work adds it back together with its caller.
 
 ## Amendment (PV-30): pairing a web browser through a relay room
 

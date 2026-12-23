@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Settings } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { HistorySetting, ImageList, IncomingList } from "./Incoming";
+import { FileList, HistorySetting, ImageList, IncomingList } from "./Incoming";
 import {
   explain,
   type Key,
@@ -31,7 +31,7 @@ type AutoSyncState = { on: boolean; paused: string[] };
 
 type View = "send" | "devices" | "settings";
 
-function App() {
+function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
   const [lang, setLang] = useState<Lang>(() => systemLang(navigator.language));
   const m = MESSAGES[lang];
   const [text, setText] = useState("");
@@ -118,7 +118,7 @@ function App() {
   }, [refresh]);
 
   useEffect(() => {
-    if (!autoOn) return;
+    if (!autoOn || !autoSend) return;
     const sync = () => {
       if (document.visibilityState === "hidden") return;
       invoke("sync_clipboard_now").catch(() => {});
@@ -126,7 +126,7 @@ function App() {
     sync();
     document.addEventListener("visibilitychange", sync);
     return () => document.removeEventListener("visibilitychange", sync);
-  }, [autoOn]);
+  }, [autoOn, autoSend]);
 
   async function run(
     action: () => Promise<void>,
@@ -163,6 +163,19 @@ function App() {
     deliver(async () => {
       await invoke("send_image", { id });
     });
+
+  const sendFile = (id: string) =>
+    deliver(async () => {
+      await invoke("send_file", { id });
+    });
+
+  const sendRich = async (id: string) => {
+    let kept = true;
+    await deliver(async () => {
+      kept = await invoke<boolean>("send_rich", { id });
+    });
+    if (!kept) setStatus("sentPlain");
+  };
 
   const toggleAuto = (on: boolean) =>
     run(
@@ -233,6 +246,11 @@ function App() {
       setAddr("");
       await refresh();
     }, "deviceAdded");
+  const removeAddr = (addr: string) =>
+    run(async () => {
+      await invoke("remove_device", { addr });
+      await refresh();
+    }, "deviceRemoved");
 
   const tab = (v: View, label: string) => (
     <Button
@@ -268,8 +286,11 @@ function App() {
   return (
     <MessagesContext.Provider value={m}>
       <main className="mx-auto flex min-h-screen max-w-5xl flex-col">
-        <header className="flex items-end gap-6 border-b bg-card px-6 pt-2">
-          <h1 className="pb-2.5 text-lg font-semibold tracking-tight">
+        <header className="flex items-end gap-3 border-b bg-card px-4 pt-2 sm:gap-6 sm:px-6">
+          <h1
+            tabIndex={-1}
+            className="pb-2.5 text-lg font-semibold tracking-tight"
+          >
             Pastevia
           </h1>
           <nav aria-label={m.views} className="flex flex-1 items-end">
@@ -289,7 +310,7 @@ function App() {
         </header>
 
         {view === "send" && (
-          <div className="grid flex-1 content-start md:grid-cols-[3fr_2fr] md:content-stretch">
+          <div className="grid flex-1 grid-cols-1 content-start md:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] md:content-stretch">
             <div className="flex flex-col gap-6 bg-card p-6 md:border-r">
               <div className="flex flex-col gap-2">
                 <label htmlFor="clip-text" className="text-sm font-semibold">
@@ -335,6 +356,8 @@ function App() {
                 onSend={send}
                 canSendImage={!sending}
                 onSendImage={sendImage}
+                onSendRich={__WINDOWS__ ? sendRich : undefined}
+                onSendFile={__WINDOWS__ ? sendFile : undefined}
                 empty={
                   <Button
                     variant="link"
@@ -352,13 +375,14 @@ function App() {
                       checked={autoOn}
                       onChange={(e) => toggleAuto(e.target.checked)}
                     />
-                    Auto Sync
+                    {autoSend ? "Auto Sync" : m.autoReceiveOnly}
                   </label>
                 }
               />
             </div>
 
             <div className="flex flex-col gap-6 p-6">
+              <FileList />
               <ImageList />
               <IncomingList />
             </div>
@@ -366,7 +390,7 @@ function App() {
         )}
 
         {view === "devices" && (
-          <div className="grid flex-1 content-start md:grid-cols-2 md:content-stretch">
+          <div className="grid flex-1 grid-cols-1 content-start md:grid-cols-2 md:content-stretch">
             <div className="flex flex-col gap-8 bg-card p-6 md:border-r">
               <PairingPanel
                 pairing={pairing}
@@ -397,7 +421,7 @@ function App() {
                   {devices.map((d) => (
                     <li
                       key={d.id}
-                      className="flex items-center gap-3 border-b py-1.5"
+                      className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b py-1.5"
                     >
                       <span className="w-24 text-muted-foreground tabular-nums">
                         {d.manual ? m.manual : d.id.slice(0, 8)}
@@ -414,6 +438,16 @@ function App() {
                           {m.pair}
                         </Button>
                       )}
+                      {d.manual && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          aria-label={m.removeAddress(d.addr)}
+                          onClick={() => removeAddr(d.addr)}
+                        >
+                          ✕
+                        </Button>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -424,7 +458,7 @@ function App() {
                 </label>
                 <input
                   id="device-addr"
-                  className="h-8 flex-1 py-1 tabular-nums"
+                  className="h-8 min-w-0 flex-1 py-1 tabular-nums"
                   placeholder={m.address}
                   value={addr}
                   onChange={(e) => setAddr(e.target.value)}
@@ -454,7 +488,7 @@ function App() {
                 <input
                   id="device-name"
                   aria-describedby="device-name-hint"
-                  className="h-9 flex-1"
+                  className="h-9 min-w-0 flex-1"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                 />

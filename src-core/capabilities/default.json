@@ -8,13 +8,13 @@
     "allow-write-clipboard",
     "allow-list-devices",
     "allow-add-device",
+    "allow-remove-device",
     "allow-pairing-wait",
     "allow-pairing-connect",
     "allow-pairing-status",
     "allow-pairing-answer",
     "allow-pairing-cancel",
     "allow-pairing-qr",
-    "allow-pairing-link",
     "allow-pairing-web",
     "allow-list-paired",
     "allow-revoke-device",
@@ -42,6 +42,12 @@
     "allow-list-images",
     "allow-image-preview",
     "allow-copy-image",
-    "allow-remove-image"
+    "allow-remove-image",
+    "allow-send-rich",
+    "allow-copy-incoming",
+    "allow-send-file",
+    "allow-list-files",
+    "allow-save-file",
+    "allow-remove-file"
   ]
 }

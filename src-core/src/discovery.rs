@@ -121,6 +121,10 @@ impl DeviceList {
         }
     }
 
+    pub fn remove_manual(&mut self, addr: SocketAddr) {
+        self.devices.remove(&format!("manual-{addr}"));
+    }
+
     pub fn snapshot(&self) -> Vec<Device> {
         self.devices.values().cloned().collect()
     }

@@ -6,7 +6,6 @@ use ring::digest::{SHA256, digest};
 use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
 use tokio::time::timeout;
-use tokio_rustls::TlsStream;
 
 use super::{
     Config, Fingerprint, Identity, PairingLink, PairingListener, Peer, Peers, TransportError,
@@ -142,9 +141,10 @@ pub async fn connect(
     let mut link = dial_pairing(addr, identity, cfg)
         .await
         .map_err(PairError::Transport)?;
-    let fp = link.peer_fingerprint();
     let exchange = initiate(&mut link, name, confirm, peers);
-    guarded(fp, peers, PAIR_TIMEOUT, exchange).await
+    timeout(PAIR_TIMEOUT, exchange)
+        .await
+        .unwrap_or(Err(PairError::Timeout))
 }
 
 pub async fn wait_qr(
@@ -182,12 +182,13 @@ pub async fn connect_qr(
     let mut link = dial_pairing(addr, identity, cfg)
         .await
         .map_err(PairError::Transport)?;
-    let fp = link.peer_fingerprint();
-    if fp != expect {
+    if link.peer_fingerprint() != expect {
         return Err(PairError::Mismatch);
     }
     let exchange = initiate_qr(&mut link, name, secret, confirm, peers);
-    guarded(fp, peers, PAIR_TIMEOUT, exchange).await
+    timeout(PAIR_TIMEOUT, exchange)
+        .await
+        .unwrap_or(Err(PairError::Timeout))
 }
 
 async fn initiate_qr(
@@ -222,9 +223,10 @@ pub(crate) async fn wait_within(
     limit: Duration,
 ) -> Result<Peer, PairError> {
     let mut link = accept_one(listener, cfg, arm).await?;
-    let fp = link.peer_fingerprint();
     let exchange = respond(&mut link, name, qr, confirm, peers);
-    guarded(fp, peers, limit, exchange).await
+    timeout(limit, exchange)
+        .await
+        .unwrap_or(Err(PairError::Timeout))
 }
 
 async fn accept_one(
@@ -234,31 +236,12 @@ async fn accept_one(
 ) -> Result<PairingLink, PairError> {
     let first = async {
         loop {
-            if let Ok(stream) = listener.0.tls_accept(cfg).await {
-                return PairingLink::new(TlsStream::Server(stream));
+            if let Ok(link) = listener.accept(cfg).await {
+                return link;
             }
         }
     };
-    timeout(arm, first)
-        .await
-        .map_err(|_| PairError::Expired)?
-        .map_err(PairError::Transport)
-}
-
-async fn guarded(
-    fp: Fingerprint,
-    peers: &Peers,
-    limit: Duration,
-    exchange: impl Future<Output = Result<Peer, PairError>>,
-) -> Result<Peer, PairError> {
-    let was_paired = peers.contains(&fp);
-    let r = timeout(limit, exchange)
-        .await
-        .unwrap_or(Err(PairError::Timeout));
-    if r.is_err() && !was_paired && peers.revoke(&fp).is_err() {
-        return Err(PairError::Store);
-    }
-    r
+    timeout(arm, first).await.map_err(|_| PairError::Expired)
 }
 
 async fn initiate(
@@ -339,7 +322,8 @@ async fn finish(
         kind: crate::transport::Kind::App,
     };
     let accepted = confirm.confirm(code, &peer.name).await;
-    if accepted && peers.add(peer.clone()).is_err() {
+    let paired_before = peers.contains(&peer.fingerprint);
+    if accepted && peers.check_writable().is_err() {
         let no = Msg::Confirm { accepted: false };
         if write_msg(&mut link.stream, &no).await.is_ok() {
             let _ = read_msg(&mut link.stream).await;
@@ -350,10 +334,18 @@ async fn finish(
     let Msg::Confirm { accepted: theirs } = read_msg(&mut link.stream).await? else {
         return Err(PairError::Protocol);
     };
-    if accepted && theirs {
-        Ok(peer)
+    if !(accepted && theirs) {
+        return Err(PairError::Rejected);
+    }
+    let pinned = if paired_before {
+        peers.replace(peer.clone())
     } else {
-        Err(PairError::Rejected)
+        peers.add(peer.clone()).map(|()| true)
+    };
+    match pinned {
+        Ok(true) => Ok(peer),
+        Ok(false) => Err(PairError::Rejected),
+        Err(_) => Err(PairError::Store),
     }
 }
 
@@ -630,6 +622,131 @@ mod tests {
         assert!(pa.contains(&b.fingerprint()));
     }
 
+    struct RevokeThenAccept<'a>(&'a Peers, Fingerprint);
+
+    impl Confirm for RevokeThenAccept<'_> {
+        async fn confirm(&mut self, _: Option<Code>, _: &str) -> bool {
+            self.0.revoke(&self.1).unwrap();
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn revoke_during_repair_then_reject_leaves_no_pin() {
+        let (b, l, addr) = armed().await;
+        let a = Identity::generate();
+        let (pa, pb) = (store(), store());
+        pa.add(Peer {
+            fingerprint: b.fingerprint(),
+            name: "old".to_owned(),
+            kind: crate::transport::Kind::App,
+        })
+        .unwrap();
+        let mut ma = RevokeThenAccept(&pa, b.fingerprint());
+        let mut mb = Mock::new(false);
+        let cfg = Config::default();
+        let (ra, _) = tokio::join!(
+            connect(addr, &a, "a", &mut ma, &pa, &cfg),
+            wait(l, "b", &mut mb, &pb, &cfg)
+        );
+        assert_eq!(ra.err(), Some(PairError::Rejected));
+        assert!(pa.list().is_empty());
+    }
+
+    struct AfterTheOther<F>(F);
+
+    impl<F: FnMut()> Confirm for AfterTheOther<F> {
+        async fn confirm(&mut self, _: Option<Code>, _: &str) -> bool {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            (self.0)();
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn device_is_pinned_only_after_the_other_side_confirms() {
+        let (b, l, addr) = armed().await;
+        let a = Identity::generate();
+        let path = dir().join("peers.json");
+        let (pa, pb) = (Peers::load(path.clone()).unwrap(), store());
+        let mut seen = None;
+        let mut mb = AfterTheOther(|| {
+            seen = Some((pa.list(), Peers::load(path.clone()).unwrap().list()));
+        });
+        let cfg = Config::default();
+        let mut ma = Mock::new(true);
+        let (ra, rb) = tokio::join!(
+            connect(addr, &a, "a", &mut ma, &pa, &cfg),
+            wait(l, "b", &mut mb, &pb, &cfg)
+        );
+        assert!(ra.is_ok() && rb.is_ok());
+        assert_eq!(seen, Some((Vec::new(), Vec::new())));
+        assert!(Peers::load(path).unwrap().contains(&b.fingerprint()));
+        assert!(pb.contains(&a.fingerprint()));
+    }
+
+    #[tokio::test]
+    async fn pairing_dropped_before_the_other_side_confirms_leaves_no_pin() {
+        let (_, l, addr) = armed().await;
+        let a = Identity::generate();
+        let (pa, pb) = (store(), store());
+        let (mut ma, mut mb) = (Mock::new(true), AfterTheOther(|| {}));
+        let cfg = Config::default();
+        let closing = timeout(
+            Duration::from_millis(100),
+            connect(addr, &a, "a", &mut ma, &pa, &cfg),
+        );
+        let (closed, _) = tokio::join!(closing, wait(l, "b", &mut mb, &pb, &cfg));
+        assert!(closed.is_err());
+        assert_eq!(ma.codes.len(), 1);
+        assert!(pa.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn revoke_after_accepting_a_repair_leaves_no_pin() {
+        let (b, l, addr) = armed().await;
+        let a = Identity::generate();
+        let (pa, pb) = (store(), store());
+        pa.add(Peer {
+            fingerprint: b.fingerprint(),
+            name: "old".to_owned(),
+            kind: crate::transport::Kind::App,
+        })
+        .unwrap();
+        let mut ma = Mock::new(true);
+        let mut mb = AfterTheOther(|| {
+            pa.revoke(&b.fingerprint()).unwrap();
+        });
+        let cfg = Config::default();
+        let (ra, _) = tokio::join!(
+            connect(addr, &a, "a", &mut ma, &pa, &cfg),
+            wait(l, "b", &mut mb, &pb, &cfg)
+        );
+        assert_eq!(ra.err(), Some(PairError::Rejected));
+        assert!(pa.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn rejected_repair_restores_name_and_kind() {
+        let (b, l, addr) = armed().await;
+        let a = Identity::generate();
+        let (pa, pb) = (store(), store());
+        let old = Peer {
+            fingerprint: b.fingerprint(),
+            name: "Chrome".to_owned(),
+            kind: crate::transport::Kind::Web,
+        };
+        pa.add(old.clone()).unwrap();
+        let (mut ma, mut mb) = (Mock::new(true), Mock::new(false));
+        let cfg = Config::default();
+        let (ra, _) = tokio::join!(
+            connect(addr, &a, "a", &mut ma, &pa, &cfg),
+            wait(l, "b", &mut mb, &pb, &cfg)
+        );
+        assert_eq!(ra.err(), Some(PairError::Rejected));
+        assert_eq!(pa.list(), [old]);
+    }
+
     #[tokio::test]
     async fn mitm_codes_differ() {
         let cfg = Config::default();
@@ -801,23 +918,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_rollback_is_store_error() {
+    async fn failed_save_after_both_confirm_is_store_error_without_a_pin() {
+        let (_, l, addr) = armed().await;
+        let a = Identity::generate();
         let d = dir();
-        let peers = Peers::load(d.join("peers.json")).unwrap();
-        let fp = Identity::generate().fingerprint();
-        let (p, gone) = (peers.clone(), d.clone());
-        let exchange = async move {
-            let fresh = Peer {
-                fingerprint: fp,
-                name: "x".to_owned(),
-                kind: crate::transport::Kind::App,
-            };
-            p.add(fresh).unwrap();
-            std::fs::remove_dir_all(&gone).unwrap();
-            Err(PairError::Rejected)
-        };
-        let r = guarded(fp, &peers, SHORT, exchange).await;
-        assert_eq!(r.err(), Some(PairError::Store));
+        let (pa, pb) = (Peers::load(d.join("peers.json")).unwrap(), store());
+        let mut ma = Mock::new(true);
+        let mut mb = AfterTheOther(|| std::fs::remove_dir_all(&d).unwrap());
+        let cfg = Config::default();
+        let (ra, _) = tokio::join!(
+            connect(addr, &a, "a", &mut ma, &pa, &cfg),
+            wait(l, "b", &mut mb, &pb, &cfg)
+        );
+        assert_eq!(ra.err(), Some(PairError::Store));
+        assert!(pa.list().is_empty());
     }
 
     #[tokio::test]
@@ -871,6 +985,38 @@ mod tests {
             commit: [0; 32],
         };
         assert!(!served(addr, &hello).await);
+    }
+
+    struct Slow(Mock);
+
+    impl Confirm for Slow {
+        async fn confirm(&mut self, code: Option<Code>, peer_name: &str) -> bool {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            self.0.confirm(code, peer_name).await
+        }
+    }
+
+    #[tokio::test]
+    async fn slow_confirmation_outlives_the_tls_deadline() {
+        let (_, l, addr) = armed().await;
+        let (pa, pb) = (store(), store());
+        let (mut ma, mut mb) = (Mock::new(true), Slow(Mock::new(true)));
+        let cfg = Config {
+            accept_timeout: Duration::from_millis(100),
+            ..Config::default()
+        };
+        let id = Identity::generate();
+        let (ra, rb) = tokio::join!(
+            connect(addr, &id, "laptop", &mut ma, &pa, &cfg),
+            wait(l, "desktop", &mut mb, &pb, &cfg)
+        );
+        assert!(ra.is_ok() && rb.is_ok());
+    }
+
+    #[test]
+    fn default_deadlines_match_the_adr() {
+        assert_eq!(Config::default().accept_timeout, Duration::from_secs(2));
+        assert_eq!(PAIR_TIMEOUT, Duration::from_secs(60));
     }
 
     #[test]

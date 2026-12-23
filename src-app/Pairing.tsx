@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { cn } from "cn";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { useFocusReturn } from "./focus";
 import { explain, type Problem, useMessages } from "./i18n";
 
 export type PairingStatus =
@@ -36,6 +37,8 @@ export function usePairing() {
   const [qr, setQr] = useState<QrImage | null>(null);
   const [web, setWeb] = useState(false);
   const waiting = status.state === "waiting";
+  const holdPairing = useFocusReturn("pairing-heading");
+  const holdPaired = useFocusReturn("paired-heading");
 
   useEffect(() => {
     if (!waiting) {
@@ -85,6 +88,7 @@ export function usePairing() {
   }
 
   async function start(cmd: string, next: PairingStatus, args?: object) {
+    holdPairing();
     if (await call(cmd, args as Record<string, unknown>)) {
       setWeb(cmd === "pairing_web");
       setStatus(next);
@@ -105,9 +109,16 @@ export function usePairing() {
     pairWeb: () => start("pairing_web", { state: "connecting" }),
     connect: (addr: string) =>
       start("pairing_connect", { state: "connecting" }, { addr }),
-    answer: (accept: boolean) => call("pairing_answer", { accept }),
-    cancel: () => call("pairing_cancel"),
+    answer: (accept: boolean) => {
+      holdPairing();
+      return call("pairing_answer", { accept });
+    },
+    cancel: () => {
+      holdPairing();
+      return call("pairing_cancel");
+    },
     revoke: async (id: string) => {
+      holdPaired();
       await call("revoke_device", { id });
       await refreshPaired();
     },
@@ -179,8 +190,8 @@ export function PairingPanel({
   const m = useMessages();
   return (
     <section aria-labelledby="pairing-heading" className="flex flex-col gap-3">
-      <div className="flex items-center gap-3">
-        <h2 id="pairing-heading" className="flex-1">
+      <div className="flex flex-wrap items-center gap-3">
+        <h2 id="pairing-heading" tabIndex={-1} className="flex-1">
           {m.pairing}
         </h2>
         {webPairing && (
@@ -325,7 +336,7 @@ function PairedRows({
   return (
     <section aria-labelledby="paired-heading" className="flex flex-col gap-2">
       <div className="flex items-center gap-3">
-        <h2 id="paired-heading" className="flex-1">
+        <h2 id="paired-heading" tabIndex={-1} className="flex-1">
           {m.paired}
         </h2>
         {action}
@@ -340,8 +351,12 @@ function PairedRows({
           {pairing.paired.map((d) => {
             const isOnline = online.has(d.id);
             const isPaused = paused.has(d.id);
+            const byAddress = viaManual && d.kind !== "web";
             return (
-              <li key={d.id} className="flex items-center gap-2 border-b py-2">
+              <li
+                key={d.id}
+                className="flex flex-wrap items-center gap-2 border-b py-2"
+              >
                 <span
                   aria-hidden
                   className={cn(
@@ -349,7 +364,9 @@ function PairedRows({
                     isOnline ? "bg-online" : "border border-muted-foreground",
                   )}
                 />
-                <span className="flex-1 truncate font-medium">{d.name}</span>
+                <span className="min-w-40 flex-1 truncate font-medium">
+                  {d.name}
+                </span>
                 {d.kind === "web" && (
                   <span className="text-xs text-muted-foreground">
                     {m.webKind}
@@ -360,13 +377,13 @@ function PairedRows({
                     ? m.isPaused
                     : isOnline
                       ? m.online
-                      : viaManual
+                      : byAddress
                         ? m.viaManual
                         : viaRelay
                           ? m.viaRelay
                           : m.offline}
                 </span>
-                {buttons(d, isOnline || viaManual || viaRelay, isPaused)}
+                {buttons(d, isOnline || byAddress || viaRelay, isPaused)}
               </li>
             );
           })}
@@ -386,6 +403,8 @@ export function PairedList({
   onSend,
   canSendImage,
   onSendImage,
+  onSendRich,
+  onSendFile,
   action,
   empty,
 }: {
@@ -398,6 +417,8 @@ export function PairedList({
   onSend: (id: string) => void;
   canSendImage: boolean;
   onSendImage: (id: string) => void;
+  onSendRich?: (id: string) => void;
+  onSendFile?: (id: string) => void;
   action?: ReactNode;
   empty?: ReactNode;
 }) {
@@ -422,6 +443,28 @@ export function PairedList({
           >
             {m.sendImage}
           </Button>
+          {onSendRich && (
+            <Button
+              variant="outline"
+              size="sm"
+              aria-label={m.sendRichTo(d.name)}
+              disabled={!canSendImage || !reachable || d.kind === "web"}
+              onClick={() => onSendRich(d.id)}
+            >
+              {m.sendRich}
+            </Button>
+          )}
+          {onSendFile && (
+            <Button
+              variant="outline"
+              size="sm"
+              aria-label={m.sendFileTo(d.name)}
+              disabled={!canSendImage || !reachable || d.kind === "web"}
+              onClick={() => onSendFile(d.id)}
+            >
+              {m.sendFile}
+            </Button>
+          )}
           <Button
             size="sm"
             aria-label={m.sendTo(d.name)}

@@ -1,0 +1,40 @@
+name: relay
+
+on:
+  push:
+    paths:
+      - "relay/**"
+      - ".github/workflows/relay.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: relay-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  relay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: relay
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: relay/go.mod
+          cache-dependency-path: relay/go.sum
+      - name: gofmt
+        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test -race -count=1 -coverprofile=cover.out ./...
+      - name: coverage
+        run: |
+          go tool cover -func=cover.out | awk '/^total:/ { print; sub(/%/, "", $3); seen = 1; if ($3 + 0 < 95) { print "relay coverage below 95%"; exit 1 } } END { if (!seen) exit 1 }'
+      - name: docker build
+        run: docker build -t pastevia-relay .

@@ -1,9 +1,22 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { Button } from "@/components/ui/button";
+import { useFocusReturn } from "./focus";
 import { explain, useMessages } from "./i18n";
 
-type Incoming = { id: number; from: string; text: string; fav: boolean };
+type Incoming = {
+  id: number;
+  from: string;
+  text: string;
+  fav: boolean;
+  links?: string[] | null;
+};
 
 const POLL_MS = 2000;
 
@@ -18,6 +31,55 @@ function brief(text: string) {
     : chars.join("");
 }
 
+const SHOWN_LINES = 6;
+
+function IncomingText({ text }: { text: string }) {
+  const m = useMessages();
+  const box = useRef<HTMLParagraphElement>(null);
+  const [open, setOpen] = useState(false);
+  const [hidden, setHidden] = useState(0);
+
+  useLayoutEffect(() => {
+    const p = box.current;
+    if (!p || open) return;
+    const measure = () => {
+      const { clientHeight, scrollHeight } = p;
+      const line = clientHeight / SHOWN_LINES;
+      setHidden(
+        scrollHeight > clientHeight
+          ? Math.max(1, Math.round((scrollHeight - clientHeight) / line))
+          : 0,
+      );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(p);
+    return () => observer.disconnect();
+  }, [open]);
+
+  return (
+    <>
+      <p
+        ref={box}
+        className={`whitespace-pre-wrap break-words ${open ? "" : "line-clamp-6"}`}
+      >
+        {text}
+      </p>
+      {hidden > 0 && (
+        <Button
+          variant="outline"
+          size="sm"
+          className="mt-1"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        >
+          {open ? m.showLess : m.showMore(hidden)}
+        </Button>
+      )}
+    </>
+  );
+}
+
 export function IncomingList() {
   const m = useMessages();
   const [items, setItems] = useState<Incoming[]>([]);
@@ -27,6 +89,7 @@ export function IncomingList() {
   const [clearFailed, setClearFailed] = useState(false);
   const [query, setQuery] = useState("");
   const [itemError, setItemError] = useState<string | null>(null);
+  const holdFocus = useFocusReturn("incoming-heading");
 
   const refresh = useCallback(
     () =>
@@ -47,6 +110,7 @@ export function IncomingList() {
   }, [refresh]);
 
   async function change(cmd: string, args: Record<string, unknown>) {
+    holdFocus();
     try {
       await invoke(cmd, args);
       setItemError(null);
@@ -61,9 +125,11 @@ export function IncomingList() {
     ? items.filter((i) => fold(i.text).includes(q) || fold(i.from).includes(q))
     : items;
 
-  async function copy(text: string) {
+  async function copy({ id, text, links }: Incoming) {
     try {
-      await invoke("write_clipboard", { text });
+      await (links
+        ? invoke("copy_incoming", { id })
+        : invoke("write_clipboard", { text }));
       setFailed(false);
       setCopied(true);
     } catch {
@@ -73,6 +139,7 @@ export function IncomingList() {
   }
 
   async function clear() {
+    holdFocus();
     try {
       await invoke("clear_incoming");
       setItems([]);
@@ -87,7 +154,7 @@ export function IncomingList() {
   return (
     <section aria-labelledby="incoming-heading" className="flex flex-col gap-2">
       <div className="flex items-center gap-2">
-        <h2 id="incoming-heading" className="flex-1">
+        <h2 id="incoming-heading" tabIndex={-1} className="flex-1">
           {m.incoming}
         </h2>
         {items.length > 0 && (
@@ -118,9 +185,17 @@ export function IncomingList() {
                 <p className="text-xs font-medium text-muted-foreground">
                   {msg.from}
                 </p>
-                <p className="line-clamp-6 whitespace-pre-wrap break-words">
-                  {msg.text}
-                </p>
+                <IncomingText text={msg.text} />
+                {msg.links && msg.links.length > 0 && (
+                  <div className="mt-2 text-xs text-muted-foreground">
+                    <p>{m.links(msg.links.length)}</p>
+                    <ul className="max-h-24 overflow-y-auto break-all">
+                      {msg.links.map((target) => (
+                        <li key={target}>{target}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
               <Button
                 variant="ghost"
@@ -137,7 +212,7 @@ export function IncomingList() {
                 variant="outline"
                 size="sm"
                 aria-label={m.copyFrom(msg.from)}
-                onClick={() => copy(msg.text)}
+                onClick={() => copy(msg)}
               >
                 {m.copy}
               </Button>
@@ -198,6 +273,7 @@ export function ImageList() {
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const asked = useRef(new Set<number>());
+  const holdFocus = useFocusReturn("images-heading");
 
   const refresh = useCallback(
     () => invoke<ImageInfo[]>("list_images").then(setItems, () => setItems([])),
@@ -229,6 +305,7 @@ export function ImageList() {
   }, [items]);
 
   async function act(cmd: string, id: number) {
+    holdFocus();
     try {
       await invoke(cmd, { id });
       setError(null);
@@ -243,7 +320,9 @@ export function ImageList() {
   if (items.length === 0) return null;
   return (
     <section aria-labelledby="images-heading" className="flex flex-col gap-2">
-      <h2 id="images-heading">{m.images}</h2>
+      <h2 id="images-heading" tabIndex={-1}>
+        {m.images}
+      </h2>
       <ul className="flex flex-col border-t">
         {items.map((img) => (
           <li key={img.id} className="flex items-start gap-2 border-b py-3">
@@ -282,6 +361,96 @@ export function ImageList() {
       {copied && (
         <p role="status" className="text-sm">
           {m.copied}
+        </p>
+      )}
+      {error !== null && (
+        <p role="alert" className="text-sm text-destructive">
+          {explain(m, { code: error, fallback: "itemFailed" })}
+        </p>
+      )}
+    </section>
+  );
+}
+
+type FileInfo = { id: number; from: string; name: string; size: number };
+
+export function FileList() {
+  const m = useMessages();
+  const [items, setItems] = useState<FileInfo[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState("");
+  const holdFocus = useFocusReturn("files-heading");
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = useCallback(
+    () => invoke<FileInfo[]>("list_files").then(setItems, () => setItems([])),
+    [],
+  );
+
+  useEffect(() => {
+    refresh();
+    const timer = setInterval(refresh, POLL_MS);
+    return () => clearInterval(timer);
+  }, [refresh]);
+
+  async function act(cmd: string, { id, name }: FileInfo) {
+    holdFocus();
+    setBusy(true);
+    setSaved("");
+    setError(null);
+    try {
+      if (await invoke(cmd, { id })) setSaved(name);
+    } catch (e) {
+      setError(String(e));
+    }
+    await refresh();
+    setBusy(false);
+  }
+
+  if (items.length === 0 && !saved && error === null) return null;
+  return (
+    <section aria-labelledby="files-heading" className="flex flex-col gap-2">
+      <h2 id="files-heading" tabIndex={-1}>
+        {m.files}
+      </h2>
+      {items.length > 0 && (
+        <ul className="flex flex-col border-t">
+          {items.map((file) => (
+            <li key={file.id} className="flex items-start gap-2 border-b py-3">
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-medium text-muted-foreground">
+                  {file.from}
+                </p>
+                <p className="break-all">{file.name}</p>
+                <p className="text-sm text-muted-foreground">
+                  {`${Math.ceil(file.size / 1024)} KiB`}
+                </p>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                aria-label={m.saveFile(file.name)}
+                disabled={busy}
+                onClick={() => act("save_file", file)}
+              >
+                {m.save}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-label={m.deleteFile(file.name)}
+                disabled={busy}
+                onClick={() => act("remove_file", file)}
+              >
+                ✕
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {saved && (
+        <p role="status" className="text-sm">
+          {m.savedFile(saved)}
         </p>
       )}
       {error !== null && (

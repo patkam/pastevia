@@ -41,7 +41,10 @@ const (
 	nackBusy          byte = 2
 )
 
-const maxFrame = 512 * 1024
+const (
+	maxFrame = 512 * 1024
+	maxAuth  = 4 * 1024
+)
 
 type deviceID [32]byte
 

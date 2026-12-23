@@ -2,15 +2,16 @@ use uuid::Uuid;
 
 pub use pastevia_proto::protocol::*;
 
-use crate::picture::Picture;
+use crate::picture::Mime;
 
 pub fn chunks(
     own_id: &str,
     first_sequence: u64,
     transfer_id: Uuid,
-    picture: &Picture,
+    mime: Mime,
+    bytes: &[u8],
 ) -> Vec<Envelope> {
-    let parts: Vec<&[u8]> = picture.bytes.chunks(CHUNK_BYTES).collect();
+    let parts: Vec<&[u8]> = bytes.chunks(CHUNK_BYTES).collect();
     let count = parts.len() as u32;
     parts
         .into_iter()
@@ -23,8 +24,8 @@ pub fn chunks(
                 transfer_id,
                 index: i as u32,
                 count,
-                mime: picture.mime,
-                size: picture.bytes.len() as u64,
+                mime,
+                size: bytes.len() as u64,
                 data: data.to_vec(),
             },
         })
@@ -34,7 +35,7 @@ pub fn chunks(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::picture::{MAX_IMAGE_BYTES, Mime};
+    use crate::picture::{MAX_IMAGE_BYTES, Picture};
     use serde_json::Value;
 
     const ID: &str = "0123456789abcdef0123456789abcdef";
@@ -66,7 +67,7 @@ mod tests {
         for len in [1, CHUNK_BYTES, CHUNK_BYTES + 1, 3 * CHUNK_BYTES] {
             let p = picture(len);
             let transfer = uuid::Uuid::new_v4();
-            let list = chunks(ID, 4, transfer, &p);
+            let list = chunks(ID, 4, transfer, Mime::Png, &p.bytes);
             assert_eq!(list.len(), len.div_ceil(CHUNK_BYTES), "{len}");
             assert_eq!(list[0].message_id, transfer);
             let mut joined = Vec::new();
@@ -100,7 +101,7 @@ mod tests {
 
     #[test]
     fn chunk_wire_shape() {
-        let e = &chunks(ID, 0, uuid::Uuid::new_v4(), &picture(3))[0];
+        let e = &chunks(ID, 0, uuid::Uuid::new_v4(), Mime::Png, &picture(3).bytes)[0];
         let v: Value = serde_json::from_slice(&encode(e)).unwrap();
         assert_eq!(v["type"], "clipboard.chunk");
         assert_eq!(v["payload"]["mimeType"], "image/png");
@@ -113,12 +114,18 @@ mod tests {
 
     #[test]
     fn chunk_frame_fits() {
-        let list = chunks(ID, 0, uuid::Uuid::new_v4(), &picture(2 * CHUNK_BYTES));
+        let list = chunks(
+            ID,
+            0,
+            uuid::Uuid::new_v4(),
+            Mime::Png,
+            &picture(2 * CHUNK_BYTES).bytes,
+        );
         assert!(encode(&list[0]).len() <= MAX_FRAME);
     }
 
     fn chunk_reason(len: usize, index: usize, f: impl FnOnce(&mut Value)) -> Rejection {
-        let list = chunks(ID, 0, uuid::Uuid::new_v4(), &picture(len));
+        let list = chunks(ID, 0, uuid::Uuid::new_v4(), Mime::Png, &picture(len).bytes);
         let e = &list[index];
         let frame = with(e, |v| f(&mut v["payload"]));
         let r = decode(&frame).unwrap_err();
@@ -195,10 +202,55 @@ mod tests {
 
     #[test]
     fn chunk_debug_hides_data() {
-        let e = &chunks(ID, 0, uuid::Uuid::new_v4(), &picture(70))[0];
+        let e = &chunks(ID, 0, uuid::Uuid::new_v4(), Mime::Png, &picture(70).bytes)[0];
         let s = format!("{e:?}");
         assert!(s.contains("ClipboardChunk"));
         assert!(s.contains("70"));
         assert!(!s.contains("[0, 1, 2"));
+    }
+
+    fn nested_raw_values(layers: usize) -> String {
+        let mut nested = "1".to_owned();
+        for _ in 0..layers {
+            let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120))
+                .replace('\\', "\\u005c")
+                .replace('"', "\\u0022");
+            nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+        }
+        nested
+    }
+
+    #[test]
+    fn nested_raw_values_do_not_overflow_the_stack() {
+        let frame = nested_raw_values(186);
+        assert!(frame.len() <= MAX_FRAME);
+        let rejection = decode(frame.as_bytes()).unwrap_err();
+        assert_eq!(rejection.reason, Reason::Malformed);
+    }
+
+    #[test]
+    fn rich_size_over_1_mib_is_too_large() {
+        let bytes = vec![b' '; pastevia_rich::MAX_BYTES];
+        let list = chunks(ID, 0, uuid::Uuid::new_v4(), Mime::Rich, &bytes);
+        assert_eq!(decode(&encode(&list[0])).as_ref(), Ok(&list[0]));
+        let over = with(&list[0], |v| v["payload"]["size"] = 1_048_577.into());
+        assert_eq!(decode(&over).unwrap_err().reason, Reason::TooLarge);
+        assert_eq!(Mime::Png.max_bytes(), MAX_IMAGE_BYTES);
+        assert_eq!(Mime::Jpeg.max_bytes(), MAX_IMAGE_BYTES);
+    }
+
+    #[test]
+    fn file_size_is_checked_first() {
+        let list = chunks(ID, 0, uuid::Uuid::new_v4(), Mime::File, &[7; 100]);
+        assert_eq!(decode(&encode(&list[0])).as_ref(), Ok(&list[0]));
+        let sized = |size: u64| {
+            decode(&with(&list[0], |v| {
+                v["payload"]["size"] = size.into();
+                v["payload"]["count"] = size.div_ceil(CHUNK_BYTES as u64).into();
+                v["payload"]["data"] = "A".repeat(CHUNK_BYTES / 3 * 4).into();
+            }))
+        };
+        assert!(sized(26_214_400).is_ok());
+        assert_eq!(sized(26_214_401).unwrap_err().reason, Reason::TooLarge);
     }
 }

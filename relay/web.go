@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/sha256"
@@ -66,6 +67,7 @@ func (s *Server) ServeWeb(ln net.Listener, cert tls.Certificate, cfg webConfig) 
 		NextProtos:             []string{"http/1.1"},
 		SessionTicketsDisabled: true,
 	}
+	defer s.Close()
 	return srv.Serve(tls.NewListener(s.limitListener(ln), tlsCfg))
 }
 
@@ -75,6 +77,7 @@ func (s *Server) webHandler(cfg webConfig) http.Handler {
 		h.Set("Content-Security-Policy", contentSecurityPolicy)
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Strict-Transport-Security", "max-age=2592000")
 		if r.URL.Path == "/v1/ws" {
 			s.webSocket(cfg)(w, r)
 			return
@@ -110,15 +113,16 @@ func (s *Server) webSocket(cfg webConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Values("Origin"); len(got) != 1 || got[0] != cfg.origin {
 			s.log.Info("rejected", "reason", "origin")
+			w.Header().Set("Connection", "close")
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
 		deadline := time.Now().Add(s.lim.Handshake)
-		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		conn, err := websocket.Accept(w, r, s.webOptions())
 		if err != nil {
 			return
 		}
-		conn.SetReadLimit(int64(s.lim.MaxFrame) + 1)
+		conn.SetReadLimit(maxAuth + 1)
 		l := wsLink{conn: conn}
 		id, err := s.authenticate(l, cfg.origin, deadline)
 		if err != nil {
@@ -126,7 +130,22 @@ func (s *Server) webSocket(cfg webConfig) http.HandlerFunc {
 			s.log.Info("rejected", "reason", s.reason(err))
 			return
 		}
+		conn.SetReadLimit(int64(s.lim.MaxFrame) + 1)
 		s.serve(id, l, deadline)
+	}
+}
+
+func (s *Server) webOptions() *websocket.AcceptOptions {
+	rate := newBucket(s.lim.Burst, s.lim.Refill, s.lim.MinCost)
+	return &websocket.AcceptOptions{
+		InsecureSkipVerify: true,
+		OnPingReceived: func(_ context.Context, payload []byte) bool {
+			rate.wait(len(payload))
+			return true
+		},
+		OnPongReceived: func(_ context.Context, payload []byte) {
+			rate.wait(len(payload))
+		},
 	}
 }
 
@@ -138,7 +157,7 @@ func (s *Server) authenticate(l link, origin string, deadline time.Time) (device
 	if err := l.write(challengeFrame(nonce), deadline); err != nil {
 		return deviceID{}, err
 	}
-	body, err := l.read(s.lim.MaxFrame, deadline)
+	body, err := l.read(maxAuth, deadline)
 	if err != nil {
 		return deviceID{}, err
 	}
