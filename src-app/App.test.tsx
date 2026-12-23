@@ -2359,6 +2359,10 @@ it("highlights only the received text that was copied last", async () => {
 const account = (more: object) => ({
   state: "signedOut",
   devices: [],
+  joined: false,
+  canJoin: false,
+  revoked: false,
+  approval: { step: "idle" },
   offline: false,
   relay: false,
   error: null,
@@ -2379,4 +2383,20 @@ it("counts the account's relay as a relay", async () => {
   expect(await screen.findByText("ผ่าน relay")).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "ตั้งค่า" }));
   expect(screen.getByRole("group", { name: "บัญชี" })).toBeInTheDocument();
+});
+
+it("leaves unpairing an account device to the account section", async () => {
+  handlers.list_paired = () => [
+    { id: "a", name: "phone", kind: "app", account: true },
+    { id: "b", name: "PC-2", kind: "app", account: false },
+  ];
+  render(<App />);
+  await userEvent.click(await screen.findByRole("button", { name: "อุปกรณ์" }));
+  expect(await screen.findByText("อยู่ในบัญชี")).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: "ยกเลิกการจับคู่ phone" }),
+  ).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "ยกเลิกการจับคู่ PC-2" }),
+  ).toBeVisible();
 });

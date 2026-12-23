@@ -1,16 +1,25 @@
 pub mod client;
+pub mod desk;
+pub mod group;
 
+use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 use tokio::time::{Instant, timeout};
 
+use crate::protocol::Members;
 use crate::settings::Relay;
-use crate::transport::{Fingerprint, Peers};
+use crate::transport::approval::Net;
+use crate::transport::{Fingerprint, Kind, Origin, Peer, Peers};
+use desk::{Desk, Step};
+use group::{Change, Group};
+
 use client::{
     ALREADY_IN, Client, Listed, LoginState, NO_ACCOUNT, NO_DEVICE, NO_LOGIN, OFFLINE, Overview,
     clean_name,
@@ -24,12 +33,22 @@ pub const NO_BROWSER: &str = "browser did not open";
 pub const EXPIRED: &str = "sign-in expired";
 pub const FAILED: &str = "sign-in failed";
 pub const REMOVED: &str = "device removed from account";
+pub const REVOKED: &str = "device revoked from account";
+pub const NOT_LISTED: &str = "device not in account list";
+pub const NOT_MEMBER: &str = "device not approved yet";
+pub const MEMBER: &str = "device already approved";
+pub const NOT_PAIRED: &str = "device not paired";
+
+const RESEND: u32 = 10;
+const SEND_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Saved {
     signed_in: bool,
     relay: Option<Relay>,
+    #[serde(default)]
+    group: Group,
 }
 
 #[derive(Clone, Copy)]
@@ -49,10 +68,14 @@ impl Default for Timing {
     }
 }
 
+pub type Sending = Pin<Box<dyn Future<Output = bool> + Send>>;
+
 pub struct Hooks {
     pub open: Box<dyn Fn(&str) -> bool + Send + Sync>,
     pub name: Box<dyn Fn() -> String + Send + Sync>,
     pub relay: Box<dyn Fn(Option<Relay>) + Send + Sync>,
+    pub send: Box<dyn Fn(Fingerprint, Members) -> Sending + Send + Sync>,
+    pub trust: Box<dyn Fn() + Send + Sync>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -73,17 +96,29 @@ pub enum State {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Member {
+#[allow(clippy::struct_excessive_bools)]
+pub struct Row {
     pub id: String,
     pub name: String,
     pub own: bool,
     pub paired: bool,
+    pub member: bool,
+    pub listed: bool,
+    pub addable: bool,
+    pub by: Option<String>,
+    pub drops: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Status {
     pub state: State,
-    pub devices: Vec<Member>,
+    pub devices: Vec<Row>,
+    pub joined: bool,
+    pub can_join: bool,
+    pub revoked: bool,
+    pub approval: Step,
     pub offline: bool,
     pub relay: bool,
     pub error: Option<String>,
@@ -96,6 +131,10 @@ struct Live {
     offline: bool,
     error: Option<String>,
     epoch: u64,
+    fresh: bool,
+    told: HashMap<Fingerprint, Members>,
+    heard: HashSet<Fingerprint>,
+    turns: u32,
 }
 
 pub struct Account {
@@ -108,6 +147,14 @@ pub struct Account {
     wake: Notify,
     hooks: Hooks,
     timing: Timing,
+    net: Net,
+    desk: Desk,
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 fn load(path: &PathBuf) -> Option<Saved> {
@@ -122,6 +169,10 @@ pub fn off() -> Status {
     Status {
         state: State::Off,
         devices: Vec::new(),
+        joined: false,
+        can_join: false,
+        revoked: false,
+        approval: Step::Idle,
         offline: false,
         relay: false,
         error: None,
@@ -135,10 +186,16 @@ fn refusal(reason: &str) -> String {
     }
 }
 
+#[derive(Default)]
+struct Todo {
+    name: Option<String>,
+    expel: Vec<Fingerprint>,
+}
+
 impl Account {
     pub fn new(
         client: Client,
-        own: Fingerprint,
+        net: Net,
         peers: Peers,
         path: PathBuf,
         hooks: Hooks,
@@ -150,7 +207,9 @@ impl Account {
         (hooks.relay)(saved.relay.clone());
         Self {
             client,
-            own,
+            own: net.identity.fingerprint(),
+            net,
+            desk: Desk::default(),
             peers,
             path,
             broken,
@@ -165,6 +224,10 @@ impl Account {
                 offline: false,
                 error: broken.then(|| UNAVAILABLE.to_owned()),
                 epoch: 0,
+                fresh: false,
+                told: HashMap::new(),
+                heard: HashSet::new(),
+                turns: 0,
             }),
             wake: Notify::new(),
             hooks,
@@ -204,6 +267,7 @@ impl Account {
         live.error = saved.clone().err();
         live.devices.clear();
         live.epoch += 1;
+        live.fresh = true;
         drop(live);
         self.wake.notify_one();
         saved
@@ -213,6 +277,7 @@ impl Account {
         let next = Saved {
             signed_in: false,
             relay: None,
+            group: live.saved.group.clone(),
         };
         self.save(live, next)?;
         live.phase = Phase::Out;
@@ -241,22 +306,387 @@ impl Account {
             Phase::Starting | Phase::Waiting { .. } => State::Waiting,
             Phase::In => State::SignedIn,
         };
+        let group = &live.saved.group;
+        let revoked = group.dead(&self.own);
         Status {
             state,
-            devices: live
-                .devices
-                .iter()
-                .map(|d| Member {
-                    id: d.fingerprint.device_id(),
-                    name: d.name.clone(),
-                    own: d.fingerprint == self.own,
-                    paired: self.peers.contains(&d.fingerprint),
-                })
-                .collect(),
+            devices: if state == State::SignedIn {
+                self.rows(&live)
+            } else {
+                Vec::new()
+            },
+            joined: group.has(&self.own),
+            can_join: state == State::SignedIn && group.may_join(&self.own),
+            revoked,
+            approval: self.desk.step(),
             offline: live.offline,
             relay: live.saved.relay.is_some(),
             error: live.error.clone(),
         }
+    }
+
+    fn rows(&self, live: &Live) -> Vec<Row> {
+        let group = &live.saved.group;
+        let mut all = live.devices.clone();
+        for m in &group.members {
+            if !all.iter().any(|d| d.fingerprint == m.fingerprint) {
+                all.push(Listed {
+                    fingerprint: m.fingerprint,
+                    name: m.name.clone(),
+                });
+            }
+        }
+        let name_of = |fp: &Fingerprint| {
+            all.iter()
+                .find(|d| d.fingerprint == *fp)
+                .map(|d| d.name.clone())
+        };
+        let trusted = group.has(&self.own) && group.settled;
+        all.iter()
+            .map(|d| {
+                let fp = &d.fingerprint;
+                let member = group.get(fp);
+                let own = *fp == self.own;
+                Row {
+                    id: fp.device_id(),
+                    name: d.name.clone(),
+                    own,
+                    paired: self.peers.contains(fp),
+                    member: member.is_some(),
+                    listed: live.devices.iter().any(|l| l.fingerprint == *fp),
+                    addable: trusted && !own && self.addable(live, fp),
+                    by: member.and_then(|m| m.by).as_ref().and_then(name_of),
+                    drops: if member.is_some() && !own {
+                        let gone = group.closure(fp);
+                        gone.iter().skip(1).filter_map(name_of).collect()
+                    } else {
+                        Vec::new()
+                    },
+                }
+            })
+            .collect()
+    }
+
+    fn addable(&self, live: &Live, fp: &Fingerprint) -> bool {
+        let group = &live.saved.group;
+        live.devices.iter().any(|l| l.fingerprint == *fp)
+            && !group.dead(fp)
+            && group.get(fp).is_none_or(|m| m.gone)
+    }
+
+    fn listed(&self, live: &Live, id: &str) -> Result<Listed, String> {
+        self.rows_known(live)
+            .into_iter()
+            .find(|d| d.fingerprint.device_id() == id && d.fingerprint != self.own)
+            .ok_or_else(|| NOT_LISTED.to_owned())
+    }
+
+    fn rows_known(&self, live: &Live) -> Vec<Listed> {
+        let members = live.saved.group.members.iter().map(|m| Listed {
+            fingerprint: m.fingerprint,
+            name: m.name.clone(),
+        });
+        live.devices.iter().cloned().chain(members).collect()
+    }
+
+    fn lan_paired(&self, fp: &Fingerprint) -> bool {
+        self.peers
+            .list()
+            .iter()
+            .any(|p| p.fingerprint == *fp && p.origin == Origin::Lan)
+    }
+
+    pub fn is_member(&self, id: &str) -> bool {
+        let live = self.lock();
+        let group = &live.saved.group;
+        group
+            .others(&self.own)
+            .iter()
+            .any(|fp| fp.device_id() == id)
+    }
+
+    fn change<T>(&self, live: &mut Live, f: impl FnOnce(&mut Group) -> T) -> Result<T, String> {
+        let mut next = live.saved.clone();
+        let out = f(&mut next.group);
+        self.save(live, next)?;
+        Ok(out)
+    }
+
+    fn pin(&self, fp: Fingerprint, name: &str) -> Result<(), String> {
+        if self.peers.contains(&fp) {
+            return Ok(());
+        }
+        self.peers
+            .add(Peer {
+                fingerprint: fp,
+                name: name.to_owned(),
+                kind: Kind::App,
+                origin: Origin::Account,
+            })
+            .map_err(|_| NOT_SAVED.to_owned())
+    }
+
+    fn unpin(&self, gone: impl Fn(&Peer) -> bool) -> Result<(), String> {
+        self.peers
+            .drop_where(gone)
+            .map_err(|_| NOT_SAVED.to_owned())
+    }
+
+    fn follow(&self, change: &Change) -> Result<(), String> {
+        if change.expelled {
+            self.unpin(|p| p.origin == Origin::Account || change.buried.contains(&p.fingerprint))?;
+        } else {
+            self.unpin(|p| {
+                change.buried.contains(&p.fingerprint)
+                    || (change.left == Some(p.fingerprint) && p.origin == Origin::Account)
+            })?;
+            for (fp, name) in &change.added {
+                self.pin(*fp, name)?;
+            }
+        }
+        if *change != Change::default() {
+            (self.hooks.trust)();
+        }
+        Ok(())
+    }
+
+    pub async fn receive(&self, from: Fingerprint, msg: Members) {
+        let unknown = {
+            let live = self.lock();
+            let group = &live.saved.group;
+            if !group.has(&from) {
+                return;
+            }
+            let named = msg.approved.iter().map(|a| a.0);
+            let named = named.chain(msg.known.iter().map(|k| k.fingerprint));
+            let mut named = named.filter(|fp| !group.has(fp) && !group.dead(fp));
+            live.phase == Phase::In
+                && named.any(|fp| !live.devices.iter().any(|d| d.fingerprint == fp))
+        };
+        if unknown {
+            self.refresh().await;
+        }
+        let mut live = self.lock();
+        let first = live.heard.insert(from);
+        if first && live.told.remove(&from).is_some() {
+            self.wake.notify_one();
+        }
+        let listed: Vec<Fingerprint> = live.devices.iter().map(|d| d.fingerprint).collect();
+        let done = self
+            .change(&mut live, |g| {
+                let heard = g.members.iter_mut().filter(|m| m.fingerprint == from);
+                heard.for_each(|m| m.gone = false);
+                g.apply(self.own, from, &msg, &listed, now())
+            })
+            .and_then(|change| self.follow(&change).map(|()| change));
+        match done {
+            Ok(change) if change == Change::default() => return,
+            Ok(_) => {}
+            Err(e) => live.error = Some(e),
+        }
+        drop(live);
+        self.wake.notify_one();
+    }
+
+    async fn spread(&self) {
+        let jobs: Vec<(Fingerprint, Members)> = {
+            let mut live = self.lock();
+            live.turns = live.turns.wrapping_add(1);
+            if live.turns.is_multiple_of(RESEND) {
+                live.told.clear();
+            }
+            let group = &live.saved.group;
+            group
+                .others(&self.own)
+                .into_iter()
+                .map(|to| (to, group.outgoing(&self.own, &to)))
+                .filter(|(to, msg)| live.told.get(to) != Some(msg))
+                .collect()
+        };
+        let told = self.tell(jobs).await;
+        self.lock().told.extend(told);
+    }
+
+    async fn tell(&self, jobs: Vec<(Fingerprint, Members)>) -> Vec<(Fingerprint, Members)> {
+        let sends = jobs.into_iter().map(|(to, msg)| async move {
+            let sent = timeout(SEND_WAIT, (self.hooks.send)(to, msg.clone())).await;
+            (sent == Ok(true)).then_some((to, msg))
+        });
+        let sent = futures_util::future::join_all(sends).await;
+        sent.into_iter().flatten().collect()
+    }
+
+    pub fn start_over(&self) -> Result<(), String> {
+        self.signed_in()?;
+        let name = (self.hooks.name)();
+        let mut live = self.lock();
+        if live.saved.group.dead(&self.own) {
+            return Err(REVOKED.to_owned());
+        }
+        if live.saved.group.has(&self.own) {
+            return Err(MEMBER.to_owned());
+        }
+        self.change(&mut live, |g| g.start(self.own, &name))
+    }
+
+    fn enroll(&self, fp: Fingerprint, name: &str) -> Result<(), String> {
+        let name = clean_name(name);
+        let mut live = self.lock();
+        if live.phase != Phase::In || live.saved.group.dead(&fp) {
+            return Err(NOT_LISTED.to_owned());
+        }
+        self.pin(fp, &name)?;
+        self.change(&mut live, |g| g.admit(self.own, fp, &name))?;
+        live.told.remove(&fp);
+        live.heard.remove(&fp);
+        drop(live);
+        (self.hooks.trust)();
+        self.wake.notify_one();
+        Ok(())
+    }
+
+    fn enter_group(&self, fp: Fingerprint, name: &str) -> Result<(), String> {
+        let (own, name) = ((self.hooks.name)(), clean_name(name));
+        let mut live = self.lock();
+        if live.phase != Phase::In || live.saved.group.dead(&fp) {
+            return Err(NOT_LISTED.to_owned());
+        }
+        if !live.saved.group.may_join(&self.own) {
+            return Err(MEMBER.to_owned());
+        }
+        self.pin(fp, &name)?;
+        self.change(&mut live, |g| g.join(self.own, &own, fp, &name))?;
+        drop(live);
+        (self.hooks.trust)();
+        self.wake.notify_one();
+        Ok(())
+    }
+
+    pub fn join_paired(&self, id: &str) -> Result<(), String> {
+        self.signed_in()?;
+        let found = self.listed(&self.lock(), id)?;
+        if !self.lan_paired(&found.fingerprint) {
+            return Err(NOT_PAIRED.to_owned());
+        }
+        self.enter_group(found.fingerprint, &found.name)
+    }
+
+    pub fn add(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        self.signed_in()?;
+        let found = {
+            let live = self.lock();
+            if !live.saved.group.settled {
+                return Err(NOT_MEMBER.to_owned());
+            }
+            let found = self.listed(&live, id)?;
+            if !self.addable(&live, &found.fingerprint) {
+                return Err(MEMBER.to_owned());
+            }
+            found
+        };
+        if self.lan_paired(&found.fingerprint) {
+            return self.enroll(found.fingerprint, &found.name);
+        }
+        let me = Arc::clone(self);
+        self.desk.run(
+            Step::Dialing {
+                peer: found.name.clone(),
+            },
+            move |mut ui| async move {
+                let name = (me.hooks.name)();
+                let fp = found.fingerprint;
+                let peer = me.net.approve(fp, &name, &mut ui).await?;
+                me.enroll(fp, &peer)?;
+                Ok(Step::Approved { peer })
+            },
+        )
+    }
+
+    pub fn wait(self: &Arc<Self>) -> Result<(), String> {
+        self.signed_in()?;
+        let listed: Vec<Fingerprint> = {
+            let live = self.lock();
+            let group = &live.saved.group;
+            if group.dead(&self.own) {
+                return Err(REVOKED.to_owned());
+            }
+            if !group.may_join(&self.own) {
+                return Err(MEMBER.to_owned());
+            }
+            let fps = live.devices.iter().map(|d| d.fingerprint);
+            fps.filter(|fp| *fp != self.own && !group.dead(fp))
+                .collect()
+        };
+        let me = Arc::clone(self);
+        self.desk.run(Step::Waiting, move |mut ui| async move {
+            let name = (me.hooks.name)();
+            let (fp, peer) = me.net.wait(listed, &name, &mut ui).await?;
+            me.enter_group(fp, &peer)?;
+            Ok(Step::Joined { peer })
+        })
+    }
+
+    pub fn hurry(&self) {
+        self.wake.notify_one();
+    }
+
+    pub fn desk(&self) -> &Desk {
+        &self.desk
+    }
+
+    pub async fn remove(&self, id: &str) -> Result<(), String> {
+        self.signed_in()?;
+        let gone = {
+            let mut live = self.lock();
+            let fp = self.listed(&live, id)?.fingerprint;
+            if live.saved.group.has(&fp) {
+                let gone = self.change(&mut live, |g| g.revoke(self.own, &fp, now()))?;
+                live.devices.retain(|d| !gone.contains(&d.fingerprint));
+                self.follow(&Change {
+                    buried: gone.clone(),
+                    ..Change::default()
+                })?;
+                self.wake.notify_one();
+                None
+            } else {
+                Some(fp)
+            }
+        };
+        if let Some(fp) = gone {
+            match self.client.remove(&fp).await {
+                Err(e) if e != NO_DEVICE => return Err(e),
+                _ => self.lock().devices.retain(|d| d.fingerprint != fp),
+            }
+        }
+        Ok(())
+    }
+
+    fn disband(&self, bury: bool) -> Result<(), String> {
+        let mut live = self.lock();
+        let own = self.own;
+        let others = self.change(&mut live, |g| {
+            let others = g.others(&own);
+            if bury {
+                for fp in &others {
+                    g.revoke(own, fp, now());
+                }
+            }
+            g.disband();
+            others
+        })?;
+        live.told.clear();
+        live.heard.clear();
+        self.unpin(|p| p.origin == Origin::Account || (bury && others.contains(&p.fingerprint)))?;
+        (self.hooks.trust)();
+        self.leave(&mut live, None)
+    }
+
+    pub async fn forget(&self) -> Result<(), String> {
+        self.desk.cancel();
+        let _ = self.client.remove(&self.own).await;
+        let mut live = self.lock();
+        self.change(&mut live, |g| *g = Group::default())?;
+        self.leave(&mut live, None)
     }
 
     pub async fn sign_in(&self) -> Result<(), String> {
@@ -319,17 +749,47 @@ impl Account {
 
     pub async fn sign_out(&self) -> Result<(), String> {
         self.signed_in()?;
-        match self.client.remove(&self.own).await {
-            Err(e) if e != NO_ACCOUNT && e != NO_DEVICE => Err(e),
-            _ => self.leave(&mut self.lock(), None),
+        self.desk.cancel();
+        if let Err(e) = self.client.remove(&self.own).await
+            && e != NO_ACCOUNT
+            && e != NO_DEVICE
+        {
+            return Err(e);
         }
+        let others = self.lock().saved.group.others(&self.own);
+        let bye = Members {
+            left: vec![self.own],
+            ..Members::default()
+        };
+        self.tell(others.into_iter().map(|to| (to, bye.clone())).collect())
+            .await;
+        self.disband(false)
     }
 
     pub async fn delete(&self) -> Result<(), String> {
         self.signed_in()?;
+        self.desk.cancel();
+        match self.client.overview().await {
+            Err(e) if e != NO_ACCOUNT => return Err(e),
+            _ => {}
+        }
+        let (others, mut last) = {
+            let live = self.lock();
+            let others = live.saved.group.others(&self.own);
+            let last = live.saved.group.tombstones.iter();
+            let last: Vec<Fingerprint> = last.map(|t| t.fingerprint).collect();
+            (others, last)
+        };
+        last.extend(&others);
+        let end = Members {
+            revoked: last,
+            ..Members::default()
+        };
+        self.tell(others.into_iter().map(|to| (to, end.clone())).collect())
+            .await;
         match self.client.delete_account().await {
             Err(e) if e != NO_ACCOUNT => Err(e),
-            _ => self.leave(&mut self.lock(), None),
+            _ => self.disband(true),
         }
     }
 
@@ -358,15 +818,19 @@ impl Account {
     async fn refresh(&self) {
         let epoch = self.lock().epoch;
         let got = self.client.overview().await;
-        if let Some(name) = self.learn(epoch, got) {
+        let todo = self.learn(epoch, got);
+        if let Some(name) = todo.name {
             let _ = self.client.rename(&name).await;
+        }
+        for fp in todo.expel {
+            let _ = self.client.remove(&fp).await;
         }
     }
 
-    fn learn(&self, epoch: u64, got: Result<Overview, String>) -> Option<String> {
+    fn learn(&self, epoch: u64, got: Result<Overview, String>) -> Todo {
         let mut live = self.lock();
         if live.epoch != epoch {
-            return None;
+            return Todo::default();
         }
         match got {
             Ok(seen) => {
@@ -380,9 +844,21 @@ impl Account {
                     ..live.saved.clone()
                 };
                 live.error = self.save(&mut live, next).err();
+                let listed: Vec<Fingerprint> = seen.devices.iter().map(|d| d.fingerprint).collect();
+                if let Err(e) = self.settle(&mut live, &listed, &name) {
+                    live.error = Some(e);
+                }
+                let group = &live.saved.group;
+                let expel = listed.into_iter();
+                let expel = expel
+                    .filter(|fp| *fp != self.own && group.dead(fp))
+                    .collect();
                 live.devices = seen.devices;
                 live.offline = false;
-                return renamed.then_some(name);
+                return Todo {
+                    name: renamed.then_some(name),
+                    expel,
+                };
             }
             Err(e) if e == NO_ACCOUNT => {
                 if let Err(e) = self.leave(&mut live, Some(REMOVED)) {
@@ -391,7 +867,25 @@ impl Account {
             }
             Err(_) => live.offline = true,
         }
-        None
+        Todo::default()
+    }
+
+    fn settle(&self, live: &mut Live, listed: &[Fingerprint], name: &str) -> Result<(), String> {
+        let own = self.own;
+        let others = live.saved.group.others(&own);
+        let fresh = std::mem::take(&mut live.fresh);
+        if fresh && !others.is_empty() && !others.iter().any(|fp| listed.contains(fp)) {
+            self.change(live, Group::disband)?;
+            self.unpin(|p| p.origin == Origin::Account)?;
+        }
+        self.change(live, |g| {
+            for m in &mut g.members {
+                m.gone |= !listed.contains(&m.fingerprint);
+            }
+            if listed == [own] && !g.has(&own) && !g.dead(&own) {
+                g.start(own, name);
+            }
+        })
     }
 
     pub async fn run(&self) {
@@ -405,6 +899,7 @@ impl Account {
                 }
                 Phase::In => {
                     self.refresh().await;
+                    self.spread().await;
                     Some(self.timing.refresh)
                 }
             };
@@ -422,9 +917,12 @@ impl Account {
 pub(crate) mod tests {
     use super::*;
     use crate::settings::relay_input;
+    use crate::sync::{IMAGE_CAP, INBOX_CAP, Images, Inbox, Sink, relay_acceptor};
+    use crate::transport::approval::tests::Hub;
     use crate::transport::tls::{Trust, Verifier};
+    use crate::transport::{Config, Tls};
     use crate::transport::{Identity, Peer};
-    use client::{PROTOCOL, hex};
+    use client::PROTOCOL;
     use rcgen::generate_simple_self_signed;
     use rustls::client::WebPkiServerVerifier;
     use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -555,7 +1053,7 @@ pub(crate) mod tests {
     fn listing(devices: &[(Fingerprint, &str)]) -> String {
         let devices: Vec<_> = devices
             .iter()
-            .map(|(fp, name)| serde_json::json!({"fp": hex(fp), "name": name, "created": 1}))
+            .map(|(fp, name)| serde_json::json!({"fp": fp.hex(), "name": name, "created": 1}))
             .collect();
         serde_json::json!({"devices": devices, "relay": relay()}).to_string()
     }
@@ -599,10 +1097,14 @@ pub(crate) mod tests {
             }),
             name: Box::new(|| "desk".to_owned()),
             relay: Box::new(move |relay| r.lock().unwrap().push(relay)),
+            send: Box::new(|_, _| Box::pin(async { false })),
+            trust: Box::new(|| {}),
         };
         let client = server.client(&id);
-        let (own, file, pins) = (id.fingerprint(), path.clone(), peers.clone());
-        let account = Arc::new(Account::new(client, own, pins, file, hooks, timing));
+        let (file, pins) = (path.clone(), peers.clone());
+        let me = Identity::from_bytes(&id.to_bytes()).unwrap();
+        let net = Hub::default().net(me, &peers, |_, _| {});
+        let account = Arc::new(Account::new(client, net, pins, file, hooks, timing));
         Rig {
             id,
             server,
@@ -671,15 +1173,13 @@ pub(crate) mod tests {
         let s = r.until(|s| !s.devices.is_empty()).await;
         assert_eq!(s.state, State::SignedIn);
         assert!(s.relay && !s.offline && s.error.is_none());
+        let own = &s.devices[0];
         assert_eq!(
-            s.devices,
-            vec![Member {
-                id: r.id.device_id(),
-                name: "desk".into(),
-                own: true,
-                paired: false,
-            }]
+            (own.id.clone(), own.name.as_str()),
+            (r.id.device_id(), "desk")
         );
+        assert!(own.own && own.member && own.listed && !own.paired && !own.addable);
+        assert!(s.joined && s.can_join && !s.revoked);
         assert_eq!(
             *r.opened.lock().unwrap(),
             vec![format!("https://localhost/v1/login/{LOGIN}/go")]
@@ -699,6 +1199,7 @@ pub(crate) mod tests {
                 fingerprint: known.fingerprint(),
                 name: "known".into(),
                 kind: crate::transport::Kind::App,
+                origin: crate::transport::Origin::Lan,
             })
             .unwrap();
         let body = listing(&[
@@ -850,7 +1351,7 @@ pub(crate) mod tests {
         r.account.sign_out().await.unwrap();
         let s = r.account.status();
         assert_eq!((s.state, s.relay, s.error), (State::SignedOut, false, None));
-        let path = format!("DELETE /v1/devices/{}", hex(&r.id.fingerprint()));
+        let path = format!("DELETE /v1/devices/{}", r.id.fingerprint().hex());
         assert_eq!(r.server.count(&path), 1);
         assert_eq!(r.relays.lock().unwrap().last(), Some(&None));
         let again = rig_at(r.path.clone(), FAST).await;
@@ -890,6 +1391,7 @@ pub(crate) mod tests {
             fingerprint: Identity::generate().fingerprint(),
             name: "phone".into(),
             kind: crate::transport::Kind::App,
+            origin: crate::transport::Origin::Lan,
         };
         r.peers.add(peer.clone()).unwrap();
         r.server.answer(|_, _| refuse(404, NO_ACCOUNT));
@@ -948,7 +1450,7 @@ pub(crate) mod tests {
     fn status_reaches_the_window_in_camel_case() {
         assert_eq!(
             serde_json::to_string(&off()).unwrap(),
-            r#"{"state":"off","devices":[],"offline":false,"relay":false,"error":null}"#
+            r#"{"state":"off","devices":[],"joined":false,"canJoin":false,"revoked":false,"approval":{"step":"idle"},"offline":false,"relay":false,"error":null}"#
         );
         assert_eq!(
             serde_json::to_string(&State::SignedOut).unwrap(),
@@ -998,8 +1500,8 @@ pub(crate) mod tests {
         let many: Vec<_> = (0..65).map(|_| (fp, "a")).collect();
         for body in [
             "not json".to_owned(),
-            good.replace(&hex(&fp), "abc"),
-            good.replace(&hex(&fp), &"G".repeat(64)),
+            good.replace(&fp.hex(), "abc"),
+            good.replace(&fp.hex(), &"G".repeat(64)),
             good.replace("relay.example:47400", "relay"),
             good.replace(&"ab".repeat(32), "ab"),
             listing(&many),
@@ -1072,7 +1574,7 @@ pub(crate) mod tests {
         assert_eq!(c.login_state(&login.id).await, Ok(LoginState::Pending));
         assert_eq!(c.login_state(LOGIN).await, Err(NO_LOGIN.to_owned()));
         assert_eq!(c.overview().await, Err(NO_ACCOUNT.to_owned()));
-        let own = hex(&id.fingerprint());
+        let own = id.fingerprint().hex();
         let db = rusqlite::Connection::open(var("DB")).unwrap();
         db.execute(
             "INSERT INTO accounts (google_sub, created) VALUES (?1, 1)",
@@ -1094,5 +1596,502 @@ pub(crate) mod tests {
         c.remove(&id.fingerprint()).await.unwrap();
         assert_eq!(c.overview().await, Err(NO_ACCOUNT.to_owned()));
         assert_eq!(c.delete_account().await, Err(NO_ACCOUNT.to_owned()));
+    }
+
+    type Listing = Arc<Mutex<Vec<(Fingerprint, String)>>>;
+
+    #[derive(Clone, Default)]
+    struct World {
+        hub: Hub,
+        list: Listing,
+    }
+
+    struct Device {
+        world: World,
+        fp: Fingerprint,
+        peers: Peers,
+        account: Arc<Account>,
+        path: PathBuf,
+        _server: Server,
+    }
+
+    fn serve(list: &Listing, own: Fingerprint, line: &str) -> Answer {
+        let mut list = list.lock().unwrap();
+        if !list.iter().any(|d| d.0 == own) {
+            return refuse(404, NO_ACCOUNT);
+        }
+        if line == "GET /v1/account" {
+            let all: Vec<_> = list.iter().map(|d| (d.0, d.1.as_str())).collect();
+            return (200, listing(&all));
+        }
+        if line == "DELETE /v1/account" {
+            list.clear();
+        } else if let Some(fp) = line.strip_prefix("DELETE /v1/devices/") {
+            let fp = Fingerprint::from_hex(fp).unwrap();
+            list.retain(|d| d.0 != fp);
+        }
+        (204, String::new())
+    }
+
+    impl World {
+        async fn device(&self, name: &'static str) -> Device {
+            let id = Identity::generate();
+            let fp = id.fingerprint();
+            let list = Arc::clone(&self.list);
+            let server = Server::start(move |line, _| {
+                if line == "POST /v1/login" {
+                    list.lock().unwrap().push((fp, name.to_owned()));
+                    return refuse(409, ALREADY_IN);
+                }
+                serve(&list, fp, line)
+            })
+            .await;
+            let peers = Peers::load(dir().join("peers.json")).unwrap();
+            let sink = Arc::new(Sink::new(
+                Arc::new(Inbox::new(INBOX_CAP)),
+                Arc::new(Images::new(IMAGE_CAP)),
+                Arc::new(crate::autosync::AutoSync::new()),
+                Box::new(|_, _| {}),
+            ));
+            let cfg = Config::default();
+            let tls = Arc::new(Tls::pinned(&id, peers.clone()));
+            let accept = relay_acceptor(
+                id.device_id(),
+                Arc::clone(&tls),
+                peers.clone(),
+                Arc::clone(&sink),
+                cfg,
+            );
+            let client = server.client(&id);
+            let own_id = id.device_id();
+            let net = self.hub.net(id, &peers, accept);
+            let (links, control) = (Arc::clone(&net.links), Arc::clone(&net.control));
+            let hooks = Hooks {
+                open: Box::new(|_| true),
+                name: Box::new(move || name.to_owned()),
+                relay: Box::new(|_| {}),
+                send: Box::new(move |to, msg| {
+                    let (links, tls, own_id) = (links.clone(), tls.clone(), own_id.clone());
+                    Box::pin(async move {
+                        crate::sync::send_members_relay(&links, to, &own_id, &tls, msg, &cfg)
+                            .await
+                            .is_ok()
+                    })
+                }),
+                trust: Box::new(move || control.restart()),
+            };
+            let path = dir().join("account.json");
+            let timing = Timing {
+                refresh: Duration::from_millis(100),
+                ..FAST
+            };
+            let account = Account::new(client, net, peers.clone(), path.clone(), hooks, timing);
+            let account = Arc::new(account);
+            let hearing = Arc::clone(&account);
+            sink.on_members(Box::new(move |from, msg| {
+                let account = Arc::clone(&hearing);
+                tokio::spawn(async move { account.receive(from, msg).await });
+            }));
+            let running = Arc::clone(&account);
+            tokio::spawn(async move { running.run().await });
+            Device {
+                world: self.clone(),
+                fp,
+                peers,
+                account,
+                path,
+                _server: server,
+            }
+        }
+
+        async fn root(&self, name: &'static str) -> Device {
+            let d = self.device(name).await;
+            d.enter().await;
+            d.until(|s| s.joined).await;
+            d
+        }
+    }
+
+    impl Device {
+        async fn enter(&self) {
+            self.account.sign_in().await.unwrap();
+            self.until(|s| s.devices.iter().any(|d| d.own && d.listed))
+                .await;
+        }
+
+        async fn until(&self, ok: impl Fn(&Status) -> bool) -> Status {
+            for _ in 0..800 {
+                let s = self.account.status();
+                if ok(&s) {
+                    return s;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("never matched: {:?}", self.account.status());
+        }
+
+        async fn sees(&self, other: &Device) {
+            let id = other.fp.device_id();
+            self.until(|s| s.devices.iter().any(|d| d.id == id && d.listed))
+                .await;
+        }
+
+        async fn trusts(&self, other: &Device, yes: bool) {
+            let id = other.fp.device_id();
+            self.until(|s| {
+                let member = s.devices.iter().any(|d| d.id == id && d.member);
+                member == yes && self.peers.contains(&other.fp) == yes
+            })
+            .await;
+        }
+
+        async fn approve(&self, new: &Device) {
+            self.sees(new).await;
+            new.sees(self).await;
+            new.account.wait().unwrap();
+            self.account.add(&new.fp.device_id()).unwrap();
+            self.until(|s| matches!(s.approval, Step::Typing { .. }))
+                .await;
+            let s = new
+                .until(|s| matches!(s.approval, Step::Showing { .. }))
+                .await;
+            let Step::Showing { code } = s.approval else {
+                panic!("no code");
+            };
+            self.account
+                .desk()
+                .answer(desk::Answer::Code(code))
+                .unwrap();
+            new.until(|s| matches!(s.approval, Step::Asking { .. }))
+                .await;
+            new.account
+                .desk()
+                .answer(desk::Answer::Accept(true))
+                .unwrap();
+            self.until(|s| matches!(s.approval, Step::Approved { .. }))
+                .await;
+            new.until(|s| matches!(s.approval, Step::Joined { .. }))
+                .await;
+            new.until(|s| !s.can_join).await;
+        }
+
+        fn lan_pair(&self, other: &Device) {
+            self.peers.add(lan(other.fp)).unwrap();
+        }
+
+        fn saved(&self) -> Saved {
+            load(&self.path).unwrap()
+        }
+
+        fn listed(&self) -> bool {
+            self.world
+                .list
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|d| d.0 == self.fp)
+        }
+    }
+
+    fn lan(fingerprint: Fingerprint) -> Peer {
+        Peer {
+            fingerprint,
+            name: "lan".into(),
+            kind: Kind::App,
+            origin: Origin::Lan,
+        }
+    }
+
+    #[tokio::test]
+    async fn one_approval_links_a_device_with_all_of_them() {
+        let w = World::default();
+        let a = w.root("desk").await;
+        let b = w.device("laptop").await;
+        b.enter().await;
+        assert!(!b.account.status().joined);
+        a.approve(&b).await;
+        let c = w.device("phone").await;
+        c.enter().await;
+        b.approve(&c).await;
+        for (x, y) in [(&a, &b), (&b, &a), (&a, &c), (&c, &a), (&b, &c), (&c, &b)] {
+            x.trusts(y, true).await;
+            assert!(x.peers.list().iter().all(|p| p.origin == Origin::Account));
+        }
+        let s = a
+            .until(|s| s.devices.iter().any(|d| d.by.as_deref() == Some("laptop")))
+            .await;
+        let laptop = s.devices.iter().find(|d| d.name == "laptop").unwrap();
+        assert_eq!(laptop.drops, ["phone"]);
+        assert_eq!(a.account.add(&c.fp.device_id()), Err(MEMBER.to_owned()));
+        assert_eq!(c.account.wait(), Err(MEMBER.to_owned()));
+        assert_eq!(c.account.start_over(), Err(MEMBER.to_owned()));
+        assert!(a.account.is_member(&c.fp.device_id()));
+        assert!(!a.account.is_member(&a.fp.device_id()));
+    }
+
+    #[tokio::test]
+    async fn a_server_cannot_add_trust() {
+        let w = World::default();
+        let a = w.root("desk").await;
+        let b = w.device("laptop").await;
+        b.enter().await;
+        a.approve(&b).await;
+        let evil = w.device("Your laptop").await;
+        evil.enter().await;
+        a.sees(&evil).await;
+        b.sees(&evil).await;
+        evil.account.start_over().unwrap();
+        evil.account.enter_group(a.fp, "desk").unwrap();
+        evil.account.enroll(b.fp, "laptop").unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        for d in [&a, &b] {
+            assert!(!d.peers.contains(&evil.fp));
+            assert_eq!(d.saved().group.members.len(), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn revoking_spreads_and_a_revoked_device_stays_out() {
+        let w = World::default();
+        let a = w.root("desk").await;
+        let b = w.device("laptop").await;
+        b.enter().await;
+        a.approve(&b).await;
+        let c = w.device("phone").await;
+        c.enter().await;
+        a.approve(&c).await;
+        let d = w.device("tablet").await;
+        d.enter().await;
+        c.approve(&d).await;
+        b.trusts(&d, true).await;
+        a.trusts(&d, true).await;
+        b.lan_pair(&c);
+        a.account.remove(&c.fp.device_id()).await.unwrap();
+        for x in [&a, &b] {
+            x.trusts(&c, false).await;
+            x.trusts(&d, false).await;
+        }
+        a.trusts(&b, true).await;
+        c.until(|s| s.state == State::SignedOut).await;
+        assert!(!c.listed() && !d.listed());
+        assert_eq!(c.account.status().error.as_deref(), Some(REMOVED));
+        c.account.sign_in().await.unwrap();
+        c.until(|s| s.state == State::SignedOut).await;
+        assert!(!a.peers.contains(&c.fp) && !b.peers.contains(&c.fp));
+        for x in [&a, &b] {
+            assert!(x.saved().group.dead(&c.fp) && x.saved().group.dead(&d.fp));
+        }
+    }
+
+    #[tokio::test]
+    async fn an_expelled_device_drops_its_account_pins() {
+        let w = World::default();
+        let a = w.root("desk").await;
+        let b = w.device("laptop").await;
+        b.enter().await;
+        a.approve(&b).await;
+        let friend = Identity::generate().fingerprint();
+        b.peers.add(lan(friend)).unwrap();
+        let msg = Members {
+            revoked: vec![b.fp],
+            ..Members::default()
+        };
+        b.account.receive(a.fp, msg).await;
+        let s = b.account.status();
+        assert!(s.revoked && !s.joined && !s.can_join);
+        assert_eq!(b.peers.list(), vec![lan(friend)]);
+        assert_eq!(b.account.wait(), Err(REVOKED.to_owned()));
+        assert_eq!(b.account.start_over(), Err(REVOKED.to_owned()));
+        b.account.forget().await.unwrap();
+        assert_eq!(b.saved(), Saved::default());
+        assert!(!b.listed());
+    }
+
+    #[tokio::test]
+    async fn signing_out_leaves_without_a_tombstone() {
+        let w = World::default();
+        let a = w.root("desk").await;
+        let b = w.device("laptop").await;
+        b.enter().await;
+        a.approve(&b).await;
+        b.account.remove(&b.fp.device_id()).await.unwrap_err();
+        let gone = Fingerprint([7; 32]);
+        b.account
+            .change(&mut b.account.lock(), |g| g.revoke(b.fp, &gone, 1))
+            .unwrap();
+        b.account.sign_out().await.unwrap();
+        a.trusts(&b, false).await;
+        assert!(b.peers.list().is_empty());
+        let saved = b.saved();
+        assert!(!saved.signed_in && saved.group.members.is_empty() && saved.group.dead(&gone));
+        assert!(!a.saved().group.dead(&b.fp));
+        b.enter().await;
+        a.approve(&b).await;
+        a.trusts(&b, true).await;
+    }
+
+    #[tokio::test]
+    async fn deleting_the_account_revokes_the_others() {
+        let w = World::default();
+        let a = w.root("desk").await;
+        let b = w.device("laptop").await;
+        b.enter().await;
+        a.approve(&b).await;
+        a.account.delete().await.unwrap();
+        assert!(w.list.lock().unwrap().is_empty());
+        b.until(|s| s.revoked).await;
+        assert!(a.peers.list().is_empty() && b.peers.list().is_empty());
+        assert!(a.saved().group.dead(&b.fp));
+    }
+
+    #[tokio::test]
+    async fn a_lan_pair_joins_without_a_code_when_both_agree() {
+        let w = World::default();
+        let a = w.root("desk").await;
+        let b = w.device("laptop").await;
+        a.lan_pair(&b);
+        b.lan_pair(&a);
+        b.enter().await;
+        a.sees(&b).await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert!(!a.account.is_member(&b.fp.device_id()) && !b.account.status().joined);
+        a.account.add(&b.fp.device_id()).unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert!(!b.account.status().joined);
+        b.account.join_paired(&a.fp.device_id()).unwrap();
+        b.until(|s| !s.can_join).await;
+        assert_eq!(a.peers.list(), vec![lan(b.fp)]);
+        b.account.sign_out().await.unwrap();
+        a.until(|s| s.devices.len() == 1).await;
+        assert_eq!(a.peers.list(), vec![lan(b.fp)]);
+        assert_eq!(b.peers.list(), vec![lan(a.fp)]);
+    }
+
+    #[tokio::test]
+    async fn a_lan_only_peer_cannot_change_the_account() {
+        let w = World::default();
+        let a = w.root("desk").await;
+        let b = w.device("laptop").await;
+        b.enter().await;
+        a.approve(&b).await;
+        let stranger = w.device("other").await;
+        stranger.enter().await;
+        a.sees(&stranger).await;
+        b.sees(&stranger).await;
+        a.lan_pair(&stranger);
+        let before = a.saved();
+        let msg = Members {
+            approved: vec![(stranger.fp, "other".into())],
+            revoked: vec![b.fp],
+            ..Members::default()
+        };
+        a.account.receive(stranger.fp, msg).await;
+        assert_eq!(a.saved(), before);
+        assert!(a.peers.contains(&b.fp));
+        assert_eq!(
+            b.account.join_paired(&stranger.fp.device_id()),
+            Err(NOT_PAIRED.to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_device_the_server_drops_keeps_its_pin() {
+        let w = World::default();
+        let a = w.root("desk").await;
+        let b = w.device("laptop").await;
+        b.enter().await;
+        a.approve(&b).await;
+        w.list.lock().unwrap().retain(|d| d.0 != b.fp);
+        let id = b.fp.device_id();
+        a.until(|s| {
+            s.devices
+                .iter()
+                .any(|d| d.id == id && !d.listed && d.member)
+        })
+        .await;
+        assert!(a.peers.contains(&b.fp));
+        b.until(|s| s.state == State::SignedOut).await;
+        assert!(b.peers.contains(&a.fp));
+        b.enter().await;
+        a.sees(&b).await;
+        a.trusts(&b, true).await;
+    }
+
+    #[tokio::test]
+    async fn a_device_nobody_approved_can_be_removed_or_start_over() {
+        let w = World::default();
+        let a = w.root("desk").await;
+        let b = w.device("laptop").await;
+        b.enter().await;
+        assert_eq!(b.account.add(&a.fp.device_id()), Err(NOT_MEMBER.to_owned()));
+        a.sees(&b).await;
+        a.account.remove(&b.fp.device_id()).await.unwrap();
+        assert!(!b.listed() && !a.saved().group.dead(&b.fp));
+        b.until(|s| s.state == State::SignedOut).await;
+        b.enter().await;
+        b.account.start_over().unwrap();
+        assert!(b.account.status().joined && b.peers.list().is_empty());
+        assert_eq!(
+            a.account.remove(&"0".repeat(32)).await,
+            Err(NOT_LISTED.to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn an_approval_can_be_stopped_and_run_again() {
+        let w = World::default();
+        let a = w.root("desk").await;
+        let b = w.device("laptop").await;
+        b.enter().await;
+        b.sees(&a).await;
+        b.account.wait().unwrap();
+        assert_eq!(b.account.wait(), Err(desk::RUNNING.to_owned()));
+        assert_eq!(
+            b.account.desk().answer(desk::Answer::Accept(true)),
+            Err(desk::NOTHING.to_owned())
+        );
+        b.account.desk().cancel();
+        assert_eq!(b.account.status().approval, Step::Idle);
+        a.approve(&b).await;
+        a.trusts(&b, true).await;
+    }
+
+    #[tokio::test]
+    async fn a_wrong_code_trusts_nobody() {
+        let w = World::default();
+        let a = w.root("desk").await;
+        let b = w.device("laptop").await;
+        b.enter().await;
+        a.sees(&b).await;
+        b.sees(&a).await;
+        b.account.wait().unwrap();
+        a.account.add(&b.fp.device_id()).unwrap();
+        a.until(|s| matches!(s.approval, Step::Typing { .. })).await;
+        a.account
+            .desk()
+            .answer(desk::Answer::Code("12".into()))
+            .unwrap();
+        for d in [&a, &b] {
+            let s = d.until(|s| matches!(s.approval, Step::Failed { .. })).await;
+            let reason = "approval code wrong".to_owned();
+            assert_eq!(s.approval, Step::Failed { reason });
+            assert!(d.peers.list().is_empty());
+        }
+        assert!(!b.account.status().joined);
+    }
+
+    #[tokio::test]
+    async fn an_account_with_none_of_the_old_devices_starts_clean() {
+        let w = World::default();
+        let a = w.root("desk").await;
+        let b = w.device("laptop").await;
+        b.enter().await;
+        a.approve(&b).await;
+        w.list.lock().unwrap().clear();
+        b.until(|s| s.state == State::SignedOut).await;
+        a.until(|s| s.state == State::SignedOut).await;
+        b.enter().await;
+        b.until(|s| s.devices.len() == 1 && s.joined).await;
+        assert!(b.peers.list().is_empty());
     }
 }

@@ -83,22 +83,6 @@ pub fn clean_name(name: &str) -> String {
     }
 }
 
-pub fn hex(fp: &Fingerprint) -> String {
-    fp.0.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-pub fn unhex(s: &str) -> Option<Fingerprint> {
-    let digits = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
-    if s.len() != 64 || !s.bytes().all(digits) {
-        return None;
-    }
-    let mut out = [0; 32];
-    for (i, b) in out.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
-    }
-    Some(Fingerprint(out))
-}
-
 fn login_url_ok(url: &str, host: &str, id: &str) -> bool {
     let token = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
     let Some(rest) = url.strip_prefix("https://") else {
@@ -260,7 +244,7 @@ impl Client {
             .iter()
             .map(|d| {
                 Some(Listed {
-                    fingerprint: unhex(&d.fp)?,
+                    fingerprint: Fingerprint::from_hex(&d.fp)?,
                     name: clean_name(&d.name),
                 })
             })
@@ -277,7 +261,7 @@ impl Client {
     }
 
     pub async fn remove(&self, fp: &Fingerprint) -> Result<(), String> {
-        let path = format!("/v1/devices/{}", hex(fp));
+        let path = format!("/v1/devices/{}", fp.hex());
         self.call(Method::DELETE, &path, None).await.map(|_| ())
     }
 

@@ -489,6 +489,7 @@ mod tests {
                 fingerprint: a.fingerprint(),
                 name: "PC-A".into(),
                 kind: crate::transport::Kind::App,
+                origin: crate::transport::Origin::Lan,
             })
             .unwrap();
         let a_id = a.device_id();

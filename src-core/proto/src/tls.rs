@@ -94,6 +94,22 @@ impl Fingerprint {
     pub fn device_id(&self) -> String {
         self.0[..16].iter().map(|b| format!("{b:02x}")).collect()
     }
+
+    pub fn hex(&self) -> String {
+        self.0.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    pub fn from_hex(s: &str) -> Option<Self> {
+        let digits = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+        if s.len() != 64 || !s.bytes().all(digits) {
+            return None;
+        }
+        let mut out = [0; 32];
+        for (i, b) in out.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
+        }
+        Some(Self(out))
+    }
 }
 
 impl fmt::Debug for Fingerprint {

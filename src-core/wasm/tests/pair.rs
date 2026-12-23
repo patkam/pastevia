@@ -46,6 +46,7 @@ async fn browser_and_desktop_pair_as_web() {
             fingerprint: web.fp,
             name: "browser".into(),
             kind: Kind::Web,
+            origin: pastevia_lib::transport::Origin::Lan,
         };
         assert_eq!(d.unwrap(), expected);
         assert_eq!(web.pins.trusted(), vec![(desk.fp, "desk".to_owned())]);

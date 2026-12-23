@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use account::Account;
+use account::desk::Answer;
 use autosync::AutoSync;
 #[cfg(desktop)]
 use clipboard::SystemClipboard;
@@ -34,8 +35,11 @@ use commands::{AutoSyncState, LastGood, PairedDevice, Trust};
 use discovery::{DEFAULT_PORT, Device, Discovery};
 use history::History;
 use i18n::Lang;
+use keystore::SecretStore;
 use pairing_session::{PAIR_PORT, PairingSession, Status};
 use picture::Mime;
+#[cfg(desktop)]
+use protocol::Members;
 use settings::SettingsStore;
 #[cfg(desktop)]
 use status::StatusInput;
@@ -51,6 +55,8 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, State};
 use tokio::sync::watch;
+#[cfg(desktop)]
+use transport::approval::{Limits, Net};
 use transport::{Config, Listener, RelayControl, RelayLinks, Tls, run_relay};
 
 struct TrustState(Result<Trust, String>);
@@ -269,8 +275,12 @@ fn pairing_cancel(session: State<PairingSession>) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn list_paired(trust: State<TrustState>) -> Result<Vec<PairedDevice>, String> {
-    Ok(commands::list_paired_from(&trusted(&trust)?.peers))
+fn list_paired(
+    trust: State<TrustState>,
+    accounts: State<Accounts>,
+) -> Result<Vec<PairedDevice>, String> {
+    let member = |id: &str| accounts.0.as_ref().is_some_and(|a| a.is_member(id));
+    Ok(commands::list_paired_from(&trusted(&trust)?.peers, member))
 }
 
 #[tauri::command]
@@ -278,8 +288,12 @@ fn revoke_device(
     trust: State<TrustState>,
     last_good: State<LastGood>,
     relay: State<Arc<RelayControl>>,
+    accounts: State<Accounts>,
     id: String,
 ) -> Result<(), String> {
+    if accounts.0.as_ref().is_some_and(|a| a.is_member(&id)) {
+        return Err("device is in the account".to_owned());
+    }
     commands::revoke_from(&trusted(&trust)?.peers, &id)?;
     last_good.forget(&id);
     relay.restart();
@@ -662,6 +676,109 @@ async fn account_delete(accounts: State<'_, Accounts>) -> Result<(), String> {
     account_of(&accounts)?.delete().await
 }
 
+#[tauri::command]
+fn account_refresh(accounts: State<Accounts>) -> Result<(), String> {
+    account_of(&accounts)?.hurry();
+    Ok(())
+}
+
+#[tauri::command]
+async fn account_wait(accounts: State<'_, Accounts>) -> Result<(), String> {
+    account_of(&accounts)?.wait()
+}
+
+#[tauri::command]
+async fn account_add(accounts: State<'_, Accounts>, id: String) -> Result<(), String> {
+    account_of(&accounts)?.add(&id)
+}
+
+#[tauri::command]
+fn account_join(accounts: State<Accounts>, id: String) -> Result<(), String> {
+    account_of(&accounts)?.join_paired(&id)
+}
+
+#[tauri::command]
+fn account_start(accounts: State<Accounts>) -> Result<(), String> {
+    account_of(&accounts)?.start_over()
+}
+
+#[tauri::command]
+fn account_code(accounts: State<Accounts>, code: String) -> Result<(), String> {
+    account_of(&accounts)?.desk().answer(Answer::Code(code))
+}
+
+#[tauri::command]
+fn account_accept(accounts: State<Accounts>, accept: bool) -> Result<(), String> {
+    account_of(&accounts)?.desk().answer(Answer::Accept(accept))
+}
+
+#[tauri::command]
+fn account_stop(accounts: State<Accounts>) -> Result<(), String> {
+    account_of(&accounts)?.desk().cancel();
+    Ok(())
+}
+
+#[tauri::command]
+async fn account_remove(accounts: State<'_, Accounts>, id: String) -> Result<(), String> {
+    account_of(&accounts)?.remove(&id).await
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+async fn account_reset(app: AppHandle) -> Result<(), String> {
+    account_of(&app.state::<Accounts>())?.forget().await?;
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        commands::reset_identity(
+            identity_store(&handle)?.as_ref(),
+            &trusted(&handle.state::<TrustState>())?.peers,
+            &handle.state::<Arc<Inbox>>(),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    app.restart()
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+fn account_reset() -> Result<(), String> {
+    Err(NO_ACCOUNTS.to_owned())
+}
+
+#[cfg(desktop)]
+async fn send_members(app: AppHandle, fp: transport::Fingerprint, msg: Members) -> bool {
+    let trust = app.state::<TrustState>();
+    let Ok(t) = trust.0.as_ref() else {
+        return false;
+    };
+    let id = fp.device_id();
+    let last_good = app.state::<LastGood>();
+    let links = app.state::<Arc<RelayLinks>>();
+    let devices = commands::list_from(&app.state::<Discovery>().list);
+    let relay_on = app.state::<Arc<RelayControl>>().current().is_some();
+    let candidates =
+        commands::send_candidates(&t.peers, &devices, &id, last_good.get(&id), relay_on);
+    let Ok((fp, addrs)) = candidates else {
+        return false;
+    };
+    let tls = Tls::pinned(&t.identity, t.peers.clone());
+    let own_id = t.identity.device_id();
+    let (lan_cfg, cfg) = (commands::lan_config(relay_on), Config::default());
+    let sent = commands::send_hybrid(
+        &addrs,
+        commands::SEND_LIMIT,
+        |a| sync::send_members_to(a, fp, &own_id, &tls, msg.clone(), &lan_cfg),
+        relay_on
+            .then_some(|| sync::send_members_relay(&links, fp, &own_id, &tls, msg.clone(), &cfg)),
+    )
+    .await;
+    if let Ok(route) = sent {
+        remember(&last_good, &id, route);
+    }
+    sent.is_ok()
+}
+
 #[cfg(desktop)]
 const ACCOUNT_SERVER: Option<&str> = option_env!("PASTEVIA_ACCOUNT_SERVER");
 
@@ -672,7 +789,7 @@ fn start_account(app: &AppHandle, data_dir: Option<&Path>) -> Option<Arc<Account
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let roots = Arc::new(rustls_platform_verifier::Verifier::new(provider).ok()?);
     let client = account::client::Client::new(ACCOUNT_SERVER?, &t.identity, roots)?;
-    let (named, relayed) = (app.clone(), app.clone());
+    let (named, relayed, sending, trusting) = (app.clone(), app.clone(), app.clone(), app.clone());
     let hooks = account::Hooks {
         open: Box::new(|url| open::that_detached(url).is_ok()),
         name: Box::new(move || current_name(&named.state::<DeviceName>())),
@@ -681,10 +798,18 @@ fn start_account(app: &AppHandle, data_dir: Option<&Path>) -> Option<Arc<Account
                 relayed.state::<Arc<RelayControl>>().set(relay);
             }
         }),
+        send: Box::new(move |fp, msg| Box::pin(send_members(sending.clone(), fp, msg))),
+        trust: Box::new(move || trusting.state::<Arc<RelayControl>>().restart()),
+    };
+    let net = Net {
+        links: Arc::clone(&app.state::<Arc<RelayLinks>>()),
+        control: Arc::clone(&app.state::<Arc<RelayControl>>()),
+        identity: Arc::clone(&t.identity),
+        limits: Limits::default(),
     };
     let account = Arc::new(Account::new(
         client,
-        t.identity.fingerprint(),
+        net,
         t.peers.clone(),
         data_dir?.join("account.json"),
         hooks,
@@ -1053,48 +1178,50 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-fn load_trust(_app: &AppHandle, data_dir: Option<&Path>) -> Result<Trust, String> {
+fn load_trust(app: &AppHandle, data_dir: Option<&Path>) -> Result<Trust, String> {
     let dir = data_dir.ok_or("paired-device list unavailable")?;
     std::fs::create_dir_all(dir).map_err(|_| "paired-device list unavailable")?;
-    #[cfg(windows)]
-    {
-        use keystore::credential::{CredentialStore, IDENTITY_TARGET};
-        commands::load_trust(
-            &CredentialStore::new(IDENTITY_TARGET),
-            dir.join("peers.json"),
-        )
-    }
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    {
-        use keystore::keychain::{IDENTITY_ACCOUNT, IDENTITY_SERVICE, KeychainStore};
-        commands::load_trust(
-            &KeychainStore::new(IDENTITY_SERVICE, IDENTITY_ACCOUNT),
-            dir.join("peers.json"),
-        )
-    }
-    #[cfg(target_os = "linux")]
-    {
-        use keystore::secret_service::{IDENTITY_ACCOUNT, IDENTITY_SERVICE, SecretServiceStore};
-        commands::load_trust(
-            &SecretServiceStore::new(IDENTITY_SERVICE, IDENTITY_ACCOUNT),
-            dir.join("peers.json"),
-        )
-    }
-    #[cfg(target_os = "android")]
-    {
-        use keystore::android::AndroidStore;
-        commands::load_trust(
-            &AndroidStore(_app.state::<Bridge>().0.clone()),
-            dir.join("peers.json"),
-        )
-    }
-    #[cfg(not(any(
-        windows,
-        target_os = "macos",
-        target_os = "linux",
-        target_os = "android",
-        target_os = "ios"
-    )))]
+    commands::load_trust(identity_store(app)?.as_ref(), dir.join("peers.json"))
+}
+
+#[cfg(windows)]
+fn identity_store(_app: &AppHandle) -> Result<Box<dyn SecretStore>, String> {
+    use keystore::credential::{CredentialStore, IDENTITY_TARGET};
+    Ok(Box::new(CredentialStore::new(IDENTITY_TARGET)))
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn identity_store(_app: &AppHandle) -> Result<Box<dyn SecretStore>, String> {
+    use keystore::keychain::{IDENTITY_ACCOUNT, IDENTITY_SERVICE, KeychainStore};
+    Ok(Box::new(KeychainStore::new(
+        IDENTITY_SERVICE,
+        IDENTITY_ACCOUNT,
+    )))
+}
+
+#[cfg(target_os = "linux")]
+fn identity_store(_app: &AppHandle) -> Result<Box<dyn SecretStore>, String> {
+    use keystore::secret_service::{IDENTITY_ACCOUNT, IDENTITY_SERVICE, SecretServiceStore};
+    Ok(Box::new(SecretServiceStore::new(
+        IDENTITY_SERVICE,
+        IDENTITY_ACCOUNT,
+    )))
+}
+
+#[cfg(target_os = "android")]
+fn identity_store(app: &AppHandle) -> Result<Box<dyn SecretStore>, String> {
+    use keystore::android::AndroidStore;
+    Ok(Box::new(AndroidStore(app.state::<Bridge>().0.clone())))
+}
+
+#[cfg(not(any(
+    windows,
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "android",
+    target_os = "ios"
+)))]
+fn identity_store(_app: &AppHandle) -> Result<Box<dyn SecretStore>, String> {
     Err("key store unavailable".to_owned())
 }
 
@@ -1185,6 +1312,7 @@ pub fn run() {
                 Arc::clone(&autosync),
                 sync::serial_writer(claim, synced_writer(app.handle())),
             ));
+            let sink_members = Arc::clone(&sink);
             let relay_control = Arc::new(RelayControl::new(saved.relay.clone()));
             let relay_links = Arc::new(RelayLinks::default());
             if let Ok(t) = &trust {
@@ -1236,6 +1364,12 @@ pub fn run() {
             let restore = saved.auto_sync;
             app.manage(SettingsStore::new(settings_path, saved));
             let account = start_account(app.handle(), data.as_deref());
+            if let Some(account) = account.clone() {
+                sink_members.on_members(Box::new(move |from, msg| {
+                    let account = Arc::clone(&account);
+                    tauri::async_runtime::spawn(async move { account.receive(from, msg).await });
+                }));
+            }
             app.manage(Accounts(account));
             if restore {
                 let _ = switch_auto_sync(app.handle(), true);
@@ -1272,6 +1406,16 @@ pub fn run() {
             account_cancel,
             account_sign_out,
             account_delete,
+            account_refresh,
+            account_wait,
+            account_add,
+            account_join,
+            account_start,
+            account_code,
+            account_accept,
+            account_stop,
+            account_remove,
+            account_reset,
             clear_incoming,
             remove_incoming,
             favorite_incoming,

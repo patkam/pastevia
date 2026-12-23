@@ -14,7 +14,9 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
 use super::tls::relay_client;
-use super::{Config, Fingerprint, Identity, Peers, Tls, TransportError, WsLink, dial_stream};
+use super::{
+    Config, Fingerprint, Identity, Peers, PinSet, Tls, TransportError, WsLink, dial_stream,
+};
 use crate::settings::Relay;
 use pastevia_proto::link::io_err;
 pub use pastevia_proto::relay::Room;
@@ -95,10 +97,52 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+pub type Callers = mpsc::Sender<(Fingerprint, DuplexStream)>;
+
+#[derive(Default)]
+struct Guests {
+    turn: u64,
+    list: Vec<Fingerprint>,
+    callers: Option<Callers>,
+}
+
 #[derive(Default)]
 pub struct RelayLinks {
     session: Mutex<Option<Mux>>,
     nacks: Mutex<HashMap<[u8; 32], u8>>,
+    guests: Mutex<Guests>,
+}
+
+pub struct Visit {
+    links: Arc<RelayLinks>,
+    control: Arc<RelayControl>,
+    turn: u64,
+}
+
+impl Drop for Visit {
+    fn drop(&mut self) {
+        {
+            let mut guests = lock(&self.links.guests);
+            if guests.turn != self.turn {
+                return;
+            }
+            guests.list.clear();
+            guests.callers = None;
+        }
+        self.control.restart();
+    }
+}
+
+#[derive(Debug)]
+struct Admitted {
+    peers: Peers,
+    guests: Vec<Fingerprint>,
+}
+
+impl PinSet for Admitted {
+    fn contains(&self, fp: &Fingerprint) -> bool {
+        self.guests.contains(fp) || self.peers.contains(fp)
+    }
 }
 
 impl RelayLinks {
@@ -111,6 +155,41 @@ impl RelayLinks {
     ) -> Result<WsLink<DuplexStream>, TransportError> {
         let mux = lock(&self.session).clone().ok_or(TransportError::Closed)?;
         dial_stream(mux.dial(peer), own_id, tls, cfg).await
+    }
+
+    pub fn invite(
+        self: &Arc<Self>,
+        control: &Arc<RelayControl>,
+        list: Vec<Fingerprint>,
+        callers: Option<Callers>,
+    ) -> Visit {
+        let turn = {
+            let mut guests = lock(&self.guests);
+            guests.turn += 1;
+            guests.list = list;
+            guests.callers = callers;
+            guests.turn
+        };
+        control.restart();
+        Visit {
+            links: Arc::clone(self),
+            control: Arc::clone(control),
+            turn,
+        }
+    }
+
+    pub fn stream(&self, peer: Fingerprint) -> Option<DuplexStream> {
+        lock(&self.session).as_ref().map(|mux| mux.dial(peer))
+    }
+
+    fn hello(&self, peers: &Peers) -> Vec<Fingerprint> {
+        let mut fps = lock(&self.guests).list.clone();
+        for p in peers.list() {
+            if !fps.contains(&p.fingerprint) {
+                fps.push(p.fingerprint);
+            }
+        }
+        fps
     }
 
     pub fn take_nack(&self, peer: &Fingerprint) -> Option<u8> {
@@ -135,7 +214,22 @@ fn route<A: Fn(Fingerprint, DuplexStream)>(
     peers: &Peers,
     on_accept: &A,
 ) {
-    mux.route(frame, peers, on_accept, &|peer, reason| {
+    let (guests, callers) = {
+        let g = lock(&links.guests);
+        (g.list.clone(), g.callers.clone())
+    };
+    let admitted = Admitted {
+        peers: peers.clone(),
+        guests,
+    };
+    let accept = |from, io| {
+        if peers.contains(&from) {
+            on_accept(from, io);
+        } else if let Some(callers) = &callers {
+            let _ = callers.try_send((from, io));
+        }
+    };
+    mux.route(frame, &admitted, &accept, &|peer, reason| {
         lock(&links.nacks).insert(peer, reason);
     });
 }
@@ -253,7 +347,7 @@ pub async fn run_relay<C, F, S, A>(
     let mut failures = 0u32;
     loop {
         let relay = rx.borrow_and_update().0.clone();
-        let fps: Vec<Fingerprint> = peers.list().into_iter().map(|p| p.fingerprint).collect();
+        let fps = links.hello(&peers);
         let Some(relay) = relay else {
             if rx.changed().await.is_err() {
                 return;
@@ -541,6 +635,7 @@ pub(crate) mod tests {
                     fingerprint: id.fingerprint(),
                     name: "peer".into(),
                     kind: crate::transport::Kind::App,
+                    origin: crate::transport::Origin::Lan,
                 })
                 .unwrap();
         }
@@ -956,6 +1051,7 @@ pub(crate) mod tests {
                 fingerprint: a.id.fingerprint(),
                 name: "tab".into(),
                 kind: crate::transport::Kind::Web,
+                origin: crate::transport::Origin::Lan,
             })
             .unwrap();
         w.inject_b(Frame::Deliver(

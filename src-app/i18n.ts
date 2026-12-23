@@ -130,17 +130,56 @@ const th = {
   historyFailed: "เปลี่ยนการเก็บข้อความเข้าไม่ได้",
   account: "บัญชี",
   accountHint:
-    "ไม่บังคับ ลงชื่อเข้าใช้ด้วย Google เพื่อเห็นรายชื่ออุปกรณ์ของคุณและใช้ relay ของบริการ เซิร์ฟเวอร์เก็บรหัสบัญชี Google ชื่ออุปกรณ์ และวันที่ ไม่เห็นข้อความ และการลงชื่อเข้าใช้อย่างเดียวไม่ทำให้อุปกรณ์เชื่อถือกัน",
+    "ไม่บังคับ ลงชื่อเข้าใช้ด้วย Google เพื่อให้อุปกรณ์ของคุณซิงก์กันข้ามเครือข่าย เซิร์ฟเวอร์เก็บรหัสบัญชี Google ชื่ออุปกรณ์ และวันที่ แต่อ่านข้อความไม่ได้ อุปกรณ์ใหม่ต้องได้รับอนุมัติจากเครื่องเดิมก่อน",
   signIn: "ลงชื่อเข้าใช้ด้วย Google",
   signInWaiting: "ลงชื่อเข้าใช้ในเบราว์เซอร์ที่เพิ่งเปิด",
   signOut: "ออกจากระบบ",
   accountDevices: "อุปกรณ์ในบัญชี",
   thisDevice: "เครื่องนี้",
-  trusted: "จับคู่แล้ว",
-  notTrusted: "ยังไม่ได้จับคู่",
   accountOffline: "ติดต่อเซิร์ฟเวอร์บัญชีไม่ได้ รายชื่ออาจไม่ใช่ล่าสุด",
+  approved: "อนุมัติแล้ว",
+  approvedBy: (name: string) => `เพิ่มโดย ${name}`,
+  pairedOnly: "จับคู่ในวง LAN ยังไม่ได้เพิ่มในบัญชี",
+  notApproved: "ยังไม่ได้อนุมัติ",
+  notListed: "เซิร์ฟเวอร์ไม่แสดงเครื่องนี้แล้ว ยังเชื่อถือกันอยู่จนกว่าคุณจะนำออก",
+  addDevice: (name: string) => `เพิ่ม ${name}`,
+  join: "เข้าร่วม",
+  joinThrough: (name: string) => `เข้าร่วมผ่าน ${name}`,
+  remove: "นำออก",
+  removeDevice: (name: string) => `นำ ${name} ออก`,
+  removeAsk: (names: string) =>
+    `นำออกและเลิกเชื่อถือ ${names} ใช่ไหม เครื่องที่นำออกต้องรีเซ็ตตัวตนก่อนกลับเข้ามา`,
+  removeListedAsk: (name: string) => `นำ ${name} ออกจากรายชื่อใช่ไหม`,
+  joinHint:
+    "เครื่องนี้ยังซิงก์กับเครื่องอื่นในบัญชีไม่ได้ กดรออนุมัติ แล้วเปิด Pastevia ที่เครื่องเดิม ไปที่ตั้งค่า บัญชี และกดเพิ่มที่ชื่อเครื่องนี้",
+  joinOther: "ถ้ามีเครื่องอื่นที่ใช้บัญชีนี้อยู่ก่อน ให้เครื่องนั้นอนุมัติเครื่องนี้ได้",
+  waitApproval: "รออนุมัติ",
+  startOver: "เริ่มใหม่ด้วยเครื่องนี้",
+  startOverAsk:
+    "ใช้เมื่อไม่มีเครื่องเดิมให้อนุมัติแล้ว เครื่องนี้จะเป็นเครื่องแรก และเครื่องเดิมจะไม่เชื่อถือเครื่องนี้",
+  approvalCode: "รหัสอนุมัติ",
+  approvalWaiting: "กำลังรอเครื่องเดิม ไม่เกิน 2 นาที",
+  approvalDialing: (peer: string) => `กำลังติดต่อ ${peer} ที่เครื่องนั้นต้องกดรออนุมัติไว้`,
+  approvalShow: "พิมพ์รหัสนี้ที่เครื่องเดิม",
+  approvalType: (peer: string) => `พิมพ์รหัส 6 หลักที่เห็นบน ${peer}`,
+  approvalTypeHint: "ดูรหัสจากหน้าจอเครื่องใหม่ที่อยู่กับคุณเท่านั้น",
+  approve: "อนุมัติ",
+  approvalChecking: (peer: string) => `รหัสถูกต้อง กด “ตรงกัน” ที่ ${peer} เพื่อจบ`,
+  approvalAsk: (peer: string) => `เครื่องที่ชื่อ ${peer} แจ้งว่าอนุมัติแล้ว`,
+  approvalAskHint:
+    "ดูที่เครื่องเดิม ต้องขึ้นว่ารหัสถูกต้องพร้อมรหัสนี้ ถ้าเครื่องเดิมไม่ขึ้น ให้กด “ไม่ตรง”",
+  joinedThrough: (peer: string) => `เข้าร่วมผ่าน ${peer} แล้ว`,
+  approvedDevice: (peer: string) => `เพิ่ม ${peer} แล้ว`,
+  approvalFailed: "อนุมัติไม่สำเร็จ",
+  revokedNote: "เครื่องนี้ถูกนำออกจากบัญชี ต้องรีเซ็ตตัวตนก่อนเข้าร่วมอีก",
+  resetIdentity: "รีเซ็ตตัวตน",
+  resetIdentityAsk:
+    "เครื่องนี้จะกลายเป็นเครื่องใหม่ ยกเลิกการจับคู่ทั้งหมด ลบข้อความที่เก็บไว้ และเปิดแอปใหม่ ย้อนกลับไม่ได้",
+  resetIdentityYes: "รีเซ็ต",
+  inAccount: "อยู่ในบัญชี",
   deleteAccount: "ลบบัญชี",
-  deleteAccountAsk: "ลบบัญชีและรายชื่ออุปกรณ์ทั้งหมดออกจากเซิร์ฟเวอร์ใช่ไหม ย้อนกลับไม่ได้",
+  deleteAccountAsk:
+    "ลบบัญชีออกจากเซิร์ฟเวอร์ใช่ไหม ย้อนกลับไม่ได้ อุปกรณ์อื่นในบัญชีจะเลิกเชื่อถือกันทันที และต้องรีเซ็ตตัวตนก่อนใช้บัญชีได้อีก",
   deleteAccountYes: "ลบถาวร",
   accountFailed: "ทำรายการกับบัญชีไม่สำเร็จ",
   relay: "Relay สำหรับต่างเครือข่าย",
@@ -191,9 +230,23 @@ const th = {
     "sign-in failed: full": "บัญชีนี้มีอุปกรณ์ครบ 16 เครื่องแล้ว",
     "sign-in failed: bound": "อุปกรณ์นี้อยู่ในบัญชีอื่นแล้ว",
     "sign-in failed: storage": "เซิร์ฟเวอร์บัญชีบันทึกไม่ได้ ลองใหม่ภายหลัง",
-    "device removed from account": "อุปกรณ์นี้ถูกนำออกจากบัญชีแล้ว อุปกรณ์ที่จับคู่ไว้ยังอยู่",
+    "device removed from account":
+      "เซิร์ฟเวอร์นำเครื่องนี้ออกจากบัญชีแล้ว ถ้าลงชื่อเข้าใช้อีกแล้วยังหลุด ให้รีเซ็ตตัวตน",
     "too-many-logins": "ลงชื่อเข้าใช้ถี่เกินไป รอสักครู่แล้วลองใหม่",
     busy: "เซิร์ฟเวอร์บัญชีไม่ว่าง ลองใหม่ภายหลัง",
+    "device revoked from account": "เครื่องนี้ถูกนำออกจากบัญชี ต้องรีเซ็ตตัวตนก่อน",
+    "device not in account list": "ไม่พบเครื่องนี้ในรายชื่อของบัญชี",
+    "device not approved yet": "เครื่องนี้ยังไม่ได้รับอนุมัติ จึงเพิ่มเครื่องอื่นไม่ได้",
+    "device already approved": "เครื่องนี้อยู่ในบัญชีแล้ว",
+    "device is in the account": "เครื่องนี้อยู่ในบัญชี นำออกได้ที่ตั้งค่า บัญชี",
+    "approval already running": "กำลังอนุมัติอยู่",
+    "approval code wrong": "รหัสไม่ตรงหรือถูกยกเลิก ไม่ได้เพิ่มเครื่อง ให้เริ่มใหม่ทั้งสองเครื่อง",
+    "approval refused": "ไม่ได้อนุมัติ",
+    "approval interrupted": "การเชื่อมต่อหลุดระหว่างอนุมัติ ไม่ได้เพิ่มเครื่อง ลองใหม่",
+    "new device not reached":
+      "ติดต่อเครื่องใหม่ไม่ได้ ตรวจว่าเครื่องนั้นกดรออนุมัติและต่ออินเทอร์เน็ตอยู่",
+    "approval wait expired": "หมดเวลารอ ไม่มีเครื่องไหนอนุมัติ",
+    "approval timed out": "หมดเวลาอนุมัติ ลองใหม่",
     "invalid relay": "ที่อยู่หรือ PIN ของ relay ไม่ถูกต้อง",
     "item not found": "ไม่พบรายการนี้แล้ว",
     "favorite limit": "รายการโปรดเต็ม 50 รายการ",
@@ -386,19 +439,64 @@ const en: Messages = {
   historyFailed: "Can't change received history",
   account: "Account",
   accountHint:
-    "Optional. Sign in with Google to see your devices and use the service's relay. The server keeps your Google account id, device names and dates, never your text. Signing in alone doesn't make devices trust each other.",
+    "Optional. Sign in with Google to sync your devices across networks. The server keeps your Google account id, device names and dates, and can't read your text. A device you already use must approve each new one.",
   signIn: "Sign in with Google",
   signInWaiting: "Sign in using the browser that just opened",
   signOut: "Sign out",
   accountDevices: "Devices in this account",
   thisDevice: "This device",
-  trusted: "Paired",
-  notTrusted: "Not paired",
   accountOffline:
     "Can't reach the account server. This list may be out of date",
+  approved: "Approved",
+  approvedBy: (name: string) => `Added by ${name}`,
+  pairedOnly: "Paired on the LAN, not in the account yet",
+  notApproved: "Not approved",
+  notListed:
+    "The server no longer lists this device. It stays trusted until you remove it",
+  addDevice: (name: string) => `Add ${name}`,
+  join: "Join",
+  joinThrough: (name: string) => `Join through ${name}`,
+  remove: "Remove",
+  removeDevice: (name: string) => `Remove ${name}`,
+  removeAsk: (names: string) =>
+    `Remove and stop trusting ${names}? A removed device must reset its identity before it can come back.`,
+  removeListedAsk: (name: string) => `Remove ${name} from the list?`,
+  joinHint:
+    "This device can't sync with the others yet. Choose Wait for approval, then open Pastevia on a device you already use, go to Settings, Account, and choose Add next to this device.",
+  joinOther:
+    "If another device was using this account first, it can approve this one",
+  waitApproval: "Wait for approval",
+  startOver: "Start over with this device",
+  startOverAsk:
+    "Use this when no earlier device is left to approve this one. This becomes the first device, and earlier devices won't trust it.",
+  approvalCode: "Approval code",
+  approvalWaiting: "Waiting for the other device, up to 2 minutes",
+  approvalDialing: (peer: string) =>
+    `Contacting ${peer}. It must be waiting for approval`,
+  approvalShow: "Type this code on the device you already use",
+  approvalType: (peer: string) => `Type the 6-digit code shown on ${peer}`,
+  approvalTypeHint:
+    "Only use a code from the screen of a new device you have with you",
+  approve: "Approve",
+  approvalChecking: (peer: string) =>
+    `The code is right. Choose “Codes match” on ${peer} to finish`,
+  approvalAsk: (peer: string) =>
+    `A device named ${peer} says it approved this one`,
+  approvalAskHint:
+    "Look at the device you already use. It must say the code is right and show this code. If it doesn't, choose “Don't match”.",
+  joinedThrough: (peer: string) => `Joined through ${peer}`,
+  approvedDevice: (peer: string) => `Added ${peer}`,
+  approvalFailed: "Approval failed",
+  revokedNote:
+    "This device was removed from the account. Reset its identity before joining again",
+  resetIdentity: "Reset identity",
+  resetIdentityAsk:
+    "This device becomes a new one: every pairing is dropped, stored text is deleted and the app restarts. This can't be undone.",
+  resetIdentityYes: "Reset",
+  inAccount: "In the account",
   deleteAccount: "Delete account",
   deleteAccountAsk:
-    "Delete the account and its device list from the server? This can't be undone.",
+    "Delete the account from the server? This can't be undone. The other devices stop trusting each other at once and must reset their identity before they can use an account again.",
   deleteAccountYes: "Delete for good",
   accountFailed: "The account action failed",
   relay: "Relay for other networks",
@@ -458,9 +556,27 @@ const en: Messages = {
     "sign-in failed: storage":
       "The account server couldn't save the sign-in. Try again later",
     "device removed from account":
-      "This device was removed from the account. Paired devices are kept",
+      "The server removed this device from the account. If it happens again after signing in, reset the identity",
     "too-many-logins": "Too many sign-ins. Wait a moment and try again",
     busy: "The account server is busy. Try again later",
+    "device revoked from account":
+      "This device was removed from the account. Reset its identity first",
+    "device not in account list": "This device isn't in the account's list",
+    "device not approved yet":
+      "This device isn't approved yet, so it can't add others",
+    "device already approved": "This device is already in the account",
+    "device is in the account":
+      "This device is in the account. Remove it in Settings, Account",
+    "approval already running": "An approval is already running",
+    "approval code wrong":
+      "The code didn't match or was cancelled. No device was added. Start again on both devices",
+    "approval refused": "Not approved",
+    "approval interrupted":
+      "The connection dropped during approval. No device was added. Try again",
+    "new device not reached":
+      "Can't reach the new device. Check that it's waiting for approval and online",
+    "approval wait expired": "No device approved this one in time",
+    "approval timed out": "Approval timed out. Try again",
     "invalid relay": "Invalid relay address or PIN",
     "item not found": "This item is gone",
     "favorite limit": "50 favorites is the limit",

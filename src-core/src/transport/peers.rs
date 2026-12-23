@@ -16,6 +16,22 @@ pub struct Peer {
     pub name: String,
     #[serde(default)]
     pub kind: Kind,
+    #[serde(default, skip_serializing_if = "Origin::is_lan")]
+    pub origin: Origin,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Origin {
+    #[default]
+    Lan,
+    Account,
+}
+
+impl Origin {
+    fn is_lan(&self) -> bool {
+        *self == Self::Lan
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,6 +99,13 @@ impl Peers {
             list.retain(|p| p.fingerprint != peer.fingerprint);
             list.push(peer);
         })
+    }
+
+    pub fn drop_where(&self, gone: impl Fn(&Peer) -> bool) -> Result<(), PeersError> {
+        if self.read().iter().any(&gone) {
+            self.change(|list| list.retain(|p| !gone(p)))?;
+        }
+        Ok(())
     }
 
     pub fn replace(&self, peer: Peer) -> Result<bool, PeersError> {
@@ -178,6 +201,7 @@ pub(crate) fn pins(fps: &[Fingerprint]) -> Peers {
             fingerprint,
             name: "test".to_owned(),
             kind: Kind::App,
+            origin: crate::transport::Origin::Lan,
         })
         .collect();
     Peers {
@@ -214,6 +238,7 @@ mod tests {
             fingerprint: Identity::generate().fingerprint(),
             name: name.to_owned(),
             kind: Kind::App,
+            origin: crate::transport::Origin::Lan,
         }
     }
 
@@ -222,6 +247,7 @@ mod tests {
             fingerprint: fp,
             name: name.to_owned(),
             kind: Kind::Web,
+            origin: crate::transport::Origin::Lan,
         }
     }
 
@@ -382,5 +408,29 @@ mod tests {
         assert!(valid_name(&"ก".repeat(64)));
         assert!(!valid_name(&"ก".repeat(65)));
         assert!(!valid_name(""));
+    }
+
+    #[test]
+    fn origin_is_saved_only_for_account_peers() {
+        let path = temp_dir().join("peers.json");
+        let peers = Peers::load(path.clone()).unwrap();
+        let (old, new) = (peer("old"), peer("new"));
+        let new = Peer {
+            origin: Origin::Account,
+            ..new
+        };
+        peers.add(old.clone()).unwrap();
+        peers.add(new.clone()).unwrap();
+        let json = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(json.matches("origin").count(), 1);
+        assert_eq!(
+            Peers::load(path.clone()).unwrap().list(),
+            [old.clone(), new]
+        );
+        peers.drop_where(|p| p.origin == Origin::Account).unwrap();
+        assert_eq!(Peers::load(path.clone()).unwrap().list(), [old]);
+        std::fs::remove_file(&path).unwrap();
+        peers.drop_where(|p| p.origin == Origin::Account).unwrap();
+        assert!(!path.exists());
     }
 }

@@ -818,6 +818,7 @@ mod tests {
             fingerprint: Identity::generate().fingerprint(),
             name: "PC".into(),
             kind: crate::transport::Kind::App,
+            origin: crate::transport::Origin::Lan,
         };
         let g = s.begin(Status::Connecting).unwrap();
         s.finish(g, Err(PairError::Rejected));
@@ -845,6 +846,7 @@ mod tests {
             fingerprint: Identity::generate().fingerprint(),
             name: "PC".into(),
             kind: crate::transport::Kind::App,
+            origin: crate::transport::Origin::Lan,
         };
         std::thread::spawn(move || s.finish(g, Ok(peer)));
         let status = rx
@@ -954,6 +956,7 @@ mod tests {
                     fingerprint: a.id.fingerprint(),
                     name: "browser".into(),
                     kind: Kind::Web,
+                    origin: crate::transport::Origin::Lan,
                 }]
             );
         }
@@ -1032,6 +1035,7 @@ mod tests {
                 fingerprint: Identity::generate().fingerprint(),
                 name: "tab".into(),
                 kind: Kind::Web,
+                origin: crate::transport::Origin::Lan,
             }
         }
 

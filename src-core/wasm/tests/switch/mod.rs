@@ -311,6 +311,7 @@ impl Switch {
                     fingerprint: *f,
                     name: n.to_string(),
                     kind: *k,
+                    origin: pastevia_lib::transport::Origin::Lan,
                 })
                 .unwrap();
         }

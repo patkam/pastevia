@@ -5,6 +5,7 @@ use std::time::Duration;
 use ring::digest::{SHA256, digest};
 use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::timeout;
 
 use super::{
@@ -19,6 +20,15 @@ pub const PAIR_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Code(u32);
+
+impl Code {
+    pub(crate) fn typed(self, text: &str) -> bool {
+        let digits: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        digits.len() == 6
+            && digits.bytes().all(|b| b.is_ascii_digit())
+            && digits.parse::<u32>().is_ok_and(|n| n == self.0)
+    }
+}
 
 impl fmt::Display for Code {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -244,12 +254,10 @@ async fn accept_one(
     timeout(arm, first).await.map_err(|_| PairError::Expired)
 }
 
-async fn initiate(
-    link: &mut PairingLink,
+pub(crate) async fn open_code<S: AsyncRead + AsyncWrite + Unpin>(
+    link: &mut PairingLink<S>,
     name: &str,
-    confirm: &mut impl Confirm,
-    peers: &Peers,
-) -> Result<Peer, PairError> {
+) -> Result<(Code, String), PairError> {
     let binding = link.channel_binding();
     let ni = nonce()?;
     let hello = Msg::Hello {
@@ -266,7 +274,17 @@ async fn initiate(
     };
     let peer = checked(peer)?;
     write_msg(&mut link.stream, &Msg::Reveal { nonce: ni }).await?;
-    finish(link, Some(code(&binding, &ni, &nr)), peer, confirm, peers).await
+    Ok((code(&binding, &ni, &nr), peer))
+}
+
+async fn initiate(
+    link: &mut PairingLink,
+    name: &str,
+    confirm: &mut impl Confirm,
+    peers: &Peers,
+) -> Result<Peer, PairError> {
+    let (code, peer) = open_code(link, name).await?;
+    finish(link, Some(code), peer, confirm, peers).await
 }
 
 async fn respond(
@@ -293,6 +311,27 @@ async fn respond(
         }
         _ => return Err(PairError::Protocol),
     };
+    let (code, peer) = answer_code(link, name, peer, c).await?;
+    finish(link, Some(code), peer, confirm, peers).await
+}
+
+pub(crate) async fn respond_code<S: AsyncRead + AsyncWrite + Unpin>(
+    link: &mut PairingLink<S>,
+    name: &str,
+) -> Result<(Code, String), PairError> {
+    match read_msg(&mut link.stream).await? {
+        Msg::Hello { name: peer, commit } => answer_code(link, name, peer, commit).await,
+        _ => Err(PairError::Protocol),
+    }
+}
+
+async fn answer_code<S: AsyncRead + AsyncWrite + Unpin>(
+    link: &mut PairingLink<S>,
+    name: &str,
+    peer: String,
+    c: [u8; 32],
+) -> Result<(Code, String), PairError> {
+    let binding = link.channel_binding();
     let peer = checked(peer)?;
     let nr = nonce()?;
     let reply = Msg::Nonce {
@@ -306,7 +345,7 @@ async fn respond(
     if commit(&binding, &ni) != c {
         return Err(PairError::Protocol);
     }
-    finish(link, Some(code(&binding, &ni, &nr)), peer, confirm, peers).await
+    Ok((code(&binding, &ni, &nr), peer))
 }
 
 async fn finish(
@@ -320,6 +359,7 @@ async fn finish(
         fingerprint: link.peer_fingerprint(),
         name: peer_name,
         kind: crate::transport::Kind::App,
+        origin: crate::transport::Origin::Lan,
     };
     let accepted = confirm.confirm(code, &peer.name).await;
     let paired_before = peers.contains(&peer.fingerprint);
@@ -609,6 +649,7 @@ mod tests {
             fingerprint: b.fingerprint(),
             name: "old".to_owned(),
             kind: crate::transport::Kind::App,
+            origin: crate::transport::Origin::Lan,
         })
         .unwrap();
         let (mut ma, mut mb) = (Mock::new(true), Mock::new(false));
@@ -640,6 +681,7 @@ mod tests {
             fingerprint: b.fingerprint(),
             name: "old".to_owned(),
             kind: crate::transport::Kind::App,
+            origin: crate::transport::Origin::Lan,
         })
         .unwrap();
         let mut ma = RevokeThenAccept(&pa, b.fingerprint());
@@ -711,6 +753,7 @@ mod tests {
             fingerprint: b.fingerprint(),
             name: "old".to_owned(),
             kind: crate::transport::Kind::App,
+            origin: crate::transport::Origin::Lan,
         })
         .unwrap();
         let mut ma = Mock::new(true);
@@ -735,6 +778,7 @@ mod tests {
             fingerprint: b.fingerprint(),
             name: "Chrome".to_owned(),
             kind: crate::transport::Kind::Web,
+            origin: crate::transport::Origin::Lan,
         };
         pa.add(old.clone()).unwrap();
         let (mut ma, mut mb) = (Mock::new(true), Mock::new(false));
