@@ -1,0 +1,67 @@
+name: web
+
+on:
+  push:
+    paths:
+      - "src-core/Cargo.lock"
+      - "src-core/Cargo.toml"
+      - "src-core/.cargo/**"
+      - "src-core/proto/**"
+      - "src-core/wasm/**"
+      - "src-web-client/**"
+      - "src-app/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "tsconfig*.json"
+      - "vite.web.config.ts"
+      - ".github/workflows/web.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CC_wasm32_unknown_unknown: clang
+
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-core
+      - name: environment
+        run: rustc --version && clang --version && wasm-bindgen --version && google-chrome --version && "$CHROMEWEBDRIVER/chromedriver" --version
+      - name: pnpm install
+        run: pnpm install --frozen-lockfile
+      - name: cargo build proto
+        working-directory: src-core
+        run: cargo build -p pastevia-proto --target wasm32-unknown-unknown
+      - name: cargo clippy wasm
+        working-directory: src-core
+        run: |
+          cargo clippy -p pastevia-proto --target wasm32-unknown-unknown -- -D warnings
+          cargo clippy -p pastevia-wasm --target wasm32-unknown-unknown -- -D warnings
+      - name: wasm browser test
+        working-directory: src-core
+        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test -p pastevia-wasm --target wasm32-unknown-unknown --test browser
+      - name: pnpm build web
+        run: pnpm build:web
