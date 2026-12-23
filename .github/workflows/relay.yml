@@ -5,6 +5,7 @@ on:
     paths:
       - "relay/**"
       - ".github/workflows/relay.yml"
+      - ".github/scripts/relay-container.sh"
   workflow_dispatch:
 
 permissions:
@@ -36,5 +37,5 @@ jobs:
       - name: coverage
         run: |
           go tool cover -func=cover.out | awk '/^total:/ { print; sub(/%/, "", $3); seen = 1; if ($3 + 0 < 95) { print "relay coverage below 95%"; exit 1 } } END { if (!seen) exit 1 }'
-      - name: docker build
-        run: docker build -t pastevia-relay .
+      - name: container follows the readme
+        run: bash ../.github/scripts/relay-container.sh

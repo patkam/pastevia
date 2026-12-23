@@ -17,7 +17,7 @@ trap cleanup EXIT
 
 case "$kind" in
   x11)
-    Xvfb -displayfd 5 -screen 0 1024x768x24 -nolisten tcp 5>"$run/display" 2>/dev/null &
+    Xvfb ${XVFB_DISPLAY:-} -displayfd 5 -screen 0 1024x768x24 -nolisten tcp 5>"$run/display" 2>/dev/null &
     pids+=($!)
     for _ in $(seq 100); do
       [ -s "$run/display" ] && break

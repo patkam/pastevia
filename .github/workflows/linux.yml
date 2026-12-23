@@ -9,6 +9,8 @@ on:
       - "pnpm-lock.yaml"
       - ".github/workflows/linux.yml"
       - ".github/scripts/linux-session.sh"
+      - ".github/scripts/linux-two-apps.*"
+      - ".github/scripts/relay-container.sh"
   workflow_dispatch:
 
 permissions:
@@ -21,7 +23,7 @@ concurrency:
 jobs:
   linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4
@@ -41,7 +43,7 @@ jobs:
       - name: system packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev xvfb sway weston gnome-keyring dbus-x11 xclip wl-clipboard
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev xvfb sway weston gnome-keyring dbus-x11 xclip wl-clipboard webkit2gtk-driver tcpdump
       - name: environment
         run: lsb_release -ds && uname -m && rustc --version && node --version
       - name: pnpm install
@@ -67,15 +69,18 @@ jobs:
       - name: cargo test ignored x11
         working-directory: src-core
         timeout-minutes: 10
-        run: bash ../.github/scripts/linux-session.sh x11 cargo test -- --ignored --test-threads=1 --skip worst_case_is_fast --skip start_says_not_supported --skip pv18_peer
+        run: bash ../.github/scripts/linux-session.sh x11 cargo test -- --ignored --test-threads=1 --skip worst_case_is_fast --skip start_says_not_supported --skip pv18_peer --skip through_running_relay
       - name: cargo test ignored wayland data-control (sway)
         working-directory: src-core
         timeout-minutes: 10
-        run: bash ../.github/scripts/linux-session.sh sway cargo test -- --ignored --test-threads=1 --skip worst_case_is_fast --skip start_says_not_supported --skip pv18_peer
+        run: bash ../.github/scripts/linux-session.sh sway cargo test -- --ignored --test-threads=1 --skip worst_case_is_fast --skip start_says_not_supported --skip pv18_peer --skip through_running_relay
       - name: cargo test ignored wayland without data-control (weston)
         working-directory: src-core
         timeout-minutes: 10
         run: bash ../.github/scripts/linux-session.sh weston cargo test -- --ignored --exact watcher::linux::tests::start_says_not_supported
+      - name: app code through the relay container
+        timeout-minutes: 10
+        run: bash .github/scripts/relay-container.sh app
       - name: free disk for coverage build
         run: rm -rf src-core/target/debug && df -h .
       - name: cargo cov
@@ -86,6 +91,11 @@ jobs:
       - name: tauri build deb appimage
         timeout-minutes: 20
         run: pnpm tauri build --bundles deb,appimage
+      - name: two installed apps pair and sync
+        timeout-minutes: 10
+        run: |
+          sudo apt-get install -y ./src-core/target/release/bundle/deb/*.deb
+          bash .github/scripts/linux-two-apps.sh /usr/bin/pastevia
       - uses: actions/upload-artifact@v4
         with:
           name: pastevia-linux

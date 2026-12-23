@@ -1593,15 +1593,39 @@ mod net_tests {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "builds and runs the Go relay from ../relay"]
     async fn through_go_relay() {
-        use crate::transport::relay::tests::up;
         let (_relay, cfg_relay) = start_go_relay();
         let (a, b) = (
             Arc::new(Identity::generate()),
             Arc::new(Identity::generate()),
         );
-        let na = relay_node(Arc::clone(&a), &b, &cfg_relay);
-        let nb = relay_node(Arc::clone(&b), &a, &cfg_relay);
-        tokio::time::timeout(Duration::from_secs(20), async {
+        text_and_image_through(&cfg_relay, a, b).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs a running relay; see .github/scripts/relay-container.sh"]
+    async fn through_running_relay() {
+        let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
+        let relay =
+            crate::settings::relay_input(&env("PV29_ADDR"), &env("PV29_PIN")).expect("PV29 relay");
+        let (a, b) = (
+            Arc::new(Identity::generate()),
+            Arc::new(Identity::generate()),
+        );
+        let hex = |id: &Identity| crate::transport::relay::tests::hex(&id.fingerprint().0);
+        let listed = format!("{} a\n{} b\n", hex(&a), hex(&b));
+        std::fs::write(env("PV29_ALLOW"), listed).unwrap();
+        text_and_image_through(&relay, a, b).await;
+    }
+
+    async fn text_and_image_through(
+        cfg_relay: &crate::settings::Relay,
+        a: Arc<Identity>,
+        b: Arc<Identity>,
+    ) {
+        use crate::transport::relay::tests::up;
+        let na = relay_node(Arc::clone(&a), &b, cfg_relay);
+        let nb = relay_node(Arc::clone(&b), &a, cfg_relay);
+        tokio::time::timeout(Duration::from_secs(60), async {
             up(&na.links).await;
             up(&nb.links).await;
         })
@@ -2179,10 +2203,15 @@ mod net_tests {
             d.push(t.elapsed());
             assert_eq!(r, Ok(()));
         }
+        assert_p95_under_500ms("loopback", d);
+    }
+
+    fn assert_p95_under_500ms(path: &str, mut d: Vec<Duration>) {
         d.sort();
+        let n = d.len();
         let p95 = d[(n * 95).div_ceil(100) - 1];
         eprintln!(
-            "pv14 latency n={n} p50={:?} p95={p95:?} max={:?}",
+            "pv14 latency {path} n={n} p50={:?} p95={p95:?} max={:?}",
             d[n / 2],
             d[n - 1]
         );
@@ -2288,6 +2317,8 @@ mod net_tests {
     }
 
     const PV18_WAIT: Duration = Duration::from_secs(120);
+    const PV14_DONE: &str = "pv14 done";
+    const PV14_SETTLE: Duration = Duration::from_secs(2);
 
     async fn pv18_other_identity(dir: &std::path::Path, other: &str) -> Identity {
         let path = dir.join(format!("{other}.id"));
@@ -2323,6 +2354,7 @@ mod net_tests {
         else {
             panic!("set PV18_ROLE (serve|send), PV18_DIR and PV18_ADDR");
         };
+        let latency = env("PV14_LATENCY").is_some();
         let other = match role.as_str() {
             "serve" => "send",
             "send" => "serve",
@@ -2340,6 +2372,10 @@ mod net_tests {
                 pv18_wait_for(&inbox, text).await;
             }
             assert_eq!(inbox.list().len(), SAMPLES.len());
+            if latency {
+                pv18_wait_for(&inbox, PV14_DONE).await;
+                tokio::time::sleep(PV14_SETTLE).await;
+            }
             eprintln!("pv18 serve {bound} ok n={}", SAMPLES.len());
         } else {
             for text in SAMPLES {
@@ -2350,6 +2386,18 @@ mod net_tests {
                     result = send(&me, &peer, addr, text).await;
                 }
                 assert_eq!(result, Ok(()), "{text:?}");
+            }
+            if latency {
+                tokio::time::sleep(PV14_SETTLE).await;
+                let text = "a".repeat(1024);
+                let mut d = Vec::with_capacity(200);
+                for _ in 0..200 {
+                    let start = std::time::Instant::now();
+                    assert_eq!(send(&me, &peer, addr, &text).await, Ok(()));
+                    d.push(start.elapsed());
+                }
+                assert_eq!(send(&me, &peer, addr, PV14_DONE).await, Ok(()));
+                assert_p95_under_500ms(&addr.to_string(), d);
             }
             eprintln!("pv18 send {addr} ok n={}", SAMPLES.len());
         }

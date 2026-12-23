@@ -8,6 +8,7 @@ on:
       - "package.json"
       - "pnpm-lock.yaml"
       - ".github/workflows/android.yml"
+      - ".github/scripts/android-release-start.sh"
   workflow_dispatch:
 
 permissions:
@@ -20,7 +21,7 @@ concurrency:
 jobs:
   android:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4
@@ -47,6 +48,7 @@ jobs:
           {
             echo "NDK_HOME=$ndk"
             echo "ANDROID_NDK_HOME=$ndk"
+            echo "BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 | sort -V | tail -n 1)"
             echo "CC_aarch64_linux_android=$bin/aarch64-linux-android24-clang"
             echo "AR_aarch64_linux_android=$bin/llvm-ar"
           } >> "$GITHUB_ENV"
@@ -60,6 +62,17 @@ jobs:
         run: cargo clippy --target aarch64-linux-android --lib -- -D warnings
       - name: tauri build debug apk
         run: pnpm tauri android build --debug --target x86_64 --apk --ci
+      - name: tauri build release apks
+        run: |
+          pnpm tauri android build --target aarch64 x86_64 --split-per-abi --apk --ci
+          keytool -genkeypair -keystore "$RUNNER_TEMP/test.jks" -storepass pastevia-test -alias test \
+            -keyalg RSA -keysize 2048 -validity 30 -dname "CN=Pastevia CI test"
+          mkdir release-apk
+          for abi in arm64 x86_64; do
+            "$BUILD_TOOLS/apksigner" sign --ks "$RUNNER_TEMP/test.jks" --ks-pass pass:pastevia-test \
+              --out "release-apk/pastevia-$abi-release-test-signed.apk" \
+              "src-core/gen/android/app/build/outputs/apk/$abi/release/app-$abi-release-unsigned.apk"
+          done
       - name: allow kvm
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
@@ -73,7 +86,9 @@ jobs:
           arch: x86_64
           disable-animations: true
           working-directory: src-core/gen/android
-          script: ./gradlew connectedX86_64DebugAndroidTest -x rustBuildX86_64Debug
+          script: |
+            ./gradlew connectedX86_64DebugAndroidTest -x rustBuildX86_64Debug
+            bash "$GITHUB_WORKSPACE/.github/scripts/android-release-start.sh" "$GITHUB_WORKSPACE/release-apk/pastevia-x86_64-release-test-signed.apk"
       - name: test results
         run: |
           grep -rhoE '<testsuite [^>]*' src-core/gen/android/app/build/outputs/androidTest-results --include='*.xml' | tee suites.txt
@@ -83,4 +98,9 @@ jobs:
         with:
           name: pastevia-android-debug-apk
           path: src-core/gen/android/app/build/outputs/apk/x86_64/debug/*.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pastevia-android-phone-test-apk
+          path: release-apk/pastevia-arm64-release-test-signed.apk
           if-no-files-found: error
