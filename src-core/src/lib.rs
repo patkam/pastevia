@@ -1,3 +1,4 @@
+pub mod account;
 pub mod autosync;
 pub mod budget;
 pub mod clipboard;
@@ -25,6 +26,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 #[cfg(desktop)]
 use std::time::Duration;
 
+use account::Account;
 use autosync::AutoSync;
 #[cfg(desktop)]
 use clipboard::SystemClipboard;
@@ -52,6 +54,8 @@ use tokio::sync::watch;
 use transport::{Config, Listener, RelayControl, RelayLinks, Tls, run_relay};
 
 struct TrustState(Result<Trust, String>);
+
+struct Accounts(Option<Arc<Account>>);
 
 struct DeviceName(Mutex<String>);
 
@@ -612,14 +616,88 @@ struct RelayArgs {
 fn set_relay(
     store: State<SettingsStore>,
     control: State<Arc<RelayControl>>,
+    accounts: State<Accounts>,
     relay: Option<RelayArgs>,
 ) -> Result<(), String> {
     let relay = relay
         .map(|r| settings::relay_input(&r.addr, &r.pin))
         .transpose()?;
     store.update(|s| s.relay = relay.clone())?;
-    control.set(relay);
+    control.set(relay.or_else(|| accounts.0.as_ref().and_then(|a| a.relay())));
     Ok(())
+}
+
+const NO_ACCOUNTS: &str = "accounts unavailable";
+
+fn account_of(accounts: &Accounts) -> Result<&Arc<Account>, String> {
+    accounts.0.as_ref().ok_or_else(|| NO_ACCOUNTS.to_owned())
+}
+
+#[tauri::command]
+fn account_status(accounts: State<Accounts>) -> account::Status {
+    accounts
+        .0
+        .as_ref()
+        .map_or_else(account::off, |a| a.status())
+}
+
+#[tauri::command]
+async fn account_sign_in(accounts: State<'_, Accounts>) -> Result<(), String> {
+    account_of(&accounts)?.sign_in().await
+}
+
+#[tauri::command]
+fn account_cancel(accounts: State<Accounts>) -> Result<(), String> {
+    account_of(&accounts)?.cancel();
+    Ok(())
+}
+
+#[tauri::command]
+async fn account_sign_out(accounts: State<'_, Accounts>) -> Result<(), String> {
+    account_of(&accounts)?.sign_out().await
+}
+
+#[tauri::command]
+async fn account_delete(accounts: State<'_, Accounts>) -> Result<(), String> {
+    account_of(&accounts)?.delete().await
+}
+
+#[cfg(desktop)]
+const ACCOUNT_SERVER: Option<&str> = option_env!("PASTEVIA_ACCOUNT_SERVER");
+
+#[cfg(desktop)]
+fn start_account(app: &AppHandle, data_dir: Option<&Path>) -> Option<Arc<Account>> {
+    let trust = app.state::<TrustState>();
+    let t = trust.0.as_ref().ok()?;
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let roots = Arc::new(rustls_platform_verifier::Verifier::new(provider).ok()?);
+    let client = account::client::Client::new(ACCOUNT_SERVER?, &t.identity, roots)?;
+    let (named, relayed) = (app.clone(), app.clone());
+    let hooks = account::Hooks {
+        open: Box::new(|url| open::that_detached(url).is_ok()),
+        name: Box::new(move || current_name(&named.state::<DeviceName>())),
+        relay: Box::new(move |relay| {
+            if relayed.state::<SettingsStore>().get().relay.is_none() {
+                relayed.state::<Arc<RelayControl>>().set(relay);
+            }
+        }),
+    };
+    let account = Arc::new(Account::new(
+        client,
+        t.identity.fingerprint(),
+        t.peers.clone(),
+        data_dir?.join("account.json"),
+        hooks,
+        account::Timing::default(),
+    ));
+    let running = Arc::clone(&account);
+    tauri::async_runtime::spawn(async move { running.run().await });
+    Some(account)
+}
+
+#[cfg(mobile)]
+fn start_account(_app: &AppHandle, _data_dir: Option<&Path>) -> Option<Arc<Account>> {
+    None
 }
 
 fn spawn_relay(t: &Trust, control: &Arc<RelayControl>, links: &Arc<RelayLinks>, sink: &Arc<Sink>) {
@@ -1157,6 +1235,8 @@ pub fn run() {
             app.manage(Language(Mutex::new(lang)));
             let restore = saved.auto_sync;
             app.manage(SettingsStore::new(settings_path, saved));
+            let account = start_account(app.handle(), data.as_deref());
+            app.manage(Accounts(account));
             if restore {
                 let _ = switch_auto_sync(app.handle(), true);
             }
@@ -1187,6 +1267,11 @@ pub fn run() {
             set_history_days,
             relay_config,
             set_relay,
+            account_status,
+            account_sign_in,
+            account_cancel,
+            account_sign_out,
+            account_delete,
             clear_incoming,
             remove_incoming,
             favorite_incoming,

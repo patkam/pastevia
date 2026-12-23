@@ -37,6 +37,9 @@ qrcode = { version = "0.15.0", default-features = false }
 if-addrs = "0.16.0"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 base64 = "0.23"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util", "rt-multi-thread"] }
@@ -45,6 +48,8 @@ tokio = { version = "1", features = ["test-util", "rt-multi-thread"] }
 tauri = { version = "2", features = ["tray-icon"] }
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 tauri-plugin-single-instance = "2"
+rustls-platform-verifier = { version = "0.7", default-features = false }
+open = { version = "5", features = ["shellexecute-on-windows"] }
 
 [target.'cfg(windows)'.dependencies]
 dom_query = { version = "0.30", default-features = false }

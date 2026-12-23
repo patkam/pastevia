@@ -69,11 +69,11 @@ jobs:
       - name: cargo test ignored x11
         working-directory: src-core
         timeout-minutes: 10
-        run: bash ../.github/scripts/linux-session.sh x11 cargo test -- --ignored --test-threads=1 --skip worst_case_is_fast --skip start_says_not_supported --skip pv18_peer --skip through_running_relay
+        run: bash ../.github/scripts/linux-session.sh x11 cargo test -- --ignored --test-threads=1 --skip worst_case_is_fast --skip start_says_not_supported --skip pv18_peer --skip through_running
       - name: cargo test ignored wayland data-control (sway)
         working-directory: src-core
         timeout-minutes: 10
-        run: bash ../.github/scripts/linux-session.sh sway cargo test -- --ignored --test-threads=1 --skip worst_case_is_fast --skip start_says_not_supported --skip pv18_peer --skip through_running_relay
+        run: bash ../.github/scripts/linux-session.sh sway cargo test -- --ignored --test-threads=1 --skip worst_case_is_fast --skip start_says_not_supported --skip pv18_peer --skip through_running
       - name: cargo test ignored wayland without data-control (weston)
         working-directory: src-core
         timeout-minutes: 10

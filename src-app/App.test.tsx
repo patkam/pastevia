@@ -2355,3 +2355,28 @@ it("highlights only the received text that was copied last", async () => {
   expect(screen.getByText("first").tagName).toBe("P");
   expect(screen.getByText("second").tagName).toBe("MARK");
 });
+
+const account = (more: object) => ({
+  state: "signedOut",
+  devices: [],
+  offline: false,
+  relay: false,
+  error: null,
+  ...more,
+});
+
+it("hides the account section when this build has no account server", async () => {
+  handlers.account_status = () => account({ state: "off" });
+  render(<App />);
+  await userEvent.click(await screen.findByRole("button", { name: "ตั้งค่า" }));
+  expect(screen.queryByRole("group", { name: "บัญชี" })).toBeNull();
+});
+
+it("counts the account's relay as a relay", async () => {
+  handlers.list_paired = () => [{ id: "a", name: "phone", kind: "app" }];
+  handlers.account_status = () => account({ state: "signedIn", relay: true });
+  render(<App />);
+  expect(await screen.findByText("ผ่าน relay")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "ตั้งค่า" }));
+  expect(screen.getByRole("group", { name: "บัญชี" })).toBeInTheDocument();
+});
