@@ -9,7 +9,7 @@
 - ห้ามเขียน comment ในโค้ดและไฟล์ตั้งค่า (รวม doc comment `///` `//!` `/** */` และ `// SAFETY:`) ให้ชื่อและการทดสอบอธิบายเจตนาแทน ยกเว้น directive ที่เครื่องมือต้องใช้ เช่น shebang `#!`, `/// <reference ...>`, `biome-ignore`
 - เพิ่มการทดสอบหน่วยและการถดถอย ใช้ mock สำหรับระบบและเครือข่าย
 - รัน pnpm lint, pnpm test, cargo fmt --check, cargo clippy, cargo test, cargo cov, gofmt, go vet, go test เมื่อกำหนดไว้ และบันทึกผลจริง
-- coverage ต้องไม่ต่ำกว่า 95% ทั้ง src-app (pnpm test), src-core (cargo cov) และ relay (go test -coverprofile)
+- coverage ต้องไม่ต่ำกว่า 95% ทั้ง src-app และ src-web (pnpm test), src-core (cargo cov) และ relay (go test -coverprofile)
 - ไม่อ้างว่าทดสอบ macOS/iOS/Linux บน Windows
 - ไม่ commit ความลับหรือเปลี่ยนขอบเขตโดยไม่รายงาน
 - รายงานไฟล์ที่เปลี่ยน หลักฐานทดสอบ ความเสี่ยง และงานคงเหลือ
@@ -20,6 +20,7 @@
 pnpm lint
 pnpm test
 pnpm build
+pnpm --filter pastevia-site build   # เว็บไซต์ static ใน src-web/dist
 cd src-core
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings

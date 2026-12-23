@@ -51,7 +51,11 @@ export default defineConfig(() => ({
     exclude: [...configDefaults.exclude, ".claude/**"],
     coverage: {
       provider: "v8",
-      include: ["src-app/**/*.{ts,tsx}", "src-web-client/**/*.{ts,tsx}"],
+      include: [
+        "src-app/**/*.{ts,tsx}",
+        "src-web-client/**/*.{ts,tsx}",
+        "src-web/src/**/*.{ts,tsx}",
+      ],
       exclude: [
         "src-app/main.tsx",
         "src-app/components/ui/**",
@@ -63,6 +67,8 @@ export default defineConfig(() => ({
         "src-web-client/pkg/**",
         "src-web-client/test/**",
         "src-web-client/**/*.test.{ts,tsx}",
+        "src-web/src/client.ts",
+        "src-web/**/*.test.{ts,tsx}",
       ],
       thresholds: { lines: 95, functions: 95, branches: 95, statements: 95 },
     },
