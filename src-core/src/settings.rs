@@ -93,8 +93,13 @@ pub struct Settings {
     pub history_days: u8,
     #[serde(default, deserialize_with = "lenient_relay")]
     pub relay: Option<Relay>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_manual")]
     pub manual: Vec<String>,
+}
+
+fn lenient_manual<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let value = <serde_json::Value as serde::Deserialize>::deserialize(d)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 fn lenient_relay<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Relay>, D::Error> {
@@ -297,6 +302,23 @@ mod tests {
         let s = load(&p);
         assert!(s.manual.is_empty());
         assert!(s.auto_sync);
+    }
+
+    #[test]
+    fn damaged_manual_addresses_are_dropped_keeping_the_rest() {
+        for manual in [
+            r#""10.0.0.9:47321""#,
+            "7",
+            "null",
+            r#"["10.0.0.9:47321",7]"#,
+        ] {
+            let json =
+                format!(r#"{{"name":"Desk","auto_sync":true,"paused":[],"manual":{manual}}}"#);
+            let s = load(&file_with(json.as_bytes()));
+            assert!(s.manual.is_empty(), "{manual}");
+            assert_eq!(s.name.as_deref(), Some("Desk"), "{manual}");
+            assert!(s.auto_sync, "{manual}");
+        }
     }
 
     #[test]

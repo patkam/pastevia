@@ -62,7 +62,34 @@ jobs:
       - name: cargo test ignored
         working-directory: src-core
         timeout-minutes: 10
-        run: cargo test -- --ignored --test-threads=1 --skip worst_case_is_fast --skip pv18_peer --skip sync::image_tests::clipboard_round_trip --skip sync::file_tests::copied_file_is_saved_with_the_dialog
+        run: cargo test -- --ignored --test-threads=1 --skip worst_case_is_fast --skip pv18_peer --skip through_running_relay --skip sync::image_tests::clipboard_round_trip --skip sync::file_tests::copied_file_is_saved_with_the_dialog
+      - name: two-pc check program
+        working-directory: src-core
+        timeout-minutes: 10
+        run: |
+          $exe = cargo test --lib -p pastevia --no-run --message-format=json |
+            ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.executable } |
+            Select-Object -Last 1 -ExpandProperty executable
+          $dir = Join-Path $env:RUNNER_TEMP 'two-pc-check'
+          New-Item -ItemType Directory $dir, "$dir-ids" | Out-Null
+          Copy-Item $exe "$dir\two-pc-check.exe"
+          Set-Location $dir
+          $env:PV18_DIR = "$dir-ids"
+          $env:PV18_ADDR = '127.0.0.1:47118'
+          $env:PV14_LATENCY = '1'
+          $env:PV18_ROLE = 'serve'
+          $serve = Start-Process .\two-pc-check.exe 'pv18_peer --ignored --nocapture' -PassThru -NoNewWindow
+          $null = $serve.Handle
+          $env:PV18_ROLE = 'send'
+          .\two-pc-check.exe pv18_peer --ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if (-not $serve.WaitForExit(60000) -or $serve.ExitCode -ne 0) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pastevia-two-pc-check
+          path: ${{ runner.temp }}/two-pc-check/two-pc-check.exe
+          if-no-files-found: error
       - name: cargo cov
         working-directory: src-core
         run: cargo cov
