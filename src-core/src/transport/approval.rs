@@ -76,12 +76,13 @@ async fn say(link: &mut PairingLink<DuplexStream>, accepted: bool) -> Result<(),
         .map_err(broken)
 }
 
-async fn part(mut link: PairingLink<DuplexStream>, limit: Duration) {
-    let _ = timeout(limit, async {
-        let _ = link.stream.shutdown().await;
-        let _ = link.stream.read(&mut [0; 1]).await;
-    })
-    .await;
+async fn hang_up(mut link: PairingLink<DuplexStream>, flush: Duration) {
+    let _ = timeout(flush, link.stream.shutdown()).await;
+    sleep(flush).await;
+}
+
+async fn hear_out(mut link: PairingLink<DuplexStream>, limit: Duration) {
+    let _ = timeout(limit, link.stream.read(&mut [0; 1])).await;
 }
 
 impl Net {
@@ -125,7 +126,7 @@ impl Net {
         let result = timeout(self.limits.exchange, run)
             .await
             .unwrap_or(Err(TIMED_OUT));
-        part(link, self.limits.pause).await;
+        hang_up(link, self.limits.pause).await;
         result
     }
 
@@ -173,7 +174,7 @@ impl Net {
         let result = timeout(self.limits.exchange, run)
             .await
             .unwrap_or(Err(TIMED_OUT));
-        part(link, self.limits.hello).await;
+        hear_out(link, self.limits.hello).await;
         result
     }
 }
@@ -399,6 +400,32 @@ pub(crate) mod tests {
         assert_eq!(old.seen, ["laptop"]);
         assert_eq!(old.matched.unwrap(), new.asked[0].0);
         assert_eq!(p.normal.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn the_new_device_stays_until_its_answer_is_read() {
+        let p = pair();
+        let (mut new, shown) = New::asked(true);
+        let nfp = p.n.identity.fingerprint();
+        let listed = vec![p.a.identity.fingerprint()];
+        let read = std::cell::Cell::new(false);
+        let approver = async {
+            let _visit = p.a.links.invite(&p.a.control, vec![nfp], None);
+            let mut link = p.a.reach(nfp).await.unwrap();
+            let (code, _) = open_code(&mut link, "desk").await.unwrap();
+            assert_eq!(shown.await.unwrap(), code);
+            say(&mut link, true).await.unwrap();
+            sleep(Duration::from_millis(200)).await;
+            assert_eq!(said(&mut link).await, Ok(true));
+            read.set(true);
+            hang_up(link, FAST.pause).await;
+        };
+        let joiner = async {
+            let joined = p.n.wait(listed, "laptop", &mut new).await;
+            assert!(read.get());
+            joined
+        };
+        assert!(tokio::join!(approver, joiner).1.is_ok());
     }
 
     #[tokio::test]

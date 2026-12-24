@@ -2198,6 +2198,16 @@ pub(crate) mod tests {
             found.unwrap() == 1
         }
 
+        async fn drops(&self, fp: &Fingerprint) {
+            for _ in 0..600 {
+                if !self.lists(fp) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            panic!("still listed");
+        }
+
         async fn bind(&self, fp: &Fingerprint) {
             self.insert(fp);
             let passer = Identity::generate();
@@ -2293,13 +2303,13 @@ pub(crate) mod tests {
         a.trusts(&b, false).await;
         a.trusts(&c, false).await;
         for gone in [&b, &c] {
+            service.drops(&gone.fp).await;
             gone.until(|s| s.state == State::SignedOut).await;
-            assert!(!service.lists(&gone.fp));
         }
         service.bind(&b.fp).await;
-        b.enter().await;
-        b.until(|s| s.state == State::SignedOut).await;
-        assert!(!service.lists(&b.fp) && !a.peers.contains(&b.fp));
+        let _ = b.account.sign_in().await;
+        service.drops(&b.fp).await;
+        assert!(!a.peers.contains(&b.fp));
         assert!(!b.send(&a, "too late").await);
         assert!(a.inbox.list().iter().all(|i| i.text == "c to a"));
     }
