@@ -105,7 +105,8 @@ impl Net {
         target: Fingerprint,
         name: &str,
         ui: &mut impl Approver,
-    ) -> Result<String, &'static str> {
+        keep: impl FnOnce(&str) -> Result<(), String>,
+    ) -> Result<String, String> {
         let _visit = self.links.invite(&self.control, vec![target], None);
         let mut link = self.reach(target).await.ok_or(UNREACHED)?;
         let run = async {
@@ -125,7 +126,9 @@ impl Net {
         };
         let result = timeout(self.limits.exchange, run)
             .await
-            .unwrap_or(Err(TIMED_OUT));
+            .unwrap_or(Err(TIMED_OUT))
+            .map_err(str::to_owned)
+            .and_then(|peer| keep(&peer).map(|()| peer));
         hang_up(link, self.limits.pause).await;
         result
     }
@@ -374,7 +377,7 @@ pub(crate) mod tests {
     }
 
     type Sides = (
-        Result<String, &'static str>,
+        Result<String, String>,
         Result<(Fingerprint, String), &'static str>,
         Old,
         New,
@@ -385,7 +388,7 @@ pub(crate) mod tests {
         let mut old = Old::new(typing, shown);
         let (afp, nfp) = (p.a.identity.fingerprint(), p.n.identity.fingerprint());
         let (a, n) = tokio::join!(
-            p.a.approve(nfp, "desk", &mut old),
+            p.a.approve(nfp, "desk", &mut old, |_| Ok(())),
             p.n.wait(vec![afp], "laptop", &mut new)
         );
         (a, n, old, new)
@@ -429,10 +432,32 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_lost_or_wrong_answer_ends_the_wait() {
+        for wrong in [false, true] {
+            let p = pair();
+            let (mut new, _shown) = New::asked(true);
+            let nfp = p.n.identity.fingerprint();
+            let listed = vec![p.a.identity.fingerprint()];
+            let approver = async {
+                let _visit = p.a.links.invite(&p.a.control, vec![nfp], None);
+                let mut link = p.a.reach(nfp).await.unwrap();
+                open_code(&mut link, "desk").await.unwrap();
+                if wrong {
+                    let _ = write_msg(&mut link.stream, &Msg::Reveal { nonce: [0; 32] }).await;
+                }
+                hang_up(link, FAST.pause).await;
+            };
+            let (_, joined) = tokio::join!(approver, p.n.wait(listed, "laptop", &mut new));
+            assert_eq!(joined, Err(BROKEN));
+            assert!(new.asked.is_empty());
+        }
+    }
+
+    #[tokio::test]
     async fn a_wrong_code_ends_it_and_the_new_device_is_not_asked() {
         let p = pair();
         let (a, n, old, new) = run(&p, Typing::Wrong, true).await;
-        assert_eq!((a, n), (Err(WRONG_CODE), Err(WRONG_CODE)));
+        assert_eq!((a, n), (Err(WRONG_CODE.into()), Err(WRONG_CODE)));
         assert!(old.matched.is_none() && new.asked.is_empty());
     }
 
@@ -440,18 +465,18 @@ pub(crate) mod tests {
     async fn either_side_can_say_no() {
         let p = pair();
         let (a, n, _, new) = run(&p, Typing::Cancel, true).await;
-        assert_eq!((a, n), (Err(REFUSED), Err(WRONG_CODE)));
+        assert_eq!((a, n), (Err(REFUSED.into()), Err(WRONG_CODE)));
         assert!(new.asked.is_empty());
         let p = pair();
         let (a, n, ..) = run(&p, Typing::Right, false).await;
-        assert_eq!((a, n), (Err(REFUSED), Err(REFUSED)));
+        assert_eq!((a, n), (Err(REFUSED.into()), Err(REFUSED)));
     }
 
     #[tokio::test]
     async fn a_code_nobody_types_times_out() {
         let p = pair();
         let (a, n, _, new) = run(&p, Typing::Never, true).await;
-        assert_eq!(a, Err(TIMED_OUT));
+        assert_eq!(a, Err(TIMED_OUT.into()));
         assert!(n.is_err() && new.asked.is_empty());
     }
 
@@ -460,7 +485,7 @@ pub(crate) mod tests {
         let p = pair();
         let (afp, nfp) = (p.a.identity.fingerprint(), p.n.identity.fingerprint());
         let (a, ..) = run(&p, Typing::Wrong, true).await;
-        assert_eq!(a, Err(WRONG_CODE));
+        assert_eq!(a, Err(WRONG_CODE.into()));
         for _ in 0..200 {
             if !p.hub.knows(&afp, &nfp) && !p.hub.knows(&nfp, &afp) {
                 return;
@@ -476,8 +501,8 @@ pub(crate) mod tests {
         let (_new, shown) = New::asked(true);
         let mut old = Old::new(Typing::Right, shown);
         let nfp = p.n.identity.fingerprint();
-        let got = p.a.approve(nfp, "desk", &mut old).await;
-        assert_eq!(got, Err(UNREACHED));
+        let got = p.a.approve(nfp, "desk", &mut old, |_| Ok(())).await;
+        assert_eq!(got, Err(UNREACHED.into()));
         assert!(old.seen.is_empty());
         assert_eq!(p.normal.load(Ordering::SeqCst), 0);
     }
@@ -501,10 +526,10 @@ pub(crate) mod tests {
         let other = Identity::generate().fingerprint();
         let nfp = p.n.identity.fingerprint();
         let (a, n) = tokio::join!(
-            p.a.approve(nfp, "desk", &mut old),
+            p.a.approve(nfp, "desk", &mut old, |_| Ok(())),
             p.n.wait(vec![other], "laptop", &mut new)
         );
-        assert_eq!((a, n), (Err(UNREACHED), Err(EXPIRED)));
+        assert_eq!((a, n), (Err(UNREACHED.into()), Err(EXPIRED)));
     }
 
     #[tokio::test]
@@ -539,12 +564,12 @@ pub(crate) mod tests {
         };
         let evil_to_old = near_old.wait(vec![to_a], "laptop", &mut fake_new);
         let (approved, joined, ..) = tokio::join!(
-            a2.approve(evil_fp, "desk", &mut old),
+            a2.approve(evil_fp, "desk", &mut old, |_| Ok(())),
             n.wait(vec![evil_fp], "laptop", &mut new),
             evil_to_new,
             evil_to_old
         );
-        assert_eq!(approved, Err(WRONG_CODE));
+        assert_eq!(approved, Err(WRONG_CODE.into()));
         assert!(joined.is_err() && new.asked.is_empty());
     }
 }

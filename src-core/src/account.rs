@@ -541,7 +541,6 @@ impl Account {
         live.heard.remove(&fp);
         drop(live);
         (self.hooks.trust)();
-        self.wake.notify_one();
         Ok(())
     }
 
@@ -585,7 +584,9 @@ impl Account {
             found
         };
         if self.lan_paired(&found.fingerprint) {
-            return self.enroll(found.fingerprint, &found.name);
+            self.enroll(found.fingerprint, &found.name)?;
+            self.wake.notify_one();
+            return Ok(());
         }
         let me = Arc::clone(self);
         self.desk.run(
@@ -595,8 +596,9 @@ impl Account {
             move |mut ui| async move {
                 let name = (me.hooks.name)();
                 let fp = found.fingerprint;
-                let peer = me.net.approve(fp, &name, &mut ui).await?;
-                me.enroll(fp, &peer)?;
+                let keep = |peer: &str| me.enroll(fp, peer);
+                let peer = me.net.approve(fp, &name, &mut ui, keep).await?;
+                me.wake.notify_one();
                 Ok(Step::Approved { peer })
             },
         )
@@ -1559,47 +1561,6 @@ pub(crate) mod tests {
         assert_eq!(clean_name(&"ก".repeat(70)), "ก".repeat(64));
     }
 
-    #[tokio::test]
-    #[ignore = "needs a running account server (PASTEVIA_TEST_*)"]
-    async fn through_running_account_server() {
-        let var = |name: &str| std::env::var(format!("PASTEVIA_TEST_{name}")).unwrap();
-        let der = std::fs::read(var("CERT")).unwrap();
-        let mut roots = RootCertStore::empty();
-        roots.add(der.into()).unwrap();
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let roots = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
-            .build()
-            .unwrap();
-        let id = Identity::generate();
-        let c = Client::new(&var("SERVER"), &id, roots).unwrap();
-        let login = c.start_login("desk").await.unwrap();
-        assert_eq!(c.login_state(&login.id).await, Ok(LoginState::Pending));
-        assert_eq!(c.login_state(LOGIN).await, Err(NO_LOGIN.to_owned()));
-        assert_eq!(c.overview().await, Err(NO_ACCOUNT.to_owned()));
-        let own = id.fingerprint().hex();
-        let db = rusqlite::Connection::open(var("DB")).unwrap();
-        db.execute(
-            "INSERT INTO accounts (google_sub, created) VALUES (?1, 1)",
-            [&own],
-        )
-        .unwrap();
-        db.execute(
-            "INSERT INTO devices (fp, account_id, name, created, last_seen) VALUES (?1, ?2, 'desk', 1, 1)",
-            rusqlite::params![own, db.last_insert_rowid()],
-        )
-        .unwrap();
-        assert_eq!(c.start_login("desk").await, Err(ALREADY_IN.to_owned()));
-        c.rename("โต๊ะ").await.unwrap();
-        let seen = c.overview().await.unwrap();
-        assert_eq!(seen.devices[0].name, "โต๊ะ");
-        assert_eq!(seen.devices[0].fingerprint, id.fingerprint());
-        let stranger = Identity::generate().fingerprint();
-        assert_eq!(c.remove(&stranger).await, Err(NO_DEVICE.to_owned()));
-        c.remove(&id.fingerprint()).await.unwrap();
-        assert_eq!(c.overview().await, Err(NO_ACCOUNT.to_owned()));
-        assert_eq!(c.delete_account().await, Err(NO_ACCOUNT.to_owned()));
-    }
-
     type Listing = Arc<Mutex<Vec<(Fingerprint, String)>>>;
 
     #[derive(Clone, Default)]
@@ -1617,7 +1578,7 @@ pub(crate) mod tests {
         links: Arc<RelayLinks>,
         inbox: Arc<Inbox>,
         tls: Arc<Tls>,
-        _server: Option<Server>,
+        server: Option<Server>,
     }
 
     type Accept = Box<dyn Fn(Fingerprint, tokio::io::DuplexStream) + Send + Sync>;
@@ -1660,7 +1621,7 @@ pub(crate) mod tests {
                 ..FAST
             };
             let mut device = self.equip(name, id, client, net, timing);
-            device._server = Some(server);
+            device.server = Some(server);
             device
         }
 
@@ -1711,7 +1672,7 @@ pub(crate) mod tests {
                             .is_ok()
                     })
                 }),
-                trust: Box::new(move || control.restart()),
+                trust: Box::new(move || control.relist()),
             };
             let path = dir().join("account.json");
             let account = Account::new(client, net, peers.clone(), path.clone(), hooks, timing);
@@ -1732,7 +1693,7 @@ pub(crate) mod tests {
                 links: routes,
                 inbox,
                 tls: own_tls,
-                _server: None,
+                server: None,
             }
         }
 
@@ -2089,6 +2050,45 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn stopping_at_the_code_trusts_nobody() {
+        let w = World::default();
+        let a = w.root("desk").await;
+        let b = w.device("laptop").await;
+        b.enter().await;
+        a.sees(&b).await;
+        b.sees(&a).await;
+        b.account.wait().unwrap();
+        a.account.add(&b.fp.device_id()).unwrap();
+        a.until(|s| matches!(s.approval, Step::Typing { .. })).await;
+        a.account.desk().cancel();
+        let s = b.until(|s| matches!(s.approval, Step::Failed { .. })).await;
+        assert!(!s.joined && a.account.status().approval == Step::Idle);
+        assert!(a.peers.list().is_empty() && b.peers.list().is_empty());
+        a.approve(&b).await;
+    }
+
+    #[tokio::test]
+    async fn a_listed_device_stays_when_the_server_cannot_remove_it() {
+        let w = World::default();
+        let a = w.root("desk").await;
+        let b = w.device("laptop").await;
+        b.enter().await;
+        a.sees(&b).await;
+        let (list, own) = (Arc::clone(&w.list), a.fp);
+        a.server.as_ref().unwrap().answer(move |line, _| {
+            if line.starts_with("DELETE") {
+                return refuse(500, "storage");
+            }
+            serve(&list, own, line)
+        });
+        let id = b.fp.device_id();
+        assert!(a.account.remove(&id).await.is_err());
+        assert!(b.listed());
+        a.sees(&b).await;
+        assert_eq!(a.account.relay(), Some(relay()));
+    }
+
+    #[tokio::test]
     async fn a_wrong_code_trusts_nobody() {
         let w = World::default();
         let a = w.root("desk").await;
@@ -2283,6 +2283,12 @@ pub(crate) mod tests {
     #[ignore = "builds and runs the Go relay and account server"]
     async fn accounts_through_go_servers() {
         let service = Service::start();
+        let visitor = service.client(&Identity::generate());
+        let login = visitor.start_login("visitor").await.unwrap();
+        let state = visitor.login_state(&login.id).await;
+        assert_eq!(state, Ok(LoginState::Pending));
+        assert_eq!(visitor.login_state(LOGIN).await, Err(NO_LOGIN.to_owned()));
+        assert_eq!(visitor.overview().await, Err(NO_ACCOUNT.to_owned()));
         let a = service.device("desk").await;
         a.enter().await;
         a.until(|s| s.joined && s.relay).await;
@@ -2290,6 +2296,8 @@ pub(crate) mod tests {
         b.enter().await;
         assert!(!b.send(&a, "too early").await);
         a.approve(&b).await;
+        b.until(|s| s.devices.iter().any(|d| d.name == "desk"))
+            .await;
         let c = service.device("phone").await;
         c.enter().await;
         b.approve(&c).await;

@@ -842,7 +842,7 @@ fn start_account(app: &AppHandle, data_dir: Option<&Path>) -> Option<Arc<Account
             }
         }),
         send: Box::new(move |fp, msg| Box::pin(send_members(sending.clone(), fp, msg))),
-        trust: Box::new(move || trusting.state::<Arc<RelayControl>>().restart()),
+        trust: Box::new(move || trusting.state::<Arc<RelayControl>>().relist()),
     };
     let net = Net {
         links: Arc::clone(&app.state::<Arc<RelayLinks>>()),

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -129,7 +129,7 @@ impl Drop for Visit {
             guests.list.clear();
             guests.callers = None;
         }
-        self.control.restart();
+        self.control.relist();
     }
 }
 
@@ -170,7 +170,7 @@ impl RelayLinks {
             guests.callers = callers;
             guests.turn
         };
-        control.restart();
+        control.relist();
         Visit {
             links: Arc::clone(self),
             control: Arc::clone(control),
@@ -325,6 +325,10 @@ impl RelayControl {
         self.0.send_modify(|s| s.1 += 1);
     }
 
+    pub fn relist(&self) {
+        self.0.send_modify(|_| {});
+    }
+
     pub fn current(&self) -> Option<Relay> {
         self.0.borrow().0.clone()
     }
@@ -346,13 +350,25 @@ pub async fn run_relay<C, F, S, A>(
     let mut rx = control.0.subscribe();
     let mut failures = 0u32;
     loop {
-        let relay = rx.borrow_and_update().0.clone();
+        let (relay, round) = rx.borrow_and_update().clone();
         let fps = links.hello(&peers);
+        let listed: HashSet<Fingerprint> = fps.iter().copied().collect();
         let Some(relay) = relay else {
             if rx.changed().await.is_err() {
                 return;
             }
             continue;
+        };
+        let same = |now: &(Option<Relay>, u64)| {
+            now.1 == round && links.hello(&peers).into_iter().collect::<HashSet<_>>() == listed
+        };
+        let changed = async {
+            while rx.changed().await.is_ok() {
+                if !same(&rx.borrow_and_update()) {
+                    return true;
+                }
+            }
+            false
         };
         let attempt = async {
             let io = connect(relay, fps).await.ok()?;
@@ -362,8 +378,8 @@ pub async fn run_relay<C, F, S, A>(
         };
         tokio::select! {
             ran = attempt => failures = if ran == Some(true) { 1 } else { failures + 1 },
-            changed = rx.changed() => {
-                if changed.is_err() {
+            changed = changed => {
+                if !changed {
                     return;
                 }
                 failures = 0;
@@ -1452,6 +1468,35 @@ pub(crate) mod tests {
             calls.lock().unwrap().iter().map(|c| c.2.clone()).collect();
         assert_eq!(lists[0].len(), 2);
         assert_eq!(lists[1], vec![a.fingerprint()]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn relisting_reconnects_only_for_a_new_list() {
+        let far_ends = Arc::new(Mutex::new(Vec::new()));
+        let held = Arc::clone(&far_ends);
+        let (calls, connect) = counting(move || {
+            let (near, far) = duplex(1 << 16);
+            held.lock().unwrap().push(far);
+            Ok(near)
+        });
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let peers = peers_of(&[&a, &b]);
+        let control = Arc::new(RelayControl::new(Some(other_relay())));
+        let _h = spawn_relay(Arc::clone(&control), peers.clone(), connect);
+        let settle = || tokio::time::sleep(Duration::from_millis(10));
+        let count = || calls.lock().unwrap().len();
+        settle().await;
+        assert_eq!(count(), 1);
+        control.relist();
+        settle().await;
+        assert_eq!(count(), 1);
+        peers.revoke(&b.fingerprint()).unwrap();
+        control.relist();
+        settle().await;
+        assert_eq!(count(), 2);
+        control.restart();
+        settle().await;
+        assert_eq!(count(), 3);
     }
 
     #[tokio::test(start_paused = true)]
