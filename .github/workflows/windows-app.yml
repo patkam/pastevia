@@ -1,0 +1,78 @@
+name: windows-app
+
+on:
+  push:
+    paths:
+      - ".github/workflows/windows-app.yml"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 51344516473
+          name: pastevia-windows-nsis
+          path: win
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 51344516365
+          name: pastevia-linux
+          path: lin
+          github-token: ${{ github.token }}
+      - name: facts
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          cmd /c ver
+          Get-ChildItem win, lin -Recurse -File | Select-Object FullName, Length | Format-List
+          wsl --version
+          wsl --list --verbose
+          Get-NetConnectionProfile | Format-List
+          Get-NetFirewallProfile | Format-Table Name, Enabled, DefaultInboundAction
+          Get-NetAdapter -IncludeHidden | Format-Table Name, Status, InterfaceDescription
+          Write-Output "driver $env:EDGEWEBDRIVER"; Get-ChildItem $env:EDGEWEBDRIVER
+          Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' | Select-Object pv
+          query session
+      - name: install
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $setup = (Get-ChildItem win -Recurse -Filter *.exe)[0].FullName
+          $p = Start-Process $setup '/S' -Wait -PassThru
+          "installer exit $($p.ExitCode)"
+          Get-ChildItem 'C:\Program Files\Pastevia'
+          Get-NetFirewallRule -DisplayName 'Pastevia*' | Format-Table DisplayName, Enabled, Profile, Direction, Action
+          Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -like 'Pastevia*' | Format-List
+          $a = Start-Process 'C:\Program Files\Pastevia\pastevia.exe' -PassThru
+          Start-Sleep 10
+          "alive $(-not $a.HasExited)"
+          Get-NetTCPConnection -State Listen -LocalPort 47321, 47322 | Format-Table LocalAddress, LocalPort, OwningProcess
+          Get-ChildItem "$env:APPDATA\com.pastevia.app", "$env:LOCALAPPDATA\com.pastevia.app" | Select-Object FullName
+      - name: wsl
+        shell: pwsh
+        timeout-minutes: 12
+        continue-on-error: true
+        run: |
+          wsl --install -d Ubuntu-24.04 --no-launch --web-download
+          "install exit $LASTEXITCODE"
+          wsl --list --verbose
+          wsl -d Ubuntu-24.04 -u root -- bash -c 'uname -a; ip -4 addr; ip route'
+          "run exit $LASTEXITCODE"
+          Get-NetConnectionProfile | Format-List
+          Get-NetIPAddress -AddressFamily IPv4 | Format-Table InterfaceAlias, IPAddress
+          wsl -d Ubuntu-24.04 -u root -- bash -c 'h=$(ip route | sed -n "s/^default via \([^ ]*\).*/\1/p"); for p in 47321 47322 445; do timeout 4 bash -c "</dev/tcp/$h/$p" 2>/dev/null && echo "$p open" || echo "$p closed"; done'
+      - name: docker
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          docker version
+          docker images
+          docker network ls
