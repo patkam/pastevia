@@ -142,7 +142,7 @@ class WslDevice extends Device {
   }
 
   copy(text) {
-    const [cmd, args] = this.clip("-i");
+    const [cmd, args] = this.clip("-quiet", "-i");
     spawn(cmd, args, { stdio: ["pipe", "ignore", "ignore"] }).stdin.end(text);
   }
 
@@ -170,15 +170,14 @@ async function firewall(a, b) {
 
 const a = new WindowsDevice("a", "10.47.0.1", app);
 
+const name = () =>
+  a.run('return document.querySelector("#device-name")?.value');
+
 async function openSettings() {
   await a.open();
   await a.press("Settings");
-  await until("name field", () =>
-    a.run('return !!document.querySelector("#device-name")'),
-  );
+  await until("name field", name);
 }
-
-const name = () => a.run('return document.querySelector("#device-name").value');
 
 if (mode === "first") {
   await openSettings();
@@ -214,9 +213,12 @@ try {
   await Promise.all([a.close(), b.close()]);
 } catch (e) {
   console.error(e);
-  for (const d of [a]) {
-    console.error(await d.text().catch((x) => x.message));
-  }
+  console.error(await a.text().catch((x) => x.message));
+  console.error(
+    execFileSync(...linux("tail", "-n", "20", "/tmp/side.log"), {
+      encoding: "utf8",
+    }),
+  );
   process.exitCode = 1;
 } finally {
   side.kill();

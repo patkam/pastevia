@@ -152,7 +152,7 @@ export async function pairAndSync(a, b, beforeUnpair) {
   for (const d of [a, b]) {
     await d.press("Settings");
     await until(`${d.name} name field`, () =>
-      d.run('return !!document.querySelector("#device-name")'),
+      d.run('return document.querySelector("#device-name")?.value'),
     );
     await d.fill("#device-name", `PC-${d.name}`);
     await d.press("Save name");
@@ -196,7 +196,11 @@ export async function pairAndSync(a, b, beforeUnpair) {
       const start = Date.now();
       from.copy(text);
       while ((await to.clipboard()) !== text) {
-        assert(Date.now() - start < 10_000, `${text} did not arrive`);
+        if (Date.now() - start > 10_000) {
+          throw new Error(
+            `${text} did not arrive: ${from.name} has ${await from.clipboard()}, ${to.name} has ${await to.clipboard()}`,
+          );
+        }
         await sleep(10);
       }
       times.push(Date.now() - start);
