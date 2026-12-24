@@ -27,52 +27,61 @@ jobs:
           name: pastevia-linux
           path: lin
           github-token: ${{ github.token }}
-      - name: facts
-        shell: pwsh
-        continue-on-error: true
-        run: |
-          cmd /c ver
-          Get-ChildItem win, lin -Recurse -File | Select-Object FullName, Length | Format-List
-          wsl --version
-          wsl --list --verbose
-          Get-NetConnectionProfile | Format-List
-          Get-NetFirewallProfile | Format-Table Name, Enabled, DefaultInboundAction
-          Get-NetAdapter -IncludeHidden | Format-Table Name, Status, InterfaceDescription
-          Write-Output "driver $env:EDGEWEBDRIVER"; Get-ChildItem $env:EDGEWEBDRIVER
-          Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' | Select-Object pv
-          query session
       - name: install
         shell: pwsh
-        continue-on-error: true
         run: |
-          $setup = (Get-ChildItem win -Recurse -Filter *.exe)[0].FullName
-          $p = Start-Process $setup '/S' -Wait -PassThru
-          "installer exit $($p.ExitCode)"
-          Get-ChildItem 'C:\Program Files\Pastevia'
-          Get-NetFirewallRule -DisplayName 'Pastevia*' | Format-Table DisplayName, Enabled, Profile, Direction, Action
-          Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -like 'Pastevia*' | Format-List
-          $a = Start-Process 'C:\Program Files\Pastevia\pastevia.exe' -PassThru
-          Start-Sleep 10
-          "alive $(-not $a.HasExited)"
-          Get-NetTCPConnection -State Listen -LocalPort 47321, 47322 | Format-Table LocalAddress, LocalPort, OwningProcess
-          Get-ChildItem "$env:APPDATA\com.pastevia.app", "$env:LOCALAPPDATA\com.pastevia.app" | Select-Object FullName
-      - name: wsl
-        shell: pwsh
-        timeout-minutes: 12
-        continue-on-error: true
-        run: |
+          Start-Process (Get-ChildItem win -Recurse -Filter *.exe)[0].FullName '/S' -Wait
+          Start-Process 'C:\Program Files\Pastevia\pastevia.exe'
           wsl --install -d Ubuntu-24.04 --no-launch --web-download
-          "install exit $LASTEXITCODE"
-          wsl --list --verbose
-          wsl -d Ubuntu-24.04 -u root -- bash -c 'uname -a; ip -4 addr; ip route'
-          "run exit $LASTEXITCODE"
-          Get-NetConnectionProfile | Format-List
-          Get-NetIPAddress -AddressFamily IPv4 | Format-Table InterfaceAlias, IPAddress
-          wsl -d Ubuntu-24.04 -u root -- bash -c 'h=$(ip route | sed -n "s/^default via \([^ ]*\).*/\1/p"); for p in 47321 47322 445; do timeout 4 bash -c "</dev/tcp/$h/$p" 2>/dev/null && echo "$p open" || echo "$p closed"; done'
-      - name: docker
+          Set-Content probe.sh -NoNewline ("for h in `$1 `$2; do for p in 47321 445; do if timeout 4 bash -c `"</dev/tcp/`$h/`$p`" 2>/dev/null; then echo `$h `$p open; else echo `$h `$p closed; fi; done; done`n")
+          Get-Content probe.sh
+      - name: nat
         shell: pwsh
+        timeout-minutes: 4
         continue-on-error: true
         run: |
-          docker version
-          docker images
-          docker network ls
+          wsl -d Ubuntu-24.04 -u root -- true
+          $ip = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object InterfaceAlias -like '*WSL*').IPAddress
+          "nat as is"; wsl -d Ubuntu-24.04 -u root -- bash probe.sh $ip
+          Get-NetFirewallProfile -PolicyStore ActiveStore | Format-Table Name, Enabled, DefaultInboundAction
+          Set-NetConnectionProfile -InterfaceAlias 'Ethernet 3' -NetworkCategory Private
+          Start-Sleep 3
+          "ethernet private"; wsl -d Ubuntu-24.04 -u root -- bash probe.sh $ip
+          Set-NetConnectionProfile -InterfaceAlias 'Ethernet 3' -NetworkCategory Public
+          Get-NetFirewallRule -DisplayName 'Pastevia*' | Set-NetFirewallRule -Profile Any
+          "rule any"; wsl -d Ubuntu-24.04 -u root -- bash probe.sh $ip
+          Get-NetFirewallRule -DisplayName 'Pastevia*' | Set-NetFirewallRule -Profile Private
+      - name: own switch
+        shell: pwsh
+        timeout-minutes: 8
+        continue-on-error: true
+        run: |
+          wsl --shutdown
+          Get-Command New-VMSwitch
+          New-VMSwitch -Name pvlan -SwitchType Internal
+          New-NetIPAddress -InterfaceAlias 'vEthernet (pvlan)' -IPAddress 10.47.0.1 -PrefixLength 24 | Out-Null
+          Set-Content "$env:USERPROFILE\.wslconfig" "[wsl2]`nnetworkingMode=bridged`nvmSwitch=pvlan`ndhcp=false`nipv6=false"
+          wsl -d Ubuntu-24.04 -u root -- bash -c "ip addr add 10.47.0.2/24 dev eth0; ip link set eth0 up; ip -4 addr"
+          Start-Sleep 5
+          Get-NetConnectionProfile | Format-Table Name, InterfaceAlias, NetworkCategory
+          "as is"; wsl -d Ubuntu-24.04 -u root -- bash probe.sh 10.47.0.1
+          Set-NetConnectionProfile -InterfaceAlias 'vEthernet (pvlan)' -NetworkCategory Private
+          Get-NetConnectionProfile | Format-Table Name, InterfaceAlias, NetworkCategory
+          Start-Sleep 3
+          "private"; wsl -d Ubuntu-24.04 -u root -- bash probe.sh 10.47.0.1
+          Set-NetConnectionProfile -InterfaceAlias 'vEthernet (pvlan)' -NetworkCategory Public
+          Start-Sleep 3
+          "public"; wsl -d Ubuntu-24.04 -u root -- bash probe.sh 10.47.0.1
+      - name: webdriver
+        shell: pwsh
+        timeout-minutes: 3
+        continue-on-error: true
+        run: |
+          Get-Process pastevia | Stop-Process -Force
+          Start-Process "$env:EDGEWEBDRIVER\msedgedriver.exe" '--port=4444' -NoNewWindow
+          Start-Sleep 3
+          $body = '{"capabilities":{"alwaysMatch":{"browserName":"webview2","ms:edgeOptions":{"binary":"C:\\Program Files\\Pastevia\\pastevia.exe","args":[],"webviewOptions":{}}}}}'
+          $r = Invoke-RestMethod http://127.0.0.1:4444/session -Method Post -Body $body -ContentType application/json
+          $r.value | ConvertTo-Json -Depth 5
+          Start-Sleep 3
+          Invoke-RestMethod "http://127.0.0.1:4444/session/$($r.value.sessionId)/execute/sync" -Method Post -Body '{"script":"return document.body.innerText","args":[]}' -ContentType application/json | ConvertTo-Json
