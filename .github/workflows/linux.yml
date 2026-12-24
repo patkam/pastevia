@@ -10,6 +10,7 @@ on:
       - ".github/workflows/linux.yml"
       - ".github/scripts/linux-session.sh"
       - ".github/scripts/linux-two-apps.*"
+      - ".github/scripts/two-apps.mjs"
       - ".github/scripts/relay-container.sh"
   workflow_dispatch:
 

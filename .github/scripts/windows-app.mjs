@@ -33,10 +33,6 @@ class WindowsDevice extends Device {
     spawn(app, [], {
       detached: true,
       stdio: "ignore",
-      env: {
-        ...process.env,
-        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9222",
-      },
     }).unref();
     const page = await until(`${this.name} page target`, async () => {
       const res = await fetch("http://127.0.0.1:9222/json");

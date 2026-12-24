@@ -42,6 +42,10 @@ function Linux-Path($file) {
   '/mnt/' + $full.Substring(0, 1).ToLower() + $full.Substring(2).Replace('\', '/')
 }
 
+$policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+New-Item $policy -Force | Out-Null
+Set-ItemProperty $policy 'pastevia.exe' '--remote-debugging-port=9222'
+
 $oldVersion = (Split-Path $Old -Leaf).Split('_')[1]
 $newVersion = (Split-Path $New -Leaf).Split('_')[1]
 
@@ -49,6 +53,7 @@ Setup $Old 'first install'
 Assert ((Installed).DisplayVersion -eq $oldVersion) "version $oldVersion is installed"
 Check-Rules
 node "$here\windows-app.mjs" first $exe
+if ($LASTEXITCODE -ne 0) { Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Select-Object -First 2 -ExpandProperty CommandLine }
 Assert ($LASTEXITCODE -eq 0) 'first start'
 Assert (Get-Process pastevia -ErrorAction SilentlyContinue) 'the old app still runs'
 "ok install $oldVersion"
