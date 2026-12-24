@@ -29,7 +29,7 @@ func (s *Server) openRoom(sess *session, code string) error {
 	s.mu.Lock()
 	old := sess.room
 	held := s.rooms[code]
-	if held != nil || (old == nil && len(s.rooms) >= s.lim.MaxRooms) {
+	if held != nil || (old == nil && len(s.rooms) >= roomCap(s.lim.MaxRooms, len(s.allow))) {
 		s.mu.Unlock()
 		if held != nil && held != old {
 			return s.countFail(sess, roomTaken)

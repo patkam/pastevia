@@ -303,6 +303,7 @@ mod tests {
             fingerprint: fp,
             name: "test".to_owned(),
             kind: crate::transport::Kind::App,
+            origin: crate::transport::Origin::Lan,
         }
     }
 

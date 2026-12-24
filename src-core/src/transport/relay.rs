@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -14,7 +14,9 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
 use super::tls::relay_client;
-use super::{Config, Fingerprint, Identity, Peers, Tls, TransportError, WsLink, dial_stream};
+use super::{
+    Config, Fingerprint, Identity, Peers, PinSet, Tls, TransportError, WsLink, dial_stream,
+};
 use crate::settings::Relay;
 use pastevia_proto::link::io_err;
 pub use pastevia_proto::relay::Room;
@@ -95,10 +97,52 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+pub type Callers = mpsc::Sender<(Fingerprint, DuplexStream)>;
+
+#[derive(Default)]
+struct Guests {
+    turn: u64,
+    list: Vec<Fingerprint>,
+    callers: Option<Callers>,
+}
+
 #[derive(Default)]
 pub struct RelayLinks {
     session: Mutex<Option<Mux>>,
     nacks: Mutex<HashMap<[u8; 32], u8>>,
+    guests: Mutex<Guests>,
+}
+
+pub struct Visit {
+    links: Arc<RelayLinks>,
+    control: Arc<RelayControl>,
+    turn: u64,
+}
+
+impl Drop for Visit {
+    fn drop(&mut self) {
+        {
+            let mut guests = lock(&self.links.guests);
+            if guests.turn != self.turn {
+                return;
+            }
+            guests.list.clear();
+            guests.callers = None;
+        }
+        self.control.relist();
+    }
+}
+
+#[derive(Debug)]
+struct Admitted {
+    peers: Peers,
+    guests: Vec<Fingerprint>,
+}
+
+impl PinSet for Admitted {
+    fn contains(&self, fp: &Fingerprint) -> bool {
+        self.guests.contains(fp) || self.peers.contains(fp)
+    }
 }
 
 impl RelayLinks {
@@ -111,6 +155,41 @@ impl RelayLinks {
     ) -> Result<WsLink<DuplexStream>, TransportError> {
         let mux = lock(&self.session).clone().ok_or(TransportError::Closed)?;
         dial_stream(mux.dial(peer), own_id, tls, cfg).await
+    }
+
+    pub fn invite(
+        self: &Arc<Self>,
+        control: &Arc<RelayControl>,
+        list: Vec<Fingerprint>,
+        callers: Option<Callers>,
+    ) -> Visit {
+        let turn = {
+            let mut guests = lock(&self.guests);
+            guests.turn += 1;
+            guests.list = list;
+            guests.callers = callers;
+            guests.turn
+        };
+        control.relist();
+        Visit {
+            links: Arc::clone(self),
+            control: Arc::clone(control),
+            turn,
+        }
+    }
+
+    pub fn stream(&self, peer: Fingerprint) -> Option<DuplexStream> {
+        lock(&self.session).as_ref().map(|mux| mux.dial(peer))
+    }
+
+    fn hello(&self, peers: &Peers) -> Vec<Fingerprint> {
+        let mut fps = lock(&self.guests).list.clone();
+        for p in peers.list() {
+            if !fps.contains(&p.fingerprint) {
+                fps.push(p.fingerprint);
+            }
+        }
+        fps
     }
 
     pub fn take_nack(&self, peer: &Fingerprint) -> Option<u8> {
@@ -135,7 +214,22 @@ fn route<A: Fn(Fingerprint, DuplexStream)>(
     peers: &Peers,
     on_accept: &A,
 ) {
-    mux.route(frame, peers, on_accept, &|peer, reason| {
+    let (guests, callers) = {
+        let g = lock(&links.guests);
+        (g.list.clone(), g.callers.clone())
+    };
+    let admitted = Admitted {
+        peers: peers.clone(),
+        guests,
+    };
+    let accept = |from, io| {
+        if peers.contains(&from) {
+            on_accept(from, io);
+        } else if let Some(callers) = &callers {
+            let _ = callers.try_send((from, io));
+        }
+    };
+    mux.route(frame, &admitted, &accept, &|peer, reason| {
         lock(&links.nacks).insert(peer, reason);
     });
 }
@@ -231,6 +325,10 @@ impl RelayControl {
         self.0.send_modify(|s| s.1 += 1);
     }
 
+    pub fn relist(&self) {
+        self.0.send_modify(|_| {});
+    }
+
     pub fn current(&self) -> Option<Relay> {
         self.0.borrow().0.clone()
     }
@@ -252,13 +350,25 @@ pub async fn run_relay<C, F, S, A>(
     let mut rx = control.0.subscribe();
     let mut failures = 0u32;
     loop {
-        let relay = rx.borrow_and_update().0.clone();
-        let fps: Vec<Fingerprint> = peers.list().into_iter().map(|p| p.fingerprint).collect();
+        let (relay, round) = rx.borrow_and_update().clone();
+        let fps = links.hello(&peers);
+        let listed: HashSet<Fingerprint> = fps.iter().copied().collect();
         let Some(relay) = relay else {
             if rx.changed().await.is_err() {
                 return;
             }
             continue;
+        };
+        let same = |now: &(Option<Relay>, u64)| {
+            now.1 == round && links.hello(&peers).into_iter().collect::<HashSet<_>>() == listed
+        };
+        let changed = async {
+            while rx.changed().await.is_ok() {
+                if !same(&rx.borrow_and_update()) {
+                    return true;
+                }
+            }
+            false
         };
         let attempt = async {
             let io = connect(relay, fps).await.ok()?;
@@ -268,8 +378,8 @@ pub async fn run_relay<C, F, S, A>(
         };
         tokio::select! {
             ran = attempt => failures = if ran == Some(true) { 1 } else { failures + 1 },
-            changed = rx.changed() => {
-                if changed.is_err() {
+            changed = changed => {
+                if !changed {
                     return;
                 }
                 failures = 0;
@@ -541,6 +651,7 @@ pub(crate) mod tests {
                     fingerprint: id.fingerprint(),
                     name: "peer".into(),
                     kind: crate::transport::Kind::App,
+                    origin: crate::transport::Origin::Lan,
                 })
                 .unwrap();
         }
@@ -956,6 +1067,7 @@ pub(crate) mod tests {
                 fingerprint: a.id.fingerprint(),
                 name: "tab".into(),
                 kind: crate::transport::Kind::Web,
+                origin: crate::transport::Origin::Lan,
             })
             .unwrap();
         w.inject_b(Frame::Deliver(
@@ -1356,6 +1468,35 @@ pub(crate) mod tests {
             calls.lock().unwrap().iter().map(|c| c.2.clone()).collect();
         assert_eq!(lists[0].len(), 2);
         assert_eq!(lists[1], vec![a.fingerprint()]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn relisting_reconnects_only_for_a_new_list() {
+        let far_ends = Arc::new(Mutex::new(Vec::new()));
+        let held = Arc::clone(&far_ends);
+        let (calls, connect) = counting(move || {
+            let (near, far) = duplex(1 << 16);
+            held.lock().unwrap().push(far);
+            Ok(near)
+        });
+        let (a, b) = (Identity::generate(), Identity::generate());
+        let peers = peers_of(&[&a, &b]);
+        let control = Arc::new(RelayControl::new(Some(other_relay())));
+        let _h = spawn_relay(Arc::clone(&control), peers.clone(), connect);
+        let settle = || tokio::time::sleep(Duration::from_millis(10));
+        let count = || calls.lock().unwrap().len();
+        settle().await;
+        assert_eq!(count(), 1);
+        control.relist();
+        settle().await;
+        assert_eq!(count(), 1);
+        peers.revoke(&b.fingerprint()).unwrap();
+        control.relist();
+        settle().await;
+        assert_eq!(count(), 2);
+        control.restart();
+        settle().await;
+        assert_eq!(count(), 3);
     }
 
     #[tokio::test(start_paused = true)]

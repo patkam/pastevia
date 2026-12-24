@@ -68,12 +68,12 @@ func run(args []string, stderr io.Writer, ready func(net.Addr)) int {
 		}
 	}
 	var allow map[deviceID]struct{}
+	list := &allowFile{path: *allowPath}
 	if *allowPath != "" {
 		var err error
-		if allow, err = loadAllow(*allowPath); err != nil {
+		if allow, _, err = list.next(); err != nil {
 			return fail(err)
 		}
-		lim.MaxRooms = roomCap(lim.MaxRooms, len(allow))
 	}
 	web, err := loadWeb(*webAddr, *webCertPath, *webKeyPath, *webRootPath, *webOriginRaw)
 	if err != nil {
@@ -111,7 +111,10 @@ func run(args []string, stderr io.Writer, ready func(net.Addr)) int {
 		ready(ln.Addr())
 	}
 	srv := NewServer(cert, lim, slog.New(slog.NewJSONHandler(stderr, nil)))
-	srv.allow = allow
+	if allow != nil {
+		srv.setAllow(allow)
+		go srv.watchAllow(list, allowCheck)
+	}
 	if web != nil {
 		go func() { _ = srv.ServeWeb(wl, web.cert, web.cfg) }()
 	}

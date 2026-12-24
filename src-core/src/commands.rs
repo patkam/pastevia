@@ -5,7 +5,7 @@ use crate::files;
 use crate::keystore::{SecretStore, load_or_create};
 use crate::picture::Picture;
 use crate::settings::SettingsStore;
-use crate::sync::{Images, Inbox, NO_ITEM, NO_RICH_TEXT};
+use crate::sync::{HISTORY_FAILED, Images, Inbox, NO_ITEM, NO_RICH_TEXT};
 use crate::transport::{Config, Fingerprint, Identity, Kind, Peer, Peers};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -191,6 +191,13 @@ pub fn load_trust(store: &dyn SecretStore, peers_path: PathBuf) -> Result<Trust,
     })
 }
 
+pub fn reset_identity(store: &dyn SecretStore, peers: &Peers, inbox: &Inbox) -> Result<(), String> {
+    peers.drop_where(|_| true).map_err(|e| e.to_string())?;
+    inbox.clear().map_err(|_| HISTORY_FAILED.to_owned())?;
+    let fresh = Identity::generate();
+    store.save(&fresh.to_bytes()).map_err(|e| e.to_string())
+}
+
 pub fn pairing_ip(input: &str) -> Result<Ipv4Addr, String> {
     match parse_manual(input) {
         Ok(SocketAddr::V4(a)) => Ok(*a.ip()),
@@ -203,13 +210,15 @@ pub struct PairedDevice {
     pub id: String,
     pub name: String,
     pub kind: Kind,
+    pub account: bool,
 }
 
-pub fn list_paired_from(peers: &Peers) -> Vec<PairedDevice> {
+pub fn list_paired_from(peers: &Peers, member: impl Fn(&str) -> bool) -> Vec<PairedDevice> {
     peers
         .list()
         .into_iter()
         .map(|p| PairedDevice {
+            account: member(&p.fingerprint.device_id()),
             id: p.fingerprint.device_id(),
             name: p.name,
             kind: p.kind,
@@ -627,6 +636,7 @@ mod tests {
             fingerprint: Identity::generate().fingerprint(),
             name: "PC-2".to_owned(),
             kind: crate::transport::Kind::App,
+            origin: crate::transport::Origin::Lan,
         };
         peers.add(p.clone()).unwrap();
         p
@@ -678,17 +688,18 @@ mod tests {
     fn list_paired_hides_fingerprints() {
         let peers = Peers::load(temp_peers()).unwrap();
         let p = paired(&peers);
-        let list = list_paired_from(&peers);
+        let list = list_paired_from(&peers, |_| true);
         assert_eq!(
             list,
             vec![PairedDevice {
                 id: p.fingerprint.device_id(),
                 name: "PC-2".to_owned(),
                 kind: Kind::App,
+                account: true,
             }]
         );
         let json = serde_json::to_value(&list[0]).unwrap();
-        assert_eq!(json.as_object().unwrap().len(), 3);
+        assert_eq!(json.as_object().unwrap().len(), 4);
     }
 
     #[test]
@@ -1173,6 +1184,7 @@ b"
             fingerprint: Identity::generate().fingerprint(),
             name: "browser".to_owned(),
             kind: crate::transport::Kind::Web,
+            origin: crate::transport::Origin::Lan,
         };
         peers.add(p.clone()).unwrap();
         p
@@ -1183,7 +1195,7 @@ b"
         let peers = Peers::load(temp_peers()).unwrap();
         let app = paired(&peers);
         let web = web_paired(&peers);
-        let json = serde_json::to_value(list_paired_from(&peers)).unwrap();
+        let json = serde_json::to_value(list_paired_from(&peers, |_| true)).unwrap();
         let kind_of = |fp: Fingerprint| {
             json.as_array()
                 .unwrap()
@@ -1686,5 +1698,30 @@ b"
             None
         });
         assert_eq!(first, Ok(false));
+    }
+
+    #[test]
+    fn reset_makes_a_new_identity_and_drops_every_pin() {
+        let path = temp_peers();
+        let store = MemoryStore::default();
+        let old = load_trust(&store, path.clone()).unwrap();
+        paired(&old.peers);
+        let inbox = Inbox::new(5);
+        inbox.push("pc2", "PC-2".into(), "secret".into());
+        reset_identity(&store, &old.peers, &inbox).unwrap();
+        assert!(inbox.list().is_empty());
+        let new = load_trust(&store, path).unwrap();
+        assert_ne!(new.identity.fingerprint(), old.identity.fingerprint());
+        assert!(new.peers.list().is_empty());
+    }
+
+    #[test]
+    fn a_reset_that_cannot_save_reports_it() {
+        let store = MemoryStore {
+            fail_save: true,
+            ..MemoryStore::default()
+        };
+        let peers = Peers::load(temp_peers()).unwrap();
+        assert!(reset_identity(&store, &peers, &Inbox::new(5)).is_err());
     }
 }

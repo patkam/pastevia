@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Settings, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { AccountSetting, type AccountStatus } from "./AccountSetting";
 import { FileList, HistorySetting, ImageList, IncomingList } from "./Incoming";
 import {
   explain,
@@ -46,7 +47,9 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
   const [name, setName] = useState("");
   const [view, setView] = useState<View>("send");
   const [shared, setShared] = useState(false);
-  const [relayOn, setRelayOn] = useState(false);
+  const [ownRelay, setOwnRelay] = useState(false);
+  const [account, setAccount] = useState<AccountStatus | null>(null);
+  const relayOn = ownRelay || account?.relay === true;
   const [theme, setTheme] = useTheme();
   const pairing = usePairing();
 
@@ -65,7 +68,7 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
 
   useEffect(() => {
     invoke<unknown>("relay_config").then(
-      (r) => setRelayOn(r != null),
+      (r) => setOwnRelay(r != null),
       () => {},
     );
   }, []);
@@ -90,8 +93,18 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
     [],
   );
 
+  const loadAccount = useCallback(
+    () =>
+      invoke<AccountStatus | null>("account_status").then(
+        (s) => setAccount(s ?? null),
+        () => {},
+      ),
+    [],
+  );
+
   const refresh = useCallback(() => {
     loadAuto();
+    loadAccount();
     invoke<string>("take_shared").then(
       (t) => {
         if (!t) return;
@@ -109,7 +122,7 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
       },
     );
     return invoke<Device[]>("list_devices").then(setDevices, () => {});
-  }, [loadAuto]);
+  }, [loadAuto, loadAccount]);
 
   useEffect(() => {
     refresh();
@@ -513,7 +526,10 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
               />
             </fieldset>
             <HistorySetting />
-            <RelaySetting onChange={setRelayOn} />
+            {account && account.state !== "off" && (
+              <AccountSetting status={account} reload={loadAccount} />
+            )}
+            <RelaySetting onChange={setOwnRelay} />
             <fieldset className="flex flex-col gap-2">
               <legend className="mb-2 text-sm font-semibold">{m.theme}</legend>
               <Segmented

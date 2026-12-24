@@ -28,7 +28,7 @@ summary: Device not found, offline, pairing failed, or relay not connecting
 
 1. Check that the relay is running, as in [run your own relay](/docs/self-host-relay/)
 2. Check the address and PIN in Settings. The PIN changes when the relay's certificate changes
-3. Check that the device's id is in `allow.txt`, then restart the relay. It reads the file only when it starts
+3. Check that the device's id is in `allow.txt`. The relay picks up a changed file within about 5 seconds
 4. Check that the server's firewall allows TCP 47400
 
 ## Still stuck {#report}

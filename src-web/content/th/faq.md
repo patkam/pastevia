@@ -50,7 +50,7 @@ Android ให้แอปอ่านคลิปบอร์ดได้เฉ
 
 ## ต่อ relay ไม่ได้ ทำอย่างไร {#relay}
 
-ตรวจที่อยู่ PIN และรายชื่ออุปกรณ์ใน `allow.txt` แล้ว restart relay ทำตาม[ขั้นตอนแก้ปัญหา relay](/docs/troubleshooting/#relay)
+ตรวจที่อยู่ PIN และรายชื่ออุปกรณ์ใน `allow.txt` แล้วทำตาม[ขั้นตอนแก้ปัญหา relay](/docs/troubleshooting/#relay)
 
 ## ทำไม Windows เตือนตอนติดตั้ง {#smartscreen}
 

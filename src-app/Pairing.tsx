@@ -13,7 +13,12 @@ export type PairingStatus =
   | { state: "paired"; peer: string }
   | { state: "failed"; reason: string };
 
-type PairedDevice = { id: string; name: string; kind?: "app" | "web" };
+type PairedDevice = {
+  id: string;
+  name: string;
+  kind?: "app" | "web";
+  account?: boolean;
+};
 
 const POLL_MS = 300;
 
@@ -513,15 +518,21 @@ export function PairedManager({
           >
             {isPaused ? m.resume : m.pause}
           </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="hover:text-destructive"
-            aria-label={`${m.revoke} ${d.name}`}
-            onClick={() => pairing.revoke(d.id)}
-          >
-            {m.revoke}
-          </Button>
+          {d.account ? (
+            <span className="px-2 text-xs text-muted-foreground">
+              {m.inAccount}
+            </span>
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="hover:text-destructive"
+              aria-label={`${m.revoke} ${d.name}`}
+              onClick={() => pairing.revoke(d.id)}
+            >
+              {m.revoke}
+            </Button>
+          )}
         </>
       )}
     />

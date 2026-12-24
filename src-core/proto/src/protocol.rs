@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::is_device_id;
 use crate::mime::Mime;
+use crate::tls::Fingerprint;
+use crate::{is_device_id, valid_name};
 
 pub const VERSION: u32 = 1;
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
@@ -14,7 +15,9 @@ pub const MAX_FRAME: usize = 6 * MAX_TEXT_BYTES + 4 * 1024;
 pub const CHUNK_BYTES: usize = 48 * 1024;
 
 const MIME_TEXT: &str = "text/plain";
-const KNOWN: [&str; 7] = [
+pub const MAX_MEMBERS: usize = 64;
+pub const MAX_REVOKED: usize = 4096;
+const KNOWN: [&str; 8] = [
     "hello",
     "clipboard.sync",
     "clipboard.chunk",
@@ -22,6 +25,7 @@ const KNOWN: [&str; 7] = [
     "reject",
     "ping",
     "pong",
+    "members",
 ];
 const RESERVED: [&str; 2] = ["pair.request", "pair.response"];
 
@@ -56,6 +60,22 @@ pub enum Body {
     },
     Ping,
     Pong,
+    Members(Members),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Known {
+    pub fingerprint: Fingerprint,
+    pub name: String,
+    pub by: Option<Fingerprint>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Members {
+    pub approved: Vec<(Fingerprint, String)>,
+    pub known: Vec<Known>,
+    pub left: Vec<Fingerprint>,
+    pub revoked: Vec<Fingerprint>,
 }
 
 impl std::fmt::Debug for Body {
@@ -93,6 +113,13 @@ impl std::fmt::Debug for Body {
                 .finish(),
             Body::Ping => f.write_str("Ping"),
             Body::Pong => f.write_str("Pong"),
+            Body::Members(m) => f
+                .debug_struct("Members")
+                .field("approved", &m.approved.len())
+                .field("known", &m.known.len())
+                .field("left", &m.left.len())
+                .field("revoked", &m.revoked.len())
+                .finish(),
         }
     }
 }
@@ -161,6 +188,96 @@ struct AckPayload {
 struct RejectPayload {
     message_id: Option<Uuid>,
     reason: Reason,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApprovedPayload {
+    fp: String,
+    name: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KnownPayload {
+    fp: String,
+    name: String,
+    by: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MembersPayload {
+    approved: Vec<ApprovedPayload>,
+    known: Vec<KnownPayload>,
+    left: Vec<String>,
+    revoked: Vec<String>,
+}
+
+impl From<&Members> for MembersPayload {
+    fn from(m: &Members) -> Self {
+        Self {
+            approved: m
+                .approved
+                .iter()
+                .map(|(fp, name)| ApprovedPayload {
+                    fp: fp.hex(),
+                    name: name.clone(),
+                })
+                .collect(),
+            known: m
+                .known
+                .iter()
+                .map(|k| KnownPayload {
+                    fp: k.fingerprint.hex(),
+                    name: k.name.clone(),
+                    by: k.by.map(|by| by.hex()),
+                })
+                .collect(),
+            left: m.left.iter().map(Fingerprint::hex).collect(),
+            revoked: m.revoked.iter().map(Fingerprint::hex).collect(),
+        }
+    }
+}
+
+impl MembersPayload {
+    fn check(self) -> Result<Members, Reason> {
+        if self.approved.len() > MAX_MEMBERS
+            || self.known.len() > MAX_MEMBERS
+            || self.left.len() > MAX_MEMBERS
+            || self.revoked.len() > MAX_REVOKED
+        {
+            return Err(Reason::TooLarge);
+        }
+        let fp = |s: &String| Fingerprint::from_hex(s).ok_or(Reason::Malformed);
+        let named = |name: String| {
+            if valid_name(&name) {
+                Ok(name)
+            } else {
+                Err(Reason::Malformed)
+            }
+        };
+        Ok(Members {
+            approved: self
+                .approved
+                .into_iter()
+                .map(|a| Ok((fp(&a.fp)?, named(a.name)?)))
+                .collect::<Result<_, _>>()?,
+            known: self
+                .known
+                .into_iter()
+                .map(|k| {
+                    Ok(Known {
+                        fingerprint: fp(&k.fp)?,
+                        name: named(k.name)?,
+                        by: k.by.as_ref().map(fp).transpose()?,
+                    })
+                })
+                .collect::<Result<_, _>>()?,
+            left: self.left.iter().map(fp).collect::<Result<_, _>>()?,
+            revoked: self.revoked.iter().map(fp).collect::<Result<_, _>>()?,
+        })
+    }
 }
 
 impl Envelope {
@@ -241,6 +358,7 @@ pub fn encode(envelope: &Envelope) -> Vec<u8> {
         ),
         Body::Ping => ("ping", serde_json::to_value(Empty {})),
         Body::Pong => ("pong", serde_json::to_value(Empty {})),
+        Body::Members(m) => ("members", serde_json::to_value(MembersPayload::from(m))),
     };
     let raw = Raw {
         version: VERSION,
@@ -318,6 +436,7 @@ fn body_of(kind: &str, payload: Value) -> Result<Body, Reason> {
             Body::ClipboardSync { text: p.text }
         }
         "clipboard.chunk" => chunk_of(parse(payload)?)?,
+        "members" => Body::Members(parse::<MembersPayload>(payload)?.check()?),
         "ack" => Body::Ack {
             message_id: parse::<AckPayload>(payload)?.message_id,
         },
@@ -411,6 +530,83 @@ mod tests {
             origin_device_id: ID.to_owned(),
             sequence: 7,
             body,
+        }
+    }
+
+    #[test]
+    fn members_bytes_and_limits() {
+        let fp = |n: u8| Fingerprint([n; 32]);
+        let full = Members {
+            approved: vec![(fp(1), "โต๊ะ".to_owned())],
+            known: vec![
+                Known {
+                    fingerprint: fp(2),
+                    name: "a".to_owned(),
+                    by: None,
+                },
+                Known {
+                    fingerprint: fp(3),
+                    name: "b".to_owned(),
+                    by: Some(fp(2)),
+                },
+            ],
+            left: vec![fp(4)],
+            revoked: vec![fp(5)],
+        };
+        let e = env(Body::Members(full.clone()));
+        let bytes = encode(&e);
+        assert_eq!(decode(&bytes).unwrap(), e);
+        let v: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["type"], "members");
+        assert_eq!(v["payload"]["approved"][0]["fp"], "01".repeat(32));
+        assert_eq!(v["payload"]["known"][0]["by"], Value::Null);
+        assert_eq!(
+            format!("{:?}", e.body),
+            "Members { approved: 1, known: 2, left: 1, revoked: 1 }"
+        );
+        let most = env(Body::Members(Members {
+            revoked: vec![fp(9); MAX_REVOKED],
+            ..Members::default()
+        }));
+        assert_eq!(decode(&encode(&most)).unwrap(), most);
+        let over = |m: Members| decode(&encode(&env(Body::Members(m)))).unwrap_err().reason;
+        assert_eq!(
+            over(Members {
+                revoked: vec![fp(9); MAX_REVOKED + 1],
+                ..Members::default()
+            }),
+            Reason::TooLarge
+        );
+        assert_eq!(
+            over(Members {
+                approved: vec![(fp(1), "a".into()); MAX_MEMBERS + 1],
+                ..Members::default()
+            }),
+            Reason::TooLarge
+        );
+        assert_eq!(
+            over(Members {
+                approved: vec![(fp(1), String::new())],
+                ..Members::default()
+            }),
+            Reason::Malformed
+        );
+        for (field, bad) in [
+            ("revoked", serde_json::json!(["AB"])),
+            ("left", serde_json::json!(["Z".repeat(64)])),
+            (
+                "known",
+                serde_json::json!([{"fp": "01".repeat(32), "name": "a", "by": "x"}]),
+            ),
+            (
+                "approved",
+                serde_json::json!([{"fp": "01".repeat(32), "name": "a", "kind": 1}]),
+            ),
+        ] {
+            let mut v = v.clone();
+            v["payload"][field] = bad;
+            let got = decode(v.to_string().as_bytes()).unwrap_err().reason;
+            assert_eq!(got, Reason::Malformed, "{field}");
         }
     }
 

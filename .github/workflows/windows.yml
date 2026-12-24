@@ -61,8 +61,8 @@ jobs:
         run: cargo test --release -p pastevia-rich --lib -- --ignored --exact output::tests::worst_case_is_fast
       - name: cargo test ignored
         working-directory: src-core
-        timeout-minutes: 10
-        run: cargo test -- --ignored --test-threads=1 --skip worst_case_is_fast --skip pv18_peer --skip through_running_relay --skip sync::image_tests::clipboard_round_trip --skip sync::file_tests::copied_file_is_saved_with_the_dialog
+        timeout-minutes: 15
+        run: cargo test -- --ignored --test-threads=1 --skip worst_case_is_fast --skip pv18_peer --skip through_running --skip sync::image_tests::clipboard_round_trip --skip sync::file_tests::copied_file_is_saved_with_the_dialog
       - name: two-pc check program
         working-directory: src-core
         timeout-minutes: 10

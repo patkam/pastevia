@@ -73,7 +73,7 @@ Copy the `device` value (64 hex characters) into `config/allow.txt`, one device 
 9b42...07d1 phone
 ```
 
-The file now belongs to uid 65532, so edit it with `sudo`, for example `sudo nano config/allow.txt`, then restart with `docker restart pastevia-relay`. The relay reads `allow.txt` only when it starts, so restart after every change.
+The file now belongs to uid 65532, so edit it with `sudo`, for example `sudo nano config/allow.txt`. The relay checks the file every 5 seconds and uses the new list without a restart. A device you remove is disconnected as soon as the new list is read.
 
 If the file cannot be read or a line is not an id, the relay does not start, and `docker logs` gives the line number.
 
@@ -126,7 +126,7 @@ Turn it on with `-web` and give all four other options. If one is missing, or an
 - Browsers connect at `/v1/ws` and must be on the allow list like any other device. They share the connection, rate and idle limits of port 47400
 - The page sends `Strict-Transport-Security` for 30 days. A browser that has opened it uses only HTTPS with this host until then
 - Build the web client with `pnpm build:web` at the root of the repository, and use `dist-web/` as `-web-root`
-- The first time you open the page, it shows the browser's device id (64 hex characters). Add it to `allow.txt` and restart the relay. Then press Pair a web browser in the desktop app and type the code into the page
+- The first time you open the page, it shows the browser's device id (64 hex characters). Add it to `allow.txt` and wait about 5 seconds. Then press Pair a web browser in the desktop app and type the code into the page
 - Accepted risk: whoever controls the files the relay serves can read every text and the key of the browser. End-to-end encryption protects against a relay that only passes data on, not against one whose `-web-root` was changed
 - A pairing room lasts at most 2 minutes and carries at most 64 KiB in total. A device can open one room at a time. The relay disconnects a client after 3 attempts in total to join a wrong room or open one with a code already in use
 
@@ -140,7 +140,6 @@ Turn it on with `-web` and give all four other options. If one is missing, or an
 
 ## Limits {#limits}
 
-- Adding or removing a device needs a relay restart
 - A `rejected` line in the log with `reason` set to `accept` means the system cannot take new connections for a moment, often because too many files are open (`ulimit -n`). The relay tries again by itself
 - Whoever runs the relay sees device ids and when they talk, but not the content
 - The relay does not store text to deliver later. A device that is not connected to it does not get what was sent through it
