@@ -62,7 +62,7 @@ $env:PV18_ROLE='send'; $env:PV18_DIR='\\PC\share\run1'; $env:PV18_ADDR='<IP เ�
 
 ## 4. Mac จริง (PV-16)
 
-ติดตั้ง dmg จาก workflow `macos` (ต้องกด Open Anyway เพราะยังไม่ได้เซ็น) แล้วตรวจหน้าต่าง ไอคอนบนแถบเมนู การจับคู่ และการส่งไปกลับกับ PC การเซ็นและ notarize ต้องมีบัญชี Apple Developer แบบเสียเงิน
+ติดตั้ง dmg จาก workflow `macos` ซึ่งใช้ได้ทั้ง Intel และชิป Apple (ต้องกด Open Anyway เพราะไม่ได้เซ็นด้วยบัญชี Apple Developer) แล้วตรวจหน้าต่าง ไอคอนบนแถบเมนู การกดไอคอนบน Dock หลังปิดหน้าต่าง การจับคู่ และการส่งไปกลับกับ PC การเซ็นและ notarize ต้องมีบัญชี Apple Developer แบบเสียเงิน
 
 ## 5. Relay บนเซิร์ฟเวอร์จริง (PV-26, PV-29) ไม่บังคับ
 
