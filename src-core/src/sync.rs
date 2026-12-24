@@ -1272,7 +1272,7 @@ fn recording(on: bool) -> (Sink, Arc<Mutex<Vec<String>>>) {
 }
 
 #[cfg(test)]
-mod net_tests {
+pub(crate) mod net_tests {
     use super::*;
     use crate::clipboard::SAMPLES;
     use crate::transport::{Identity, Peer};
@@ -1566,20 +1566,22 @@ mod net_tests {
         assert_eq!(send(p).await, Ok(()));
     }
 
-    struct GoRelay(std::process::Child);
+    pub(crate) struct GoProcess(pub(crate) std::process::Child);
 
-    impl Drop for GoRelay {
+    impl Drop for GoProcess {
         fn drop(&mut self) {
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
     }
 
-    fn start_go_relay() -> (GoRelay, crate::settings::Relay) {
-        let dir = std::env::temp_dir().join(format!("pastevia-go-relay-{}", Uuid::new_v4()));
+    pub(crate) fn build_go(module: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("pastevia-go-{module}-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let exe = dir.join("relay.exe");
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../relay");
+        let exe = dir.join(format!("{module}.exe"));
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(module);
         let built = std::process::Command::new("go")
             .args(["build", "-o"])
             .arg(&exe)
@@ -1588,34 +1590,48 @@ mod net_tests {
             .status()
             .unwrap();
         assert!(built.success());
+        exe
+    }
+
+    pub(crate) fn write_cert(dir: &std::path::Path, host: &str) -> rcgen::Certificate {
         let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
-        let cert = rcgen::CertificateParams::new(vec!["relay.test".to_owned()])
-            .unwrap()
-            .self_signed(&key)
-            .unwrap();
+        let mut params = rcgen::CertificateParams::new(vec![host.to_owned()]).unwrap();
+        params.is_ca = rcgen::IsCa::ExplicitNoCa;
+        let cert = params.self_signed(&key).unwrap();
         std::fs::write(dir.join("cert.pem"), pem("CERTIFICATE", cert.der())).unwrap();
         std::fs::write(
             dir.join("key.pem"),
             pem("PRIVATE KEY", &key.serialize_der()),
         )
         .unwrap();
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
+        cert
+    }
+
+    pub(crate) fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
             .unwrap()
-            .port();
-        let addr = format!("127.0.0.1:{port}");
+            .port()
+    }
+
+    pub(crate) fn start_go_relay(more: &[&std::ffi::OsStr]) -> (GoProcess, crate::settings::Relay) {
+        let exe = build_go("relay");
+        let dir = exe.parent().unwrap();
+        let cert = write_cert(dir, "relay.test");
+        let addr = format!("127.0.0.1:{}", free_port());
         let child = std::process::Command::new(&exe)
             .args(["-addr", &addr, "-cert"])
             .arg(dir.join("cert.pem"))
             .arg("-key")
             .arg(dir.join("key.pem"))
+            .args(more)
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
         let pin = crate::transport::relay::tests::hex(&Fingerprint::of(cert.der()).0);
         (
-            GoRelay(child),
+            GoProcess(child),
             crate::settings::relay_input(&addr, &pin).unwrap(),
         )
     }
@@ -1687,7 +1703,7 @@ mod net_tests {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "builds and runs the Go relay from ../relay"]
     async fn through_go_relay() {
-        let (_relay, cfg_relay) = start_go_relay();
+        let (_relay, cfg_relay) = start_go_relay(&[]);
         let (a, b) = (
             Arc::new(Identity::generate()),
             Arc::new(Identity::generate()),
@@ -1791,7 +1807,7 @@ mod net_tests {
     #[ignore = "builds and runs the Go relay from ../relay; run in release"]
     async fn largest_file_through_go_relay() {
         use crate::transport::relay::tests::up;
-        let (_relay, cfg_relay) = start_go_relay();
+        let (_relay, cfg_relay) = start_go_relay(&[]);
         let (a, b) = (
             Arc::new(Identity::generate()),
             Arc::new(Identity::generate()),

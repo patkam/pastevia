@@ -917,10 +917,12 @@ impl Account {
 pub(crate) mod tests {
     use super::*;
     use crate::settings::relay_input;
+    use crate::sync::net_tests::{GoProcess, build_go, free_port, start_go_relay, write_cert};
     use crate::sync::{IMAGE_CAP, INBOX_CAP, Images, Inbox, Sink, relay_acceptor};
+    use crate::transport::approval::Limits;
     use crate::transport::approval::tests::Hub;
     use crate::transport::tls::{Trust, Verifier};
-    use crate::transport::{Config, Tls};
+    use crate::transport::{Config, RelayControl, RelayLinks, Tls};
     use crate::transport::{Identity, Peer};
     use client::PROTOCOL;
     use rcgen::generate_simple_self_signed;
@@ -1612,8 +1614,13 @@ pub(crate) mod tests {
         peers: Peers,
         account: Arc<Account>,
         path: PathBuf,
-        _server: Server,
+        links: Arc<RelayLinks>,
+        inbox: Arc<Inbox>,
+        tls: Arc<Tls>,
+        _server: Option<Server>,
     }
+
+    type Accept = Box<dyn Fn(Fingerprint, tokio::io::DuplexStream) + Send + Sync>;
 
     fn serve(list: &Listing, own: Fingerprint, line: &str) -> Answer {
         let mut list = list.lock().unwrap();
@@ -1646,9 +1653,30 @@ pub(crate) mod tests {
                 serve(&list, fp, line)
             })
             .await;
+            let client = server.client(&id);
+            let net = |id, peers: &Peers, accept| self.hub.net(id, peers, accept);
+            let timing = Timing {
+                refresh: Duration::from_millis(100),
+                ..FAST
+            };
+            let mut device = self.equip(name, id, client, net, timing);
+            device._server = Some(server);
+            device
+        }
+
+        fn equip(
+            &self,
+            name: &'static str,
+            id: Identity,
+            client: Client,
+            net: impl FnOnce(Identity, &Peers, Accept) -> Net,
+            timing: Timing,
+        ) -> Device {
+            let fp = id.fingerprint();
             let peers = Peers::load(dir().join("peers.json")).unwrap();
+            let inbox = Arc::new(Inbox::new(INBOX_CAP));
             let sink = Arc::new(Sink::new(
-                Arc::new(Inbox::new(INBOX_CAP)),
+                Arc::clone(&inbox),
                 Arc::new(Images::new(IMAGE_CAP)),
                 Arc::new(crate::autosync::AutoSync::new()),
                 Box::new(|_, _| {}),
@@ -1662,14 +1690,19 @@ pub(crate) mod tests {
                 Arc::clone(&sink),
                 cfg,
             );
-            let client = server.client(&id);
             let own_id = id.device_id();
-            let net = self.hub.net(id, &peers, accept);
+            let net = net(id, &peers, Box::new(accept));
             let (links, control) = (Arc::clone(&net.links), Arc::clone(&net.control));
+            let (routes, relayed) = (Arc::clone(&links), Arc::clone(&control));
+            let own_tls = Arc::clone(&tls);
             let hooks = Hooks {
                 open: Box::new(|_| true),
                 name: Box::new(move || name.to_owned()),
-                relay: Box::new(|_| {}),
+                relay: Box::new(move |relay| {
+                    if relay.as_ref().is_some_and(|r| r.addr.starts_with("127.")) {
+                        relayed.set(relay);
+                    }
+                }),
                 send: Box::new(move |to, msg| {
                     let (links, tls, own_id) = (links.clone(), tls.clone(), own_id.clone());
                     Box::pin(async move {
@@ -1681,10 +1714,6 @@ pub(crate) mod tests {
                 trust: Box::new(move || control.restart()),
             };
             let path = dir().join("account.json");
-            let timing = Timing {
-                refresh: Duration::from_millis(100),
-                ..FAST
-            };
             let account = Account::new(client, net, peers.clone(), path.clone(), hooks, timing);
             let account = Arc::new(account);
             let hearing = Arc::clone(&account);
@@ -1700,7 +1729,10 @@ pub(crate) mod tests {
                 peers,
                 account,
                 path,
-                _server: server,
+                links: routes,
+                inbox,
+                tls: own_tls,
+                _server: None,
             }
         }
 
@@ -1720,7 +1752,7 @@ pub(crate) mod tests {
         }
 
         async fn until(&self, ok: impl Fn(&Status) -> bool) -> Status {
-            for _ in 0..800 {
+            for _ in 0..6000 {
                 let s = self.account.status();
                 if ok(&s) {
                     return s;
@@ -2093,5 +2125,180 @@ pub(crate) mod tests {
         b.enter().await;
         b.until(|s| s.devices.len() == 1 && s.joined).await;
         assert!(b.peers.list().is_empty());
+    }
+
+    struct Service {
+        db: rusqlite::Connection,
+        roots: Arc<WebPkiServerVerifier>,
+        api: String,
+        _relay: GoProcess,
+        _server: GoProcess,
+    }
+
+    impl Service {
+        fn start() -> Self {
+            let exe = build_go("src-server");
+            let at = exe.parent().unwrap();
+            let allow = at.join("allow.txt");
+            std::fs::write(&allow, "").unwrap();
+            let (relay_process, relay) = start_go_relay(&["-allow".as_ref(), allow.as_ref()]);
+            let cert = write_cert(at, "localhost");
+            let google = r#"{"web":{"client_id":"c","client_secret":"s"}}"#;
+            std::fs::write(at.join("google.json"), google).unwrap();
+            let (web, api) = (free_port(), free_port());
+            let server = std::process::Command::new(&exe)
+                .current_dir(at)
+                .args(["-web", &format!("127.0.0.1:{web}")])
+                .args(["-api", &format!("127.0.0.1:{api}")])
+                .args(["-origin", &format!("https://localhost:{web}")])
+                .args(["-cert", "cert.pem", "-key", "key.pem"])
+                .args(["-google", "google.json", "-db", "s.db"])
+                .args(["-allow", "allow.txt", "-relay-addr", &relay.addr])
+                .args(["-relay-pin", &relay.pin])
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let server = GoProcess(server);
+            let up = || std::net::TcpStream::connect(("127.0.0.1", api)).is_ok();
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while !up() {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let db = rusqlite::Connection::open(at.join("s.db")).unwrap();
+            db.busy_timeout(Duration::from_secs(5)).unwrap();
+            let one = "INSERT INTO accounts (id, google_sub, created) VALUES (1, 'x', 1)";
+            db.execute(one, []).unwrap();
+            let mut roots = RootCertStore::empty();
+            roots.add(cert.der().clone()).unwrap();
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let roots = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider);
+            Self {
+                db,
+                roots: roots.build().unwrap(),
+                api: format!("localhost:{api}"),
+                _relay: relay_process,
+                _server: server,
+            }
+        }
+
+        fn client(&self, id: &Identity) -> Client {
+            Client::new(&self.api, id, self.roots.clone()).unwrap()
+        }
+
+        fn insert(&self, fp: &Fingerprint) {
+            let row = "INSERT INTO devices (fp, account_id, name, created, last_seen) \
+                       VALUES (?1, 1, 'new', 1, 1)";
+            self.db.execute(row, [fp.hex()]).unwrap();
+        }
+
+        fn lists(&self, fp: &Fingerprint) -> bool {
+            let row = "SELECT count(*) FROM devices WHERE fp = ?1";
+            let found = self.db.query_row(row, [fp.hex()], |r| r.get::<_, i64>(0));
+            found.unwrap() == 1
+        }
+
+        async fn bind(&self, fp: &Fingerprint) {
+            self.insert(fp);
+            let passer = Identity::generate();
+            self.insert(&passer.fingerprint());
+            let client = self.client(&passer);
+            client.remove(&passer.fingerprint()).await.unwrap();
+        }
+
+        async fn device(&self, name: &'static str) -> Device {
+            let id = Identity::generate();
+            self.bind(&id.fingerprint()).await;
+            let timing = Timing {
+                refresh: Duration::from_millis(500),
+                ..FAST
+            };
+            let client = self.client(&id);
+            World::default().equip(name, id, client, real_net, timing)
+        }
+    }
+
+    fn real_net(id: Identity, peers: &Peers, accept: Accept) -> Net {
+        let id = Arc::new(id);
+        let control = Arc::new(RelayControl::new(None));
+        let links = Arc::new(RelayLinks::default());
+        let (c, l, p) = (Arc::clone(&control), Arc::clone(&links), peers.clone());
+        let me = Arc::clone(&id);
+        tokio::spawn(async move {
+            let cfg = Config::default();
+            let connect = move |r: Relay, fps: Vec<Fingerprint>| {
+                let me = Arc::clone(&me);
+                async move { crate::transport::relay::connect(&r, &me, &fps, &cfg).await }
+            };
+            crate::transport::run_relay(&c, p, connect, l, accept, cfg).await;
+        });
+        Net {
+            links,
+            control,
+            identity: id,
+            limits: Limits::default(),
+        }
+    }
+
+    impl Device {
+        async fn send(&self, to: &Device, text: &str) -> bool {
+            let own = self.fp.device_id();
+            let (id, cfg) = (uuid::Uuid::new_v4(), Config::default());
+            let sent = crate::sync::send_relay(
+                &self.links,
+                to.fp,
+                &own,
+                &self.tls,
+                id,
+                text.to_owned(),
+                &cfg,
+            );
+            sent.await.is_ok()
+        }
+
+        async fn delivers(&self, to: &Device, text: &str) {
+            for _ in 0..600 {
+                if self.send(to, text).await {
+                    let got = to.inbox.list();
+                    assert!(got.iter().any(|i| i.text == text));
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            panic!("{text} never arrived");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "builds and runs the Go relay and account server"]
+    async fn accounts_through_go_servers() {
+        let service = Service::start();
+        let a = service.device("desk").await;
+        a.enter().await;
+        a.until(|s| s.joined && s.relay).await;
+        let b = service.device("laptop").await;
+        b.enter().await;
+        assert!(!b.send(&a, "too early").await);
+        a.approve(&b).await;
+        let c = service.device("phone").await;
+        c.enter().await;
+        b.approve(&c).await;
+        for (x, y) in [(&a, &b), (&b, &a), (&a, &c), (&c, &a), (&b, &c), (&c, &b)] {
+            x.trusts(y, true).await;
+        }
+        a.delivers(&c, "a to c").await;
+        c.delivers(&a, "c to a").await;
+        b.delivers(&c, "b to c").await;
+        a.account.remove(&b.fp.device_id()).await.unwrap();
+        a.trusts(&b, false).await;
+        a.trusts(&c, false).await;
+        b.until(|s| s.state == State::SignedOut).await;
+        assert!(!service.lists(&b.fp) && !service.lists(&c.fp));
+        service.bind(&b.fp).await;
+        b.enter().await;
+        b.until(|s| s.state == State::SignedOut).await;
+        assert!(!service.lists(&b.fp) && !a.peers.contains(&b.fp));
+        assert!(!b.send(&a, "too late").await);
+        assert!(a.inbox.list().iter().all(|i| i.text == "c to a"));
     }
 }
