@@ -2292,8 +2292,10 @@ pub(crate) mod tests {
         a.account.remove(&b.fp.device_id()).await.unwrap();
         a.trusts(&b, false).await;
         a.trusts(&c, false).await;
-        b.until(|s| s.state == State::SignedOut).await;
-        assert!(!service.lists(&b.fp) && !service.lists(&c.fp));
+        for gone in [&b, &c] {
+            gone.until(|s| s.state == State::SignedOut).await;
+            assert!(!service.lists(&gone.fp));
+        }
         service.bind(&b.fp).await;
         b.enter().await;
         b.until(|s| s.state == State::SignedOut).await;
