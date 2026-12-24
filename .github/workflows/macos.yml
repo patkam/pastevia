@@ -70,11 +70,49 @@ jobs:
       - name: cargo cov
         working-directory: src-core
         run: cargo cov
-      - name: tauri build dmg
-        timeout-minutes: 20
-        run: pnpm tauri build --bundles dmg
+
+  dmg:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-core
+      - name: pnpm install
+        run: pnpm install --frozen-lockfile
+      - name: tauri build universal dmg
+        timeout-minutes: 30
+        env:
+          APPLE_SIGNING_IDENTITY: "-"
+        run: pnpm tauri build --target universal-apple-darwin --bundles dmg
       - uses: actions/upload-artifact@v4
         with:
           name: pastevia-macos-dmg
-          path: src-core/target/release/bundle/dmg/*.dmg
+          path: src-core/target/universal-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: error
+
+  open:
+    needs: dmg
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: pastevia-macos-dmg
+          path: dmg
+      - name: install and open
+        run: .github/scripts/macos-open.sh dmg/*.dmg
