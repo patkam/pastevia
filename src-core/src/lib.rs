@@ -1498,6 +1498,10 @@ pub fn run() {
                     let _ = w.hide();
                 }
             }
+            #[cfg(target_os = "macos")]
+            if let RunEvent::Reopen { .. } = event {
+                show_main(app);
+            }
             if let RunEvent::Exit = event {
                 shutdown(app);
             }
@@ -1589,6 +1593,14 @@ mod close_to_tray_tests {
         assert!(callback.contains("WindowEvent::CloseRequested"));
         assert!(callback.contains("prevent_close()"));
         assert!(!run.contains(".on_window_event("));
+    }
+
+    #[test]
+    fn the_dock_brings_the_window_back() {
+        let run: String = run_code().split_whitespace().collect();
+        assert!(run.contains(
+            "#[cfg(target_os=\"macos\")]ifletRunEvent::Reopen{..}=event{show_main(app);}"
+        ));
     }
 
     #[test]
