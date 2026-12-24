@@ -88,9 +88,6 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 26
       - uses: actions/download-artifact@v4
         with:
           name: windows-app-installers
