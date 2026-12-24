@@ -3,6 +3,8 @@ name: windows-app
 on:
   push:
     paths:
+      - ".github/scripts/windows-app*"
+      - ".github/scripts/two-apps.mjs"
       - ".github/workflows/windows-app.yml"
 
 permissions:
@@ -27,61 +29,9 @@ jobs:
           name: pastevia-linux
           path: lin
           github-token: ${{ github.token }}
-      - name: install
+      - name: installed app
         shell: pwsh
+        timeout-minutes: 15
         run: |
-          Start-Process (Get-ChildItem win -Recurse -Filter *.exe)[0].FullName '/S' -Wait
-          Start-Process 'C:\Program Files\Pastevia\pastevia.exe'
-          wsl --install -d Ubuntu-24.04 --no-launch --web-download
-          Set-Content probe.sh -NoNewline ("for h in `$1 `$2; do for p in 47321 445; do if timeout 4 bash -c `"</dev/tcp/`$h/`$p`" 2>/dev/null; then echo `$h `$p open; else echo `$h `$p closed; fi; done; done`n")
-          Get-Content probe.sh
-      - name: nat
-        shell: pwsh
-        timeout-minutes: 4
-        continue-on-error: true
-        run: |
-          wsl -d Ubuntu-24.04 -u root -- true
-          $ip = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object InterfaceAlias -like '*WSL*').IPAddress
-          "nat as is"; wsl -d Ubuntu-24.04 -u root -- bash probe.sh $ip
-          Get-NetFirewallProfile -PolicyStore ActiveStore | Format-Table Name, Enabled, DefaultInboundAction
-          Set-NetConnectionProfile -InterfaceAlias 'Ethernet 3' -NetworkCategory Private
-          Start-Sleep 3
-          "ethernet private"; wsl -d Ubuntu-24.04 -u root -- bash probe.sh $ip
-          Set-NetConnectionProfile -InterfaceAlias 'Ethernet 3' -NetworkCategory Public
-          Get-NetFirewallRule -DisplayName 'Pastevia*' | Set-NetFirewallRule -Profile Any
-          "rule any"; wsl -d Ubuntu-24.04 -u root -- bash probe.sh $ip
-          Get-NetFirewallRule -DisplayName 'Pastevia*' | Set-NetFirewallRule -Profile Private
-      - name: own switch
-        shell: pwsh
-        timeout-minutes: 8
-        continue-on-error: true
-        run: |
-          wsl --shutdown
-          Get-Command New-VMSwitch
-          New-VMSwitch -Name pvlan -SwitchType Internal
-          New-NetIPAddress -InterfaceAlias 'vEthernet (pvlan)' -IPAddress 10.47.0.1 -PrefixLength 24 | Out-Null
-          Set-Content "$env:USERPROFILE\.wslconfig" "[wsl2]`nnetworkingMode=bridged`nvmSwitch=pvlan`ndhcp=false`nipv6=false"
-          wsl -d Ubuntu-24.04 -u root -- bash -c "ip addr add 10.47.0.2/24 dev eth0; ip link set eth0 up; ip -4 addr"
-          Start-Sleep 5
-          Get-NetConnectionProfile | Format-Table Name, InterfaceAlias, NetworkCategory
-          "as is"; wsl -d Ubuntu-24.04 -u root -- bash probe.sh 10.47.0.1
-          Set-NetConnectionProfile -InterfaceAlias 'vEthernet (pvlan)' -NetworkCategory Private
-          Get-NetConnectionProfile | Format-Table Name, InterfaceAlias, NetworkCategory
-          Start-Sleep 3
-          "private"; wsl -d Ubuntu-24.04 -u root -- bash probe.sh 10.47.0.1
-          Set-NetConnectionProfile -InterfaceAlias 'vEthernet (pvlan)' -NetworkCategory Public
-          Start-Sleep 3
-          "public"; wsl -d Ubuntu-24.04 -u root -- bash probe.sh 10.47.0.1
-      - name: webdriver
-        shell: pwsh
-        timeout-minutes: 3
-        continue-on-error: true
-        run: |
-          Get-Process pastevia | Stop-Process -Force
-          Start-Process "$env:EDGEWEBDRIVER\msedgedriver.exe" '--port=4444' -NoNewWindow
-          Start-Sleep 3
-          $body = '{"capabilities":{"alwaysMatch":{"browserName":"webview2","ms:edgeOptions":{"binary":"C:\\Program Files\\Pastevia\\pastevia.exe","args":[],"webviewOptions":{}}}}}'
-          $r = Invoke-RestMethod http://127.0.0.1:4444/session -Method Post -Body $body -ContentType application/json
-          $r.value | ConvertTo-Json -Depth 5
-          Start-Sleep 3
-          Invoke-RestMethod "http://127.0.0.1:4444/session/$($r.value.sessionId)/execute/sync" -Method Post -Body '{"script":"return document.body.innerText","args":[]}' -ContentType application/json | ConvertTo-Json
+          $exe = (Get-ChildItem win -Recurse -Filter *.exe)[0].FullName
+          .github/scripts/windows-app.ps1 -Old $exe -New $exe -Deb (Get-ChildItem lin -Recurse -Filter *.deb)[0].FullName
