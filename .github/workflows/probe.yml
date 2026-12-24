@@ -1,0 +1,29 @@
+name: probe
+on: { push: { paths: [".github/workflows/probe.yml", ".github/scripts/windows-app*"] } }
+permissions: { contents: read, actions: read }
+jobs:
+  app:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-app-installers
+          run-id: 51500987928
+          github-token: ${{ github.token }}
+          path: setup
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-app-deb
+          run-id: 51500987928
+          github-token: ${{ github.token }}
+          path: deb
+      - name: install, upgrade, pair, sync, firewall, uninstall
+        shell: pwsh
+        timeout-minutes: 20
+        run: >-
+          .github/scripts/windows-app.ps1
+          -Old (Get-Item setup/old/*.exe)
+          -New (Get-Item setup/new/*.exe)
+          -Deb (Get-Item deb/*.deb)

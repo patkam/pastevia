@@ -72,9 +72,15 @@ node "$here\windows-app.mjs" upgraded $exe
 Assert ($LASTEXITCODE -eq 0) 'start after the upgrade'
 "ok upgrade to $newVersion"
 
+Add-Type -Namespace Win -Name Api -MemberDefinition @'
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string kind, string title);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+'@
 function App { Get-Process pastevia -ErrorAction SilentlyContinue }
+function Main-Window { [Win.Api]::FindWindow([NullString]::Value, 'Pastevia') }
 function Wait-Window($shown, $what) {
-  for ($i = 0; [bool](App | Where-Object MainWindowHandle -ne 0) -ne $shown; $i++) {
+  for ($i = 0; [Win.Api]::IsWindowVisible((Main-Window)) -ne $shown; $i++) {
     Assert ($i -lt 40) $what
     Start-Sleep -Milliseconds 500
   }
@@ -82,8 +88,11 @@ function Wait-Window($shown, $what) {
 Start-Process $exe
 Wait-Window $true 'the window opens'
 $first = (App).Id
-(App).CloseMainWindow() | Out-Null
+Start-Sleep 2
+$closeMessage = 0x10
+Assert ([Win.Api]::PostMessage((Main-Window), $closeMessage, 0, 0)) 'the close message is sent'
 Wait-Window $false 'closing hides the window'
+Start-Sleep 2
 Assert ((App).Id -eq $first) 'the app stays in the tray'
 Start-Process $exe
 Wait-Window $true 'a second start shows the window again'
