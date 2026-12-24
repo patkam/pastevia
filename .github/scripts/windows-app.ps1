@@ -16,6 +16,11 @@ function Setup($file, $what) {
   Assert ($p.ExitCode -eq 0) "$what exit $($p.ExitCode)"
 }
 
+function Check-Kept($when) {
+  $file = "$env:APPDATA\com.pastevia.app\settings.json"
+  Assert ((Test-Path $file) -and (Get-Content $file -Raw | ConvertFrom-Json).name -eq 'PC-kept') "the settings are kept $when, files: $(Get-ChildItem "$env:APPDATA\com.pastevia.app" -ErrorAction SilentlyContinue)"
+}
+
 function Installed {
   Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' |
     Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'Pastevia' }
@@ -53,12 +58,13 @@ Setup $Old 'first install'
 Assert ((Installed).DisplayVersion -eq $oldVersion) "version $oldVersion is installed"
 Check-Rules
 node "$here\windows-app.mjs" first $exe
-if ($LASTEXITCODE -ne 0) { Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Select-Object -First 2 -ExpandProperty CommandLine }
 Assert ($LASTEXITCODE -eq 0) 'first start'
 Assert (Get-Process pastevia -ErrorAction SilentlyContinue) 'the old app still runs'
+Check-Kept 'before the upgrade'
 "ok install $oldVersion"
 
 Setup $New 'upgrade'
+Check-Kept 'by the upgrade'
 Assert ((Installed).DisplayVersion -eq $newVersion) "version $newVersion is installed"
 Assert (-not (Get-Process pastevia -ErrorAction SilentlyContinue)) 'the upgrade closed the old app'
 Check-Rules

@@ -178,20 +178,20 @@ async function openSettings() {
   );
 }
 
+const name = () => a.run('return document.querySelector("#device-name").value');
+
 if (mode === "first") {
   await openSettings();
   await a.fill("#device-name", "PC-kept");
   await a.press("Save name");
   await a.sees("Name saved");
+  assert.equal(await name(), "PC-kept");
   process.exit(0);
 }
 
 if (mode === "upgraded") {
   await openSettings();
-  assert.equal(
-    await a.run('return document.querySelector("#device-name").value'),
-    "PC-kept",
-  );
+  assert.equal(await name(), "PC-kept");
   await a.close();
   process.exit(0);
 }
