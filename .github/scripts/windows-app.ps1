@@ -72,6 +72,26 @@ node "$here\windows-app.mjs" upgraded $exe
 Assert ($LASTEXITCODE -eq 0) 'start after the upgrade'
 "ok upgrade to $newVersion"
 
+function App { Get-Process pastevia -ErrorAction SilentlyContinue }
+function Wait-Window($shown, $what) {
+  for ($i = 0; [bool](App | Where-Object MainWindowHandle -ne 0) -ne $shown; $i++) {
+    Assert ($i -lt 40) $what
+    Start-Sleep -Milliseconds 500
+  }
+}
+Start-Process $exe
+Wait-Window $true 'the window opens'
+$first = (App).Id
+(App).CloseMainWindow() | Out-Null
+Wait-Window $false 'closing hides the window'
+Assert ((App).Id -eq $first) 'the app stays in the tray'
+Start-Process $exe
+Wait-Window $true 'a second start shows the window again'
+Start-Sleep 2
+Assert (@(App).Count -eq 1 -and (App).Id -eq $first) 'only one app runs'
+Stop-Process -Id $first -Force
+'ok tray and single instance'
+
 Set-Content "$env:USERPROFILE\.wslconfig" "[wsl2]`nguiApplications=false"
 wsl --install -d $distro --no-launch --web-download
 Assert ($LASTEXITCODE -eq 0) 'wsl install'

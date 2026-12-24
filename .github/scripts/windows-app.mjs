@@ -151,7 +151,7 @@ class WslDevice extends Device {
   }
 }
 
-async function firewall(a, b) {
+async function windowsOnly(a, b) {
   a.network("Public");
   await sleep(2000);
   await b.type("PV18-MARKER to a public network");
@@ -166,6 +166,17 @@ async function firewall(a, b) {
     "a text crossed the public network",
   );
   passed("private accepts");
+  await manual(
+    b,
+    a,
+    Array.from({ length: 9 }, (_, i) => `PV18-MARKER ${i}`).join("\n"),
+  );
+  await a.press("Show 3 more lines");
+  await until(
+    "the whole text is shown",
+    async () => !(await a.text()).includes("Show 3 more lines"),
+  );
+  passed("long text");
 }
 
 const a = new WindowsDevice("a", "10.47.0.1", app);
@@ -203,7 +214,7 @@ const side = spawn(
 );
 try {
   const b = new WslDevice("b", "10.47.0.2", "/usr/bin/pastevia");
-  const code = await pairAndSync(a, b, firewall);
+  const code = await pairAndSync(a, b, windowsOnly);
   checkCapture(
     execFileSync(...linux("cat", "/tmp/link.pcap"), {
       maxBuffer: 64 * 1024 * 1024,

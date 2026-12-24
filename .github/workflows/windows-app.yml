@@ -3,35 +3,107 @@ name: windows-app
 on:
   push:
     paths:
-      - ".github/scripts/windows-app*"
-      - ".github/scripts/two-apps.mjs"
+      - "src-core/**"
+      - "src-app/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
       - ".github/workflows/windows-app.yml"
+      - ".github/scripts/linux-session.sh"
+      - ".github/scripts/two-apps.mjs"
+      - ".github/scripts/windows-app*"
+  workflow_dispatch:
 
 permissions:
   contents: read
-  actions: read
+
+concurrency:
+  group: windows-app-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  probe:
-    runs-on: windows-latest
-    timeout-minutes: 25
+  deb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
         with:
-          run-id: 51344516473
-          name: pastevia-windows-nsis
-          path: win
-          github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
+          node-version: 26
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
         with:
-          run-id: 51344516365
-          name: pastevia-linux
-          path: lin
-          github-token: ${{ github.token }}
-      - name: installed app
-        shell: pwsh
-        timeout-minutes: 15
+          workspaces: src-core
+      - name: system packages
         run: |
-          $exe = (Get-ChildItem win -Recurse -Filter *.exe)[0].FullName
-          .github/scripts/windows-app.ps1 -Old $exe -New $exe -Deb (Get-ChildItem lin -Recurse -Filter *.deb)[0].FullName
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm tauri build --bundles deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-app-deb
+          path: src-core/target/release/bundle/deb/*.deb
+          if-no-files-found: error
+          retention-days: 1
+
+  installers:
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-core
+      - run: pnpm install --frozen-lockfile
+      - name: installer of an older version
+        shell: bash
+        run: |
+          echo '{"version":"0.1.0"}' >"$RUNNER_TEMP/old.json"
+          pnpm tauri build --bundles nsis --config "$RUNNER_TEMP/old.json"
+          mkdir -p setup/old setup/new
+          mv src-core/target/release/bundle/nsis/*.exe setup/old/
+      - name: installer of this version
+        shell: bash
+        run: |
+          pnpm tauri build --bundles nsis
+          mv src-core/target/release/bundle/nsis/*.exe setup/new/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-app-installers
+          path: setup
+          if-no-files-found: error
+          retention-days: 1
+
+  app:
+    needs: [deb, installers]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-app-installers
+          path: setup
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-app-deb
+          path: deb
+      - name: install, upgrade, pair, sync, firewall, uninstall
+        shell: pwsh
+        timeout-minutes: 20
+        run: >-
+          .github/scripts/windows-app.ps1
+          -Old (Get-Item setup/old/*.exe)
+          -New (Get-Item setup/new/*.exe)
+          -Deb (Get-Item deb/*.deb)
