@@ -17,5 +17,5 @@ updater, "Check for updates automatically".
 | The Android content policy lets the page reach the API     | The Android build of the page in Chromium with the CSP of `tauri.android.conf.json`, answer from the API replaced | Pass             |
 | The notice and the button on an Android phone              | None. No published release has an APK yet                                                                         | **Not verified** |
 
-`release.yml` builds no APK. The notice stays silent until a release has one,
-signed with a permanent key.
+The notice stays silent until a published release has an APK. `release.yml`
+builds one once the signing key exists, see `docs/android-release.md`.
