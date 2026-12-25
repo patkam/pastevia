@@ -61,6 +61,7 @@ final class ShareUITests: XCTestCase {
         require(icon, in: app).tap()
         let saved = app.staticTexts["Saved. Open Pastevia to choose a device and send."]
         require(saved, in: app)
+        Thread.sleep(forTimeInterval: 1)
         app.buttons["OK"].firstMatch.tap()
         XCTAssertTrue(saved.waitForNonExistence(timeout: 10), app.debugDescription)
     }
