@@ -236,13 +236,13 @@ if (mode === "upgraded") {
 
 if (mode === "update") {
   const [installer, announcement, version] = rest;
-  const serveGenuine = serveUpdate(announcement, installer);
+  const serveGenuine = await serveUpdate(announcement, installer);
   await a.open();
   await a.press(`Update to ${version}`, 60_000);
   await a.press("Update and reopen");
   await a.sees("The update did not work", 60_000);
   passed("an altered update is refused");
-  serveGenuine();
+  await serveGenuine();
   await a.press("Update and reopen");
   await until(
     "the new version is installed",

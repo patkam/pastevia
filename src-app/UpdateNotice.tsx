@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/panel";
+import { Card, CardContent, CardDescription } from "@/components/ui/card";
 import { useMessages } from "./i18n";
 import { findNewerApk } from "./release";
 
@@ -38,24 +38,26 @@ export function UpdateNotice() {
     );
 
   return (
-    <Card className="flex flex-wrap items-center gap-x-3 gap-y-2">
-      <div className="min-w-0 flex-1 basis-48 text-sm">
-        <p role="status" className="font-semibold">
-          {m.apkReady(version)}
-        </p>
-        <p className="text-muted-foreground">{m.apkHint(__APP_VERSION__)}</p>
-        {failed && (
-          <p role="alert" className="text-destructive">
-            {m.apkNotOpened}
+    <Card className="shrink-0">
+      <CardContent className="flex-row flex-wrap items-center gap-x-3 gap-y-2">
+        <div className="min-w-0 flex-1 basis-48 text-sm">
+          <p role="status" className="font-semibold">
+            {m.apkReady(version)}
           </p>
-        )}
-      </div>
-      <div className="flex gap-2">
-        <Button onClick={open}>{m.apkOpen}</Button>
-        <Button variant="outline" onClick={() => setLater(version)}>
-          {m.apkLater}
-        </Button>
-      </div>
+          <CardDescription>{m.apkHint(__APP_VERSION__)}</CardDescription>
+          {failed && (
+            <p role="alert" className="text-destructive">
+              {m.apkNotOpened}
+            </p>
+          )}
+        </div>
+        <div className="flex gap-2">
+          <Button onClick={open}>{m.apkOpen}</Button>
+          <Button variant="outline" onClick={() => setLater(version)}>
+            {m.apkLater}
+          </Button>
+        </div>
+      </CardContent>
     </Card>
   );
 }

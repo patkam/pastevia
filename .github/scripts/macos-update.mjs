@@ -81,7 +81,7 @@ const wanted = version();
 place("old.app.tar.gz");
 assert.equal(version(), "0.1.0");
 forgetIdentity();
-const serveGenuine = serveUpdate(
+const serveGenuine = await serveUpdate(
   `${folder}/latest.json`,
   `${folder}/new.app.tar.gz`,
 );
@@ -96,7 +96,7 @@ try {
 
   const old = running();
   forgetIdentity();
-  serveGenuine();
+  await serveGenuine();
   await press("Update and reopen");
   await until(
     "the new version is in place",
