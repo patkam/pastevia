@@ -1,26 +1,35 @@
-use super::{DEFAULT_PORT, DeviceList, DiscoveryError, SERVICE_TYPE, instance_id, pick_addr};
-use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
+use super::joins::JoinWatch;
+use super::{DEFAULT_PORT, DeviceList, DiscoveryError, SERVICE_TYPE, instance_id};
+use mdns_sd::{DaemonStatus, ServiceDaemon, ServiceEvent, ServiceInfo};
+use std::collections::BTreeSet;
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-const VERIFY_EVERY: Duration = Duration::from_secs(30);
+const CHECK_EVERY: Duration = Duration::from_secs(5);
+const VERIFY_EVERY_CHECKS: u32 = 6;
+const STATUS_TIMEOUT: Duration = Duration::from_secs(1);
 const VERIFY_TIMEOUT: Duration = Duration::from_secs(10);
-
-pub struct MdnsDiscovery {
-    daemon: ServiceDaemon,
-    fullname: String,
-    stop: Option<Sender<()>>,
-    verify_thread: Option<JoinHandle<()>>,
-}
 
 fn unavailable(_: mdns_sd::Error) -> DiscoveryError {
     DiscoveryError::Unavailable("mdns")
 }
 
-impl MdnsDiscovery {
-    pub fn start(own_id: &str, list: Arc<Mutex<DeviceList>>) -> Result<Self, DiscoveryError> {
+fn lock(list: &Mutex<DeviceList>) -> MutexGuard<'_, DeviceList> {
+    list.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct Session {
+    daemon: ServiceDaemon,
+    fullname: String,
+    live: Arc<AtomicBool>,
+}
+
+impl Session {
+    fn start(own_id: &str, list: &Arc<Mutex<DeviceList>>) -> Result<Self, DiscoveryError> {
         let daemon = ServiceDaemon::new().map_err(unavailable)?;
         let info = ServiceInfo::new(
             SERVICE_TYPE,
@@ -32,21 +41,27 @@ impl MdnsDiscovery {
         )
         .map_err(unavailable)?
         .enable_addr_auto();
-        let fullname = info.get_fullname().to_owned();
-        daemon.register(info).map_err(unavailable)?;
-        let events = daemon.browse(SERVICE_TYPE).map_err(unavailable)?;
+        let session = Self {
+            daemon,
+            fullname: info.get_fullname().to_owned(),
+            live: Arc::new(AtomicBool::new(true)),
+        };
+        session.daemon.register(info).map_err(unavailable)?;
+        let events = session.daemon.browse(SERVICE_TYPE).map_err(unavailable)?;
 
-        let events_list = Arc::clone(&list);
+        let list = Arc::clone(list);
+        let live = Arc::clone(&session.live);
         thread::spawn(move || {
             while let Ok(event) = events.recv() {
-                let mut list = events_list.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut list = lock(&list);
+                if !live.load(Ordering::Acquire) {
+                    break;
+                }
                 match event {
                     ServiceEvent::ServiceResolved(r) => {
-                        let ips = r.addresses.iter().map(|ip| ip.to_ip_addr());
-                        if let (Some(id), Some(addr)) =
-                            (instance_id(&r.fullname), pick_addr(ips, r.port))
-                        {
-                            list.found(id, addr);
+                        if let Some(id) = instance_id(&r.fullname) {
+                            let ips = r.addresses.iter().map(|ip| ip.to_ip_addr());
+                            list.resolved(id, ips, r.port);
                         }
                     }
                     ServiceEvent::ServiceRemoved(_, fullname) => {
@@ -58,33 +73,39 @@ impl MdnsDiscovery {
                 }
             }
         });
+        Ok(session)
+    }
 
-        let (stop, stopped) = mpsc::channel::<()>();
-        let verify_daemon = daemon.clone();
-        let verify_thread = thread::spawn(move || {
-            while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(VERIFY_EVERY) {
-                let ids = list
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .mdns_ids();
-                for id in ids {
-                    let _ = verify_daemon.verify(format!("{id}.{SERVICE_TYPE}"), VERIFY_TIMEOUT);
-                }
-            }
-        });
+    fn failing_ipv4(&self) -> BTreeSet<IpAddr> {
+        let status = self
+            .daemon
+            .status()
+            .ok()
+            .and_then(|s| s.recv_timeout(STATUS_TIMEOUT).ok());
+        let Some(DaemonStatus::Running(state)) = status else {
+            return BTreeSet::new();
+        };
+        state
+            .enabled_intfs()
+            .iter()
+            .filter_map(|intf| intf.ipv4())
+            .filter(|ipv4| ipv4.join_error().is_some())
+            .flat_map(|ipv4| ipv4.addrs().iter().copied())
+            .collect()
+    }
 
-        Ok(Self {
-            daemon,
-            fullname,
-            stop: Some(stop),
-            verify_thread: Some(verify_thread),
-        })
+    fn verify(&self, ids: Vec<String>) {
+        for id in ids {
+            let _ = self
+                .daemon
+                .verify(format!("{id}.{SERVICE_TYPE}"), VERIFY_TIMEOUT);
+        }
     }
 }
 
-impl Drop for MdnsDiscovery {
+impl Drop for Session {
     fn drop(&mut self) {
-        drop(self.stop.take());
+        self.live.store(false, Ordering::Release);
         if let Ok(done) = self.daemon.unregister(&self.fullname) {
             let _ = done.recv_timeout(Duration::from_secs(1));
         }
@@ -92,8 +113,55 @@ impl Drop for MdnsDiscovery {
         if let Ok(done) = self.daemon.shutdown() {
             let _ = done.recv_timeout(Duration::from_secs(1));
         }
-        if let Some(verify) = self.verify_thread.take() {
-            let _ = verify.join();
+    }
+}
+
+fn supervise(own_id: &str, list: &Arc<Mutex<DeviceList>>, first: Session, stopped: &Receiver<()>) {
+    let mut session = Some(first);
+    let mut joins = JoinWatch::default();
+    let mut checks = 0;
+    while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(CHECK_EVERY) {
+        if session
+            .as_ref()
+            .is_some_and(|s| joins.needs_restart(s.failing_ipv4()))
+        {
+            drop(session.take());
+            lock(list).clear_mdns();
+        }
+        if session.is_none() {
+            session = Session::start(own_id, list).ok();
+        }
+        checks = (checks + 1) % VERIFY_EVERY_CHECKS;
+        if let (0, Some(session)) = (checks, &session) {
+            let ids = lock(list).mdns_ids();
+            session.verify(ids);
+        }
+    }
+}
+
+pub struct MdnsDiscovery {
+    stop: Option<Sender<()>>,
+    supervisor: Option<JoinHandle<()>>,
+}
+
+impl MdnsDiscovery {
+    pub fn start(own_id: &str, list: Arc<Mutex<DeviceList>>) -> Result<Self, DiscoveryError> {
+        let session = Session::start(own_id, &list)?;
+        let own_id = own_id.to_owned();
+        let (stop, stopped) = mpsc::channel::<()>();
+        let supervisor = thread::spawn(move || supervise(&own_id, &list, session, &stopped));
+        Ok(Self {
+            stop: Some(stop),
+            supervisor: Some(supervisor),
+        })
+    }
+}
+
+impl Drop for MdnsDiscovery {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(supervisor) = self.supervisor.take() {
+            let _ = supervisor.join();
         }
     }
 }
