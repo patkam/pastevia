@@ -37,7 +37,7 @@ const th = {
   goDownload: "ดาวน์โหลดสำหรับ Windows",
   goInstall: "อ่านวิธีติดตั้ง",
   betaTitle: "ยังเป็นรุ่นทดลอง",
-  beta: "ทดสอบระหว่าง Windows กับ Mac เครื่องจริงผ่าน Wi-Fi แล้ว แต่ยังไม่เคยทดสอบระหว่าง Windows จริงสองเครื่อง ถ้าคุณมีสองเครื่อง ผลการลองของคุณช่วยได้มาก",
+  beta: "ทดสอบบนเครื่องจริงแล้วหนึ่งคู่ คือ Windows กับ Mac (Intel) ผ่าน Wi-Fi ถ้าคุณลองบนเครื่องของคุณ ผลการลองช่วยได้มาก",
   betaLink: "ดูวิธีช่วยทดสอบ",
   stepsTitle: "จับคู่ครั้งเดียว แล้วส่งได้เลย",
   steps: [
@@ -153,7 +153,7 @@ const en: Text = {
   goDownload: "Download for Windows",
   goInstall: "Read how to install",
   betaTitle: "This is still a beta",
-  beta: "Pastevia has been tested between a real Windows PC and a real Mac over Wi-Fi, but not between two real Windows PCs yet. If you have two, trying it helps a lot.",
+  beta: "Pastevia has been tested on one pair of real computers so far, a Windows PC and an Intel Mac over Wi-Fi. Trying it on yours helps a lot.",
   betaLink: "See how to help test",
   stepsTitle: "Pair once, then send",
   steps: [
