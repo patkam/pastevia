@@ -9,8 +9,10 @@ import {
   passed,
   until,
 } from "./two-apps.mjs";
+import { serveUpdate } from "./update-server.mjs";
 
-const [mode, app, distro, scripts] = process.argv.slice(2);
+const [mode, app, ...rest] = process.argv.slice(2);
+const [distro, scripts] = rest;
 const OFFLINE = "The device is offline or not on this network";
 
 function powershell(script, input) {
@@ -34,6 +36,10 @@ class WindowsDevice extends Device {
       detached: true,
       stdio: "ignore",
     }).unref();
+    await this.connect();
+  }
+
+  async connect() {
     const page = await until(`${this.name} page target`, async () => {
       const res = await fetch("http://127.0.0.1:9222/json");
       return (await res.json()).find((t) => t.type === "page");
@@ -202,6 +208,31 @@ if (mode === "first") {
 if (mode === "upgraded") {
   await openSettings();
   assert.equal(await name(), "PC-kept");
+  await a.close();
+  process.exit(0);
+}
+
+if (mode === "update") {
+  const [installer, announcement, version] = rest;
+  const serveGenuine = serveUpdate(announcement, installer);
+  await a.open();
+  await a.press(`Update to ${version}`, 60_000);
+  await a.press("Update and reopen");
+  await a.sees("The update did not work", 60_000);
+  passed("an altered update is refused");
+  serveGenuine();
+  await a.press("Update and reopen");
+  await until(
+    "the new version is installed",
+    () =>
+      powershell(
+        "(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Pastevia').DisplayVersion",
+      ).trim() === version,
+    180_000,
+  );
+  await a.connect();
+  await a.sees("Pastevia");
+  passed("the app opens again by itself");
   await a.close();
   process.exit(0);
 }

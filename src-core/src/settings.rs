@@ -91,6 +91,8 @@ pub struct Settings {
     pub history_off: bool,
     #[serde(default = "history_days_default")]
     pub history_days: u8,
+    #[serde(default = "check_updates_default")]
+    pub check_updates: bool,
     #[serde(default, deserialize_with = "lenient_relay")]
     pub relay: Option<Relay>,
     #[serde(default, deserialize_with = "lenient_manual")]
@@ -117,6 +119,10 @@ fn history_days_default() -> u8 {
     7
 }
 
+fn check_updates_default() -> bool {
+    true
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -126,6 +132,7 @@ impl Default for Settings {
             language: None,
             history_off: history_off_default(),
             history_days: history_days_default(),
+            check_updates: check_updates_default(),
             relay: None,
             manual: Vec::new(),
         }
@@ -353,6 +360,15 @@ mod tests {
         let relay = relay_input("h:1", PIN).unwrap();
         store.update(|s| s.relay = Some(relay.clone())).unwrap();
         assert_eq!(load(&path).relay, Some(relay));
+    }
+
+    #[test]
+    fn update_checks_are_on_until_turned_off() {
+        let path = file_with(br#"{"name":null,"auto_sync":false,"paused":[]}"#);
+        let store = SettingsStore::new(Some(path.clone()), load(&path));
+        assert!(store.get().check_updates);
+        store.update(|s| s.check_updates = false).unwrap();
+        assert!(!load(&path).check_updates);
     }
 
     #[test]
