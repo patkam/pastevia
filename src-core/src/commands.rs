@@ -453,6 +453,23 @@ pub fn display_name(raw: Option<String>) -> String {
     }
 }
 
+pub const NO_UPDATE_PAGE: &str = "update page unavailable";
+
+pub fn release_page(version: &str) -> Result<String, String> {
+    let ok = (5..=40).contains(&version.len())
+        && version.starts_with(|c: char| c.is_ascii_digit())
+        && !version.contains("..")
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+    if !ok {
+        return Err(NO_UPDATE_PAGE.to_owned());
+    }
+    Ok(format!(
+        "https://github.com/patkam/pastevia/releases/tag/v{version}"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1686,5 +1703,27 @@ b"
             None
         });
         assert_eq!(first, Ok(false));
+    }
+
+    #[test]
+    fn the_update_page_stays_inside_this_repository() {
+        assert_eq!(
+            release_page("1.0.0-beta.2").unwrap(),
+            "https://github.com/patkam/pastevia/releases/tag/v1.0.0-beta.2"
+        );
+        let long = format!("1.0.0-{}", "a".repeat(40));
+        for bad in [
+            "",
+            "beta",
+            "1.0.0/../../x",
+            "1..0.0",
+            "1.0.0?x",
+            "1.0.0#x",
+            "1.0.0 x",
+            "1.0.0%2f",
+            &long,
+        ] {
+            assert_eq!(release_page(bad), Err(NO_UPDATE_PAGE.to_owned()), "{bad}");
+        }
     }
 }
