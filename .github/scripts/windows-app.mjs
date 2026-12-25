@@ -9,8 +9,10 @@ import {
   passed,
   until,
 } from "./two-apps.mjs";
+import { serveUpdate } from "./update-server.mjs";
 
-const [mode, app, distro, scripts] = process.argv.slice(2);
+const [mode, app, ...rest] = process.argv.slice(2);
+const [distro, scripts] = rest;
 const OFFLINE = "The device is offline or not on this network";
 
 function powershell(script, input) {
@@ -34,6 +36,10 @@ class WindowsDevice extends Device {
       detached: true,
       stdio: "ignore",
     }).unref();
+    await this.connect();
+  }
+
+  async connect() {
     const page = await until(`${this.name} page target`, async () => {
       const res = await fetch("http://127.0.0.1:9222/json");
       return (await res.json()).find((t) => t.type === "page");
@@ -116,6 +122,21 @@ class WindowsDevice extends Device {
       `Set-NetConnectionProfile -InterfaceAlias 'vEthernet (pvlan)' -NetworkCategory ${category}`,
     );
   }
+
+  async moveTo(ip) {
+    powershell(
+      `Remove-NetIPAddress -InterfaceAlias 'vEthernet (pvlan)' -IPAddress ${this.ip} -Confirm:$false; New-NetIPAddress -InterfaceAlias 'vEthernet (pvlan)' -IPAddress ${ip} -PrefixLength 24 | Out-Null`,
+    );
+    this.ip = ip;
+    await until(
+      `${this.name} network is private`,
+      () => {
+        this.network("Private");
+        return true;
+      },
+      60_000,
+    );
+  }
 }
 
 class WslDevice extends Device {
@@ -177,6 +198,13 @@ async function windowsOnly(a, b) {
     async () => !(await a.text()).includes("Show 3 more lines"),
   );
   passed("long text");
+  await a.moveTo("10.47.0.3");
+  const start = Date.now();
+  await b.press("Devices");
+  await b.sees(a.ip, 60_000);
+  await manual(b, a, "PV18-MARKER to a new address");
+  await manual(a, b, "PV18-MARKER from a new address");
+  passed("new address", `${Date.now() - start} ms`);
 }
 
 const a = new WindowsDevice("a", "10.47.0.1", app);
@@ -202,6 +230,31 @@ if (mode === "first") {
 if (mode === "upgraded") {
   await openSettings();
   assert.equal(await name(), "PC-kept");
+  await a.close();
+  process.exit(0);
+}
+
+if (mode === "update") {
+  const [installer, announcement, version] = rest;
+  const serveGenuine = serveUpdate(announcement, installer);
+  await a.open();
+  await a.press(`Update to ${version}`, 60_000);
+  await a.press("Update and reopen");
+  await a.sees("The update did not work", 60_000);
+  passed("an altered update is refused");
+  serveGenuine();
+  await a.press("Update and reopen");
+  await until(
+    "the new version is installed",
+    () =>
+      powershell(
+        "(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Pastevia').DisplayVersion",
+      ).trim() === version,
+    180_000,
+  );
+  await a.connect();
+  await a.sees("Pastevia");
+  passed("the app opens again by itself");
   await a.close();
   process.exit(0);
 }

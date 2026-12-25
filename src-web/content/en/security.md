@@ -27,9 +27,16 @@ Sources: [ADR 0001](repo:docs/adr/0001-lan-tls-pairing.md), [PV-09](repo:docs/ve
 - Every connection uses TLS 1.3, and both sides check each other's certificate
 - Through a relay, the devices encrypt directly to each other. The relay sees device ids, times, data sizes and which devices talk, but cannot read the content
 - On a relay set up as in the guide, only device ids on its allow list can connect
-- The Android app asks GitHub for a newer version when it starts, and at most once a day while it stays open. The request carries no clipboard content or device id, but GitHub sees your IP address
 
 Sources: [ADR 0001, PV-27 section](repo:docs/adr/0001-lan-tls-pairing.md), [PV-27](repo:docs/verification/PV-27.md), [relay guide](repo:relay/README.md)
+
+## Updates {#updates}
+
+- The desktop app asks GitHub for a new version when it opens and every 24 hours, so GitHub sees your IP address. The app never sends your text or paired devices, and you can turn the check off
+- The Android app asks GitHub in the same way when it opens, and at most once a day while it stays open. You can turn that off too. It only tells you and opens the download page. It does not install anything
+- The desktop app installs only files signed with Pastevia's key, and only when you press the button
+
+Sources: [updates from inside the app](repo:docs/desktop-updates.md), [updates.rs](repo:src-core/src/updates.rs)
 
 ## Risks that remain {#risks}
 

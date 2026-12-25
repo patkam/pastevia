@@ -8,6 +8,7 @@ import { defineConfig } from "vite";
 import { configDefaults } from "vitest/config";
 import {
   autoSendFor,
+  desktopFor,
   updateNoticeFor,
   webPairingFor,
   windowsFor,
@@ -22,6 +23,7 @@ export default defineConfig(() => ({
   plugins: [react(), tailwindcss()],
   define: {
     __APP_VERSION__: JSON.stringify(tauriConf.version),
+    __DESKTOP__: JSON.stringify(desktopFor(process.env.TAURI_ENV_PLATFORM)),
     __WEB_PAIRING__: JSON.stringify(
       webPairingFor(process.env.TAURI_ENV_PLATFORM),
     ),

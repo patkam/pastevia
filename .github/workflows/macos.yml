@@ -8,6 +8,10 @@ on:
       - "package.json"
       - "pnpm-lock.yaml"
       - ".github/workflows/macos.yml"
+      - ".github/scripts/macos-*"
+      - ".github/scripts/*update*"
+      - ".github/scripts/older-version.sh"
+      - ".github/scripts/latest-json.mjs"
   workflow_dispatch:
 
 permissions:
@@ -73,7 +77,7 @@ jobs:
 
   dmg:
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4
@@ -93,12 +97,32 @@ jobs:
         timeout-minutes: 30
         env:
           APPLE_SIGNING_IDENTITY: "-"
-        run: pnpm tauri build --target universal-apple-darwin --bundles dmg
+        run: pnpm tauri build --target universal-apple-darwin --bundles app,dmg
+      - name: pack the update and an older version that looks for it
+        timeout-minutes: 25
+        env:
+          APPLE_SIGNING_IDENTITY: "-"
+          COPYFILE_DISABLE: "1"
+          BUNDLE: src-core/target/universal-apple-darwin/release/bundle
+        run: |
+          mkdir dmg update
+          mv "$BUNDLE"/dmg/*.dmg dmg/
+          tar -czf update/new.app.tar.gz -C "$BUNDLE/macos" Pastevia.app
+          .github/scripts/older-version.sh
+          .github/scripts/announce-test-update.sh update/new.app.tar.gz update/latest.json darwin-aarch64 darwin-x86_64
+          pnpm tauri build --target universal-apple-darwin --bundles app --config "$RUNNER_TEMP/old.json"
+          tar -czf update/old.app.tar.gz -C "$BUNDLE/macos" Pastevia.app
       - uses: actions/upload-artifact@v4
         with:
           name: pastevia-macos-dmg
-          path: src-core/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          path: dmg/*.dmg
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-update-test
+          path: update
+          if-no-files-found: error
+          retention-days: 1
 
   open:
     needs: dmg
@@ -116,3 +140,9 @@ jobs:
           path: dmg
       - name: install and open
         run: .github/scripts/macos-open.sh dmg/*.dmg
+      - uses: actions/download-artifact@v5
+        with:
+          name: macos-update-test
+          path: update
+      - name: update from inside the app
+        run: node .github/scripts/macos-update.mjs update

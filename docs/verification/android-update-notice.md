@@ -6,7 +6,8 @@ On Android the app reads the GitHub releases of this repository when it starts,
 and again when it comes back to the front after 24 hours. If a published
 release has an `.apk` and a higher version, a notice offers a button to that
 release's page. A stable version is never offered a beta. The app does not
-download or install anything.
+download or install anything. The check obeys the same setting as the desktop
+updater, "Check for updates automatically".
 
 | Criterion                                                  | Evidence                                                                                                          | Result           |
 | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ---------------- |

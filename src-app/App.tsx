@@ -32,6 +32,12 @@ import {
 import { RelaySetting } from "./RelaySetting";
 import { THEMES, useTheme } from "./theme";
 import { UpdateNotice } from "./UpdateNotice";
+import {
+  UpdateButton,
+  UpdateChecks,
+  UpdateSetting,
+  useUpdates,
+} from "./Updates";
 
 type Device = { id: string; addr: string; manual: boolean };
 
@@ -65,6 +71,8 @@ function App({
   const [relayOn, setRelayOn] = useState(false);
   const [theme, setTheme] = useTheme();
   const pairing = usePairing();
+  const updates = useUpdates(__DESKTOP__);
+  const { checks } = updates;
 
   useEffect(() => {
     invoke<string>("language").then(
@@ -320,10 +328,14 @@ function App({
               {tab("devices", m.tabDevices, <MonitorSmartphone aria-hidden />)}
               {tab("settings", m.settings, <Settings aria-hidden />)}
             </nav>
+            <UpdateButton
+              updates={updates}
+              onOpen={() => setView("settings")}
+            />
           </header>
 
           <div className="flex min-w-0 flex-1 flex-col gap-3.5 px-3 pt-3 pb-6 sm:overflow-y-auto sm:px-4.5">
-            {updateNotice && <UpdateNotice />}
+            {updateNotice && checks.on && <UpdateNotice />}
             {view === "send" && (
               <>
                 <PageHeader title={m.tabSend} />
@@ -544,6 +556,13 @@ function App({
                         onChange={setTheme}
                       />
                     </Card>
+                    {updateNotice ? (
+                      <Panel id="updates-heading" title={m.updates}>
+                        <UpdateChecks checks={checks} />
+                      </Panel>
+                    ) : (
+                      <UpdateSetting updates={updates} />
+                    )}
                     <Panel id="about-heading" title={m.about}>
                       <p className="text-sm text-muted-foreground">
                         {m.aboutNote}

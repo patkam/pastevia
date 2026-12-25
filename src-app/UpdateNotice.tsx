@@ -41,19 +41,19 @@ export function UpdateNotice() {
     <Card className="flex flex-wrap items-center gap-x-3 gap-y-2">
       <div className="min-w-0 flex-1 basis-48 text-sm">
         <p role="status" className="font-semibold">
-          {m.updateReady(version)}
+          {m.apkReady(version)}
         </p>
-        <p className="text-muted-foreground">{m.updateHint(__APP_VERSION__)}</p>
+        <p className="text-muted-foreground">{m.apkHint(__APP_VERSION__)}</p>
         {failed && (
           <p role="alert" className="text-destructive">
-            {m.updateNotOpened}
+            {m.apkNotOpened}
           </p>
         )}
       </div>
       <div className="flex gap-2">
-        <Button onClick={open}>{m.updateOpen}</Button>
+        <Button onClick={open}>{m.apkOpen}</Button>
         <Button variant="outline" onClick={() => setLater(version)}>
-          {m.updateLater}
+          {m.apkLater}
         </Button>
       </div>
     </Card>

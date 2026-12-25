@@ -29,6 +29,20 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const answer = (update_checks: boolean) => {
+  const answers: Record<string, unknown> = {
+    auto_sync_state: { on: false, paused: [] },
+    device_name: "Phone",
+    history_days: 7,
+    pairing_status: { state: "idle" },
+    relay_config: null,
+    take_shared: "",
+    update_checks,
+  };
+  invokeMock.mockImplementation(async (cmd) =>
+    cmd in answers ? answers[cmd] : [],
+  );
+};
 const show = (ui = <UpdateNotice />) => act(async () => render(ui));
 const press = (name: string) =>
   act(async () => {
@@ -100,16 +114,34 @@ it("is silent offline and tries again when the app comes back", async () => {
 });
 
 it("is part of the Android app only", async () => {
-  const answers: Record<string, unknown> = {
-    auto_sync_state: { on: false, paused: [] },
-    device_name: "Phone",
-    pairing_status: { state: "idle" },
-    take_shared: "",
-  };
-  invokeMock.mockImplementation(async (cmd) => answers[cmd] ?? []);
+  answer(true);
   await show(<App updateNotice />);
   expect(screen.getByText(TITLE)).toBeInTheDocument();
   find.mockClear();
   await show(<App />);
+  expect(find).not.toHaveBeenCalled();
+});
+
+it("stops asking GitHub when update checks are off", async () => {
+  answer(true);
+  await show(<App updateNotice />);
+  await press("ตั้งค่า");
+  const box = screen.getByRole("checkbox", {
+    name: "ตรวจหาเวอร์ชันใหม่ให้อัตโนมัติ",
+  });
+  expect(box).toBeChecked();
+  await act(async () => {
+    fireEvent.click(box);
+  });
+  expect(invokeMock).toHaveBeenCalledWith("set_update_checks", { on: false });
+  expect(screen.queryByText(TITLE)).toBeNull();
+  find.mockClear();
+  await comeBackAfter(48 * HOUR);
+  expect(find).not.toHaveBeenCalled();
+});
+
+it("does not ask GitHub when update checks were turned off before", async () => {
+  answer(false);
+  await show(<App updateNotice />);
   expect(find).not.toHaveBeenCalled();
 });
