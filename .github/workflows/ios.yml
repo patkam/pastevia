@@ -59,9 +59,11 @@ jobs:
         if: steps.state.outputs.init == 'false'
         working-directory: src-core/plugins/pastevia-ios/ios
         run: |
-          swiftc -parse-as-library Sources/PasteReply.swift Tests/PasteReplyCheck.swift -o "$RUNNER_TEMP/paste-check" && "$RUNNER_TEMP/paste-check"
-          swiftc -parse-as-library Sources/SharedAge.swift Tests/SharedAgeCheck.swift -o "$RUNNER_TEMP/age-check" && "$RUNNER_TEMP/age-check"
-          (cd ../../../gen/apple && swiftc -parse-as-library pastevia_share/SharePick.swift share-checks/ShareCheck.swift -o "$RUNNER_TEMP/share-check" && "$RUNNER_TEMP/share-check")
+          status=0
+          { swiftc -parse-as-library Sources/PasteReply.swift Tests/PasteReplyCheck.swift -o "$RUNNER_TEMP/paste-check" && "$RUNNER_TEMP/paste-check"; } || status=1
+          { swiftc -parse-as-library Sources/SharedAge.swift Tests/SharedAgeCheck.swift -o "$RUNNER_TEMP/age-check" && "$RUNNER_TEMP/age-check"; } || status=1
+          (cd ../../../gen/apple && swiftc -parse-as-library pastevia_share/SharePick.swift share-checks/ShareCheck.swift -o "$RUNNER_TEMP/share-check" && "$RUNNER_TEMP/share-check") || status=1
+          exit "$status"
       - name: cargo clippy ios
         if: steps.state.outputs.init == 'false'
         working-directory: src-core
@@ -80,7 +82,7 @@ jobs:
           if [ "$code" -ne 0 ] && ! grep -q "No Team Found in Archive" "$RUNNER_TEMP/ios-build.log"; then exit "$code"; fi
           app=$(find src-core/gen/apple/build -type d -name "Pastevia.app" -path "*Products/Applications*" | head -n 1)
           test -n "$app"
-          ls "$app/PlugIns"
+          test "$(plutil -extract NSExtension.NSExtensionPointIdentifier raw "$app/PlugIns/pastevia_share.appex/Info.plist")" = com.apple.share-services
           codesign -f -s - --entitlements src-core/gen/apple/pastevia_share/pastevia_share.entitlements "$app/PlugIns/pastevia_share.appex"
           codesign -f -s - --entitlements src-core/gen/apple/pastevia_iOS/pastevia_iOS.entitlements "$app"
           ent=$(codesign -d --entitlements - --xml "$app")

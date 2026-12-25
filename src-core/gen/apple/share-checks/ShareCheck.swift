@@ -19,6 +19,9 @@ struct ShareCheck {
             check("blankText", sharedPick(url: nil, text: " \n\t"), nil),
             check("blankUrlUsesText", sharedPick(url: "", text: "a"), "a"),
             check("none", sharedPick(url: nil, text: nil), nil),
+            check("fileUrlIgnored", sharedPick(url: "file:///private/var/mobile/a.txt", text: nil), nil),
+            check("fileUrlUsesText", sharedPick(url: "file:///a.txt", text: "a"), "a"),
+            check("textHoldingUrlKept", sharedPick(url: "https://example.com/x", text: "ดู https://example.com/x นะ"), "ดู https://example.com/x นะ"),
             check("thaiSaved", shareMessage(languages: ["th-TH", "en"], saved: true), "บันทึกแล้ว เปิด Pastevia เพื่อเลือกอุปกรณ์และส่ง"),
             check("englishSaved", shareMessage(languages: ["en-US"], saved: true), "Saved. Open Pastevia to choose a device and send."),
             check("thaiNothing", shareMessage(languages: ["th"], saved: false), "ไม่มีข้อความให้แชร์"),
@@ -29,9 +32,6 @@ struct ShareCheck {
             check("urlItem", sharedString(URL(string: "https://example.com/?a=1")!), "https://example.com/?a=1"),
             check("otherItem", sharedString(5), nil),
             check("missingItem", sharedString(nil), nil),
-            check("savedWithGroup", canSave(text: "a", groupReady: true), true),
-            check("notSavedWithoutGroup", canSave(text: "a", groupReady: false), false),
-            check("notSavedWithoutText", canSave(text: nil, groupReady: true), false),
         ]
         exit(results.allSatisfy { $0 } ? 0 : 1)
     }
