@@ -71,14 +71,14 @@ The owner picked A (this session).
 - `Info.plist` `NSExtension`: point `com.apple.share-services`, principal class `$(PRODUCT_MODULE_NAME).ShareViewController`, activation rule `NSExtensionActivationSupportsText = true` and `NSExtensionActivationSupportsWebURLWithMaxCount = 1`.
 - `ShareViewController` (a plain `UIViewController`):
   1. Loads the first attachment that conforms to `public.url` (its `absoluteString`) and the first that conforms to `public.plain-text`.
-  2. Picks the text with a pure function: the URL if present, else the plain text; blank or missing gives nothing.
-  3. With a text: writes it under key `shared`, and the current time in seconds since 1970 under key `sharedAt`, in `UserDefaults(suiteName: "group.com.pastevia.app")`, replacing any earlier share, and shows an alert with OK; OK completes the request. Without a text, or if the suite is `nil`: an alert saying nothing could be shared, and OK cancels the request.
+  2. Picks the text with a pure function: the URL if present, else the plain text; blank or missing gives nothing. A `file:` URL is skipped, and a plain text that contains the URL wins over the URL alone (minor fixes after the final review).
+  3. With a text: writes it with the current time in seconds since 1970 as JSON to `shared.json` in the App Group container, with an atomic write that replaces any earlier share, and shows an alert with OK; OK completes the request. Without a text, without a container, or when the write fails: an alert saying nothing could be shared, and OK cancels the request. The file replaced `UserDefaults` after the final review, because reading and then removing two keys could drop a share written in between.
 - Alert wording is Thai when the first preferred language starts with `th`, else English. The wording choice is a pure function too.
 
 ### App side
 
 - The app target gets the same App Group entitlement.
-- Swift plugin `takeShared`: reads `shared` and `sharedAt` from the App Group suite, removes both keys, and resolves `{ "text": … }` only when the text is fresh; otherwise it resolves `{}`. Fresh means a pure function returns true: a text is present, `sharedAt` is present, and the age `now - sharedAt` is between 0 and 600 seconds inclusive. A negative age (clock moved back) or a missing `sharedAt` counts as stale. A stale text is removed and never returned. When the app has no container for the group (`FileManager.containerURL(forSecurityApplicationGroupIdentifier:)` is `nil`, so the entitlement is missing), it rejects with the fixed label `unavailable`; the extension makes the same check and then shows the "nothing to share" alert instead of claiming it saved (final review fix).
+- Swift plugin `takeShared`: renames `shared.json` to a unique name in the same container (one atomic step, so a share written later stays for the next take), reads and deletes the renamed file, and resolves `{ "text": … }` only when the text is fresh; otherwise it resolves `{}`. Fresh means a pure function returns true: a text is present, `sharedAt` is present, and the age `now - sharedAt` is between 0 and 600 seconds inclusive. A negative age (clock moved back) or a missing `sharedAt` counts as stale. A stale text is removed and never returned. When the app has no container for the group (`FileManager.containerURL(forSecurityApplicationGroupIdentifier:)` is `nil`, so the entitlement is missing), it rejects with the fixed label `unavailable`; the extension makes the same check and then shows the "nothing to share" alert instead of claiming it saved (final review fix).
 - Rust: `take_shared` with the plugin call is compiled for `cfg(mobile)` instead of Android only; the empty stub becomes `cfg(desktop)`. `commands::shared_from` is reused unchanged. A plugin error becomes `share unavailable`, which the UI already ignores.
 
 ### Tests
@@ -114,7 +114,7 @@ The agent cannot drive the iPhone. The owner runs the device steps; `PV-22.md` s
 
 - The extension sends nothing; the confirmation is the Send press in Pastevia, as PV-20 did on Android.
 - One pending share; a new share replaces the old one.
-- A shared text waits in the App Group plist on disk for at most 10 minutes of use: Pastevia drops an older one when it next takes it (owner decision, this session). The file still holds the text until Pastevia runs `takeShared`; that is recorded as a limitation.
+- A shared text waits in the App Group file `shared.json` on disk for at most 10 minutes of use: Pastevia drops an older one when it next takes it (owner decision, this session). The file still holds the text until Pastevia runs `takeShared`; that is recorded as a limitation.
 - CI builds a fallback `.ipa` without the extension and App Group (owner decision, this session).
 - The App Group name `group.com.pastevia.app` is fixed in code. Code cannot learn a renamed group, but it can tell that the fixed one is missing (`containerURL` is `nil`) and then says so. If Sideloadly rewrites the group name, the result is recorded and the device criterion is **not verified**.
 - No 64 KiB check in the extension; Rust refuses longer text when the app takes it.
