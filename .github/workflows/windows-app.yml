@@ -2,6 +2,20 @@ name: windows-app
 
 on:
   push:
+    branches: [main]
+    paths:
+      - "src-core/**"
+      - "src-app/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/windows-app.yml"
+      - ".github/scripts/linux-session.sh"
+      - ".github/scripts/two-apps.mjs"
+      - ".github/scripts/windows-app*"
+      - ".github/scripts/*update*"
+      - ".github/scripts/older-version.sh"
+      - ".github/scripts/latest-json.mjs"
+  pull_request:
     paths:
       - "src-core/**"
       - "src-app/**"
