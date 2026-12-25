@@ -30,17 +30,11 @@ class PasteviaPlugin: Plugin {
     }
 
     @objc public func takeShared(_ invoke: Invoke) {
-        guard FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: sharedSuite) != nil,
-              let defaults = UserDefaults(suiteName: sharedSuite)
-        else {
+        guard let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: sharedSuite) else {
             invoke.reject("unavailable")
             return
         }
-        let text = defaults.string(forKey: sharedKey)
-        let at = defaults.object(forKey: sharedAtKey) as? Double
-        defaults.removeObject(forKey: sharedKey)
-        defaults.removeObject(forKey: sharedAtKey)
-        if let fresh = freshShared(text: text, at: at, now: Date().timeIntervalSince1970) {
+        if let fresh = takeSharedFile(from: container, now: Date().timeIntervalSince1970) {
             invoke.resolve(["text": fresh])
         } else {
             invoke.resolve([:])

@@ -99,6 +99,7 @@ targets:
     deploymentTarget: "15.0"
     sources:
       - path: pastevia_share
+      - path: ../../plugins/pastevia-ios/ios/Sources/SharedAge.swift
     info:
       path: pastevia_share/Info.plist
       properties:
