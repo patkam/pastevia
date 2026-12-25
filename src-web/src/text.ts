@@ -5,6 +5,7 @@ const th = {
   languages: "ภาษา",
   skip: "ข้ามไปเนื้อหา",
   mainNav: "เมนูหลัก",
+  menu: "เมนู",
   docs: "เอกสาร",
   download: "ดาวน์โหลด",
   security: "ความปลอดภัย",
@@ -25,7 +26,8 @@ const th = {
   fromDevice: "เดสก์ท็อป",
   toDevice: "แล็ปท็อป",
   demo: {
-    title: "ส่งข้อความ",
+    menu: ["ส่งข้อความ", "อุปกรณ์", "ตั้งค่า"],
+    paired: "อุปกรณ์ที่จับคู่แล้ว",
     text: ["นัดช่างแอร์วันเสาร์ บ่ายสองโมง", "โทรก่อนถึงครึ่งชั่วโมง"],
     online: "ออนไลน์",
     send: "ส่ง",
@@ -35,7 +37,7 @@ const th = {
   goDownload: "ดาวน์โหลดสำหรับ Windows",
   goInstall: "อ่านวิธีติดตั้ง",
   betaTitle: "ยังเป็นรุ่นทดลอง",
-  beta: "Pastevia ใช้งานได้บน Windows 11 แล้ว แต่ยังไม่เคยทดสอบระหว่างคอมพิวเตอร์จริงสองเครื่องบนเครือข่ายจริง ถ้าคุณมีสองเครื่อง ผลการลองของคุณช่วยได้มาก",
+  beta: "ทดสอบบนเครื่องจริงแล้วหนึ่งคู่ คือ Windows กับ Mac (Intel) ผ่าน Wi-Fi ถ้าคุณลองบนเครื่องของคุณ ผลการลองช่วยได้มาก",
   betaLink: "ดูวิธีช่วยทดสอบ",
   stepsTitle: "จับคู่ครั้งเดียว แล้วส่งได้เลย",
   steps: [
@@ -73,8 +75,8 @@ const th = {
   webStatus: "เฉพาะข้อความ และต้องตั้ง relay เอง",
   os: {
     windows: ["Windows 11", "มีตัวติดตั้ง"],
-    macos: ["macOS", "ยังไม่เคยเปิดบน Mac จริง ต้อง build เอง"],
-    linux: ["Linux", "ยังไม่เคยจับคู่ในแอปที่ติดตั้งจริง ต้อง build เอง"],
+    macos: ["macOS", "ทดสอบกับ Mac จริงหนึ่งเครื่อง (Intel) ต้อง build เอง"],
+    linux: ["Linux", "ผ่านการทดสอบอัตโนมัติเท่านั้น ต้อง build เอง"],
     android: ["Android", "ทดสอบบน emulator เท่านั้น ต้อง build เอง"],
     ios: ["iOS", "รุ่นนี้ยังไม่เคยเปิดบน iPhone ต้อง build เอง"],
   } as Record<Os, [string, string]>,
@@ -119,6 +121,7 @@ const en: Text = {
   languages: "Language",
   skip: "Skip to content",
   mainNav: "Main",
+  menu: "Menu",
   docs: "Docs",
   download: "Download",
   security: "Security",
@@ -139,7 +142,8 @@ const en: Text = {
   fromDevice: "Desktop",
   toDevice: "Laptop",
   demo: {
-    title: "Send text",
+    menu: ["Send", "Devices", "Settings"],
+    paired: "Paired devices",
     text: ["Air-con service on Saturday, 2 pm", "Call half an hour before"],
     online: "Online",
     send: "Send",
@@ -149,7 +153,7 @@ const en: Text = {
   goDownload: "Download for Windows",
   goInstall: "Read how to install",
   betaTitle: "This is still a beta",
-  beta: "Pastevia works on Windows 11, but it has not been tested between two physical computers on a real network yet. If you have two, trying it helps a lot.",
+  beta: "Pastevia has been tested on one pair of real computers so far, a Windows PC and an Intel Mac over Wi-Fi. Trying it on yours helps a lot.",
   betaLink: "See how to help test",
   stepsTitle: "Pair once, then send",
   steps: [
@@ -193,11 +197,8 @@ const en: Text = {
   webStatus: "Text only, and you run the relay",
   os: {
     windows: ["Windows 11", "Has an installer"],
-    macos: ["macOS", "Never opened on a real Mac. Build it yourself"],
-    linux: [
-      "Linux",
-      "The packaged app has never been paired. Build it yourself",
-    ],
+    macos: ["macOS", "Tested on one real Mac (Intel). Build it yourself"],
+    linux: ["Linux", "Passed automated tests only. Build it yourself"],
     android: ["Android", "Tested on an emulator only. Build it yourself"],
     ios: [
       "iOS",

@@ -177,9 +177,11 @@ it("dark_colours_match_the_app", () => {
 it("nothing_is_offered_for_download_before_a_release", () => {
   const doc = show("/download/", []);
   expect(doc.querySelectorAll("[data-os]")).toHaveLength(5);
-  expect(doc.querySelectorAll(".button")).toHaveLength(0);
+  expect(doc.querySelectorAll('[data-slot="button"]')).toHaveLength(0);
   expect(
-    show("/", []).querySelectorAll('.button[href="/en/download/"]'),
+    show("/", []).querySelectorAll(
+      '[data-slot="button"][href="/en/download/"]',
+    ),
   ).toHaveLength(0);
   expect(show("/changelog/", []).body.textContent).toContain(
     TEXT.en.noReleases,
@@ -189,7 +191,7 @@ it("nothing_is_offered_for_download_before_a_release", () => {
 it("released_file_is_listed_with_its_size_checksum_and_link", () => {
   const older = { ...RELEASE, version: "0.9.0", assets: [] };
   const doc = show("/download/", [older, RELEASE]);
-  const [button, ...others] = doc.querySelectorAll(".button");
+  const [button, ...others] = doc.querySelectorAll('[data-slot="button"]');
   expect(others).toHaveLength(0);
   expect(button.getAttribute("href")).toBe(RELEASE.assets[0].url);
   const row = button.closest("[data-os]");
@@ -198,7 +200,9 @@ it("released_file_is_listed_with_its_size_checksum_and_link", () => {
   expect(row?.textContent).toContain("3.7 MiB");
   expect(row?.textContent).toContain("ab".repeat(32));
   expect(
-    show("/", [RELEASE]).querySelector(".button")?.getAttribute("href"),
+    show("/", [RELEASE])
+      .querySelector('[data-slot="button"]')
+      ?.getAttribute("href"),
   ).toBe("/en/download/");
 });
 
@@ -206,7 +210,9 @@ it("changelog_shows_notes_date_and_link_without_running_html", () => {
   const stable = { ...RELEASE, version: "1.1.0", prerelease: false };
   const thai = { css: [], js: [], csp: false };
   const inThai = parse(render("th", "/download/", [RELEASE], thai));
-  expect(inThai.querySelector(".button")?.textContent).toMatch(/^ดาวน์โหลด /);
+  expect(inThai.querySelector('[data-slot="button"]')?.textContent).toMatch(
+    /^ดาวน์โหลด /,
+  );
   const doc = show("/changelog/", [stable, RELEASE]);
   expect(doc.querySelectorAll("article")).toHaveLength(2);
   const article = doc.querySelector("article");
@@ -214,4 +220,15 @@ it("changelog_shows_notes_date_and_link_without_running_html", () => {
   expect(article?.querySelector("a")?.getAttribute("href")).toBe(RELEASE.url);
   expect(article?.querySelector("script")).toBeNull();
   expect(article?.textContent).toContain("<script>alert(1)</script>");
+});
+
+it("small_screens_get_a_menu_with_the_same_pages", () => {
+  const doc = show("/", []);
+  const [wide, small] = doc.querySelectorAll(`nav[aria-label="Main"]`);
+  const links = (nav: Element) =>
+    [...nav.querySelectorAll("a")].map((a) => a.getAttribute("href"));
+  expect(links(wide)).toHaveLength(4);
+  expect(links(small)).toEqual([...links(wide), REPO]);
+  const summary = small.closest("details")?.querySelector("summary");
+  expect(summary?.getAttribute("aria-label")).toBe(TEXT.en.menu);
 });

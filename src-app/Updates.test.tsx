@@ -104,7 +104,7 @@ it("checks at the start and every 24 hours, and stays quiet on failure", async (
 
 it("turns automatic checks on and off, and says when that is not saved", async () => {
   await open();
-  const box = screen.getByRole("checkbox", {
+  const box = screen.getByRole("switch", {
     name: "ตรวจหาเวอร์ชันใหม่ให้อัตโนมัติ",
   });
   await act(async () => {

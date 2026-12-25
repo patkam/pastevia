@@ -45,7 +45,7 @@ Sources: [updates from inside the app](repo:docs/desktop-updates.md), [updates.r
 - Auto Sync skips only content the source app marks as secret. A password from an app that does not mark it is sent too
 - Other machines on your LAN can tell that you use Pastevia, because the app announces a device id and IP address so that it can be found
 - Expired text stays on the device, encrypted, while the app is not opened
-- It has not been tested between two physical computers, and no outside auditor has reviewed the code
+- It has been tested on only one pair of real computers, a Windows PC and a Mac, and no outside auditor has reviewed the code
 
 Sources: [{{version}} release notes](repo:docs/releases/{{version}}.md), [ADR 0001, PV-30 section](repo:docs/adr/0001-lan-tls-pairing.md), [PV-32](repo:docs/verification/PV-32.md)
 

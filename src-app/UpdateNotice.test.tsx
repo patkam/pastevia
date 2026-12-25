@@ -126,7 +126,7 @@ it("stops asking GitHub when update checks are off", async () => {
   answer(true);
   await show(<App updateNotice />);
   await press("ตั้งค่า");
-  const box = screen.getByRole("checkbox", {
+  const box = screen.getByRole("switch", {
     name: "ตรวจหาเวอร์ชันใหม่ให้อัตโนมัติ",
   });
   expect(box).toBeChecked();

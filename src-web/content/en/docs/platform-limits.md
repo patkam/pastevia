@@ -9,16 +9,18 @@ This page follows the [test results in the repository](repo:docs/verification/PV
 ## Windows 11 {#windows}
 
 - Supported, with an installer
-- Not yet tested between two physical computers on a real network
+- Pairing, sending text and Auto Sync are tested with a real Mac over Wi-Fi. See the [results](repo:docs/verification/PV-18.md)
+- Files and formatted text go only between Windows PCs, and have not been tried on real computers
 - Accepts connections only on networks set to Private
 
 ## macOS {#macos}
 
-- Experimental. The code builds and passes automated tests, but has never been opened on a real Mac
+- Experimental. Tested on one real Mac, a 2015 MacBook Pro (Intel, macOS 14), which paired and synced with a Windows PC. See the [results](repo:docs/verification/PV-16.md)
+- Not tried on a real Mac with an Apple chip, only in automated tests
 
 ## Linux: X11 and Wayland {#linux}
 
-- Experimental. Nobody has paired or synced with the packaged app yet
+- Experimental. The installed app has paired and synced only in automated tests, on X11
 - On Wayland, Auto Sync needs a desktop with data-control (`ext_data_control_manager_v1` or `zwlr_data_control_manager_v1`). Without it, the app says the desktop does not support Auto Sync
 - Not tested on a real GNOME or KDE desktop
 

@@ -1,36 +1,52 @@
 import { cn } from "cn";
-import type { ComponentProps, ReactNode } from "react";
-
-export function Card({ className, ...props }: ComponentProps<"div">) {
-  return (
-    <div
-      className={cn("rounded-md border bg-surface p-3.5", className)}
-      {...props}
-    />
-  );
-}
+import type { ReactNode } from "react";
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from "./card";
+import { ScrollArea } from "./scroll-area";
 
 export function Panel({
   id,
   title,
   actions,
+  toolbar,
+  footer,
+  className,
   children,
 }: {
   id: string;
   title: string;
   actions?: ReactNode;
+  toolbar?: ReactNode;
+  footer?: ReactNode;
+  className?: string;
   children: ReactNode;
 }) {
   return (
-    <section aria-labelledby={id} className="rounded-md border bg-surface">
-      <div className="flex min-h-11 flex-wrap items-center gap-2 border-b px-3.5 py-1.5">
-        <h2 id={id} tabIndex={-1} className="min-w-0 flex-1 outline-none">
+    <Card
+      role="region"
+      aria-labelledby={id}
+      className={cn("boxed:min-h-0", className)}
+    >
+      <CardHeader>
+        <CardTitle id={id} tabIndex={-1}>
           {title}
-        </h2>
-        {actions}
-      </div>
-      <div className="flex flex-col gap-3 p-3.5">{children}</div>
-    </section>
+        </CardTitle>
+        {actions && <CardAction>{actions}</CardAction>}
+      </CardHeader>
+      {toolbar && (
+        <div className="shrink-0 border-b px-3.5 py-2.5">{toolbar}</div>
+      )}
+      <ScrollArea className="flex-auto">
+        <CardContent>{children}</CardContent>
+      </ScrollArea>
+      {footer && <CardFooter>{footer}</CardFooter>}
+    </Card>
   );
 }
 
@@ -42,9 +58,9 @@ export function PageHeader({
   children?: ReactNode;
 }) {
   return (
-    <div className="flex min-h-10 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b pb-2.5">
-      <h2 className="text-base">{title}</h2>
-      <div className="text-sm">{children}</div>
+    <div className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-x-4 border-b pb-2 text-sm">
+      <h2 className="text-base font-semibold">{title}</h2>
+      {children}
     </div>
   );
 }

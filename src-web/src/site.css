@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "../../src-app/tokens.css";
+@source "../../src-app/components/ui";
 
 @media (prefers-color-scheme: dark) {
   :root {
@@ -81,7 +82,33 @@
     @apply absolute left-4 z-30 -translate-y-20 bg-primary px-4 py-2 text-primary-foreground focus:translate-y-3;
   }
   .site-header {
-    @apply border-b bg-page md:sticky md:top-0 md:z-20;
+    @apply sticky top-0 z-20 border-b bg-page;
+  }
+  .nav-link {
+    @apply inline-flex min-h-10 items-center rounded-md px-3 text-[0.9375rem] hover:bg-hover aria-[current]:font-medium aria-[current]:text-accent pointer-coarse:min-h-11;
+  }
+  .site-menu summary {
+    @apply grid size-11 cursor-pointer list-none place-items-center rounded-md hover:bg-hover;
+  }
+  .site-menu nav {
+    @apply absolute inset-x-0 top-15 flex flex-col border-b bg-page px-3 py-2;
+  }
+  .site-menu summary::-webkit-details-marker,
+  .page-menu summary::-webkit-details-marker,
+  .page-menu {
+    @apply rounded-md border bg-surface;
+  }
+  .page-menu summary {
+    @apply flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 px-3 font-medium;
+  }
+  .page-menu nav {
+    @apply max-h-[50dvh] overflow-y-auto border-t p-1.5;
+  }
+  .toc {
+    @apply rounded-md border bg-surface;
+  }
+  .box-link {
+    @apply block rounded-md border bg-surface px-4 py-3 hover:bg-hover;
   }
   .site-footer {
     @apply mt-16 border-t pt-9 pb-12 text-sm text-muted-foreground;
@@ -92,9 +119,6 @@
   .wordmark {
     @apply flex items-center gap-2 text-lg font-semibold;
   }
-  .nav-link {
-    @apply inline-flex min-h-10 items-center rounded-md px-1.5 text-[0.8125rem] hover:bg-hover sm:px-3 sm:text-[0.9375rem] aria-[current]:font-medium aria-[current]:text-accent pointer-coarse:min-h-11;
-  }
   .languages {
     @apply flex shrink-0 rounded-md border;
   }
@@ -103,21 +127,6 @@
   }
   .side-link {
     @apply block rounded-md px-2.5 py-1.5 leading-snug hover:bg-hover aria-[current]:bg-accent-soft aria-[current]:font-medium aria-[current]:text-accent pointer-coarse:py-3;
-  }
-  .doc-row {
-    @apply block py-3 hover:bg-hover;
-  }
-  .card {
-    @apply min-w-0 rounded-md border bg-page p-5;
-  }
-  .card:has(.your-system:not([hidden])) {
-    @apply border-accent ring-1 ring-accent;
-  }
-  .badge {
-    @apply rounded-xs bg-hover px-2 text-xs leading-5 font-medium text-soft;
-  }
-  .badge-good {
-    @apply bg-online-soft text-online;
   }
   .toc-link {
     @apply inline-flex min-h-7 items-center text-muted-foreground hover:text-foreground pointer-coarse:min-h-10;
@@ -133,12 +142,6 @@
   }
   .text-link {
     @apply text-accent underline underline-offset-3 hover:decoration-2;
-  }
-  .button {
-    @apply inline-flex min-h-11 max-w-full items-center justify-center rounded-md border border-primary-hover bg-primary px-4.5 py-2 font-medium text-primary-foreground [overflow-wrap:anywhere] hover:bg-primary-hover;
-  }
-  .button-quiet {
-    @apply border-control bg-page text-foreground hover:bg-hover;
   }
   .step {
     @apply grid size-7 shrink-0 place-items-center rounded-full bg-accent-soft text-sm font-semibold text-accent;
@@ -186,8 +189,8 @@
   .window-to {
     @apply mt-4 sm:relative sm:z-10 sm:-mt-3 sm:-mb-24 sm:ml-auto sm:w-3/5;
   }
-  .demo-text {
-    @apply mt-2 rounded-md border px-3 py-2.5 text-base leading-loose;
+  .demo-tab {
+    @apply flex items-center gap-2 rounded-xs px-2 py-1 text-soft first:bg-selected first:font-semibold first:text-foreground;
   }
   .picked {
     color: var(--selection-foreground);
@@ -269,6 +272,15 @@
   .prose td {
     @apply border-b py-2.5 pr-5 align-top;
   }
+  .boxed-table :is(th, td) {
+    @apply px-5;
+  }
+  .boxed-table tr:last-child > * {
+    border-bottom: 0;
+  }
+  .boxed-table thead {
+    @apply bg-muted;
+  }
   .prose th {
     @apply font-semibold;
   }
@@ -277,27 +289,27 @@
   }
 
   .question {
-    @apply border-t last:border-b;
+    @apply border border-b-0 bg-surface first:rounded-t-md last:rounded-b-md last:border-b;
+  }
+  h2 + .question {
+    @apply rounded-t-md;
+  }
+  .question:not(:has(+ .question)) {
+    @apply rounded-b-md border-b;
   }
   .question summary {
-    @apply flex cursor-pointer list-none items-center gap-3 py-4 font-medium;
+    @apply flex cursor-pointer list-none items-center gap-3 px-4 py-3.5 font-medium hover:bg-hover;
   }
-  .question summary::-webkit-details-marker {
-    display: none;
+  .question summary svg,
+  .page-menu summary svg {
+    @apply text-muted-foreground transition-transform motion-reduce:transition-none;
   }
-  .question summary::before {
-    content: "";
-    width: 2px;
-    height: 1.25em;
-    flex: none;
-    @apply bg-input;
-  }
-  .question[open] summary::before {
-    width: 0.6em;
-    @apply bg-selection;
+  .question[open] summary svg,
+  .page-menu[open] summary svg {
+    @apply rotate-180;
   }
   .answer {
-    @apply scroll-mt-20 pb-6 pl-6;
+    @apply scroll-mt-20 border-t px-4 py-4;
   }
   .anchor {
     @apply mt-2 inline-block text-sm text-muted-foreground hover:underline;

@@ -2,7 +2,10 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { Download } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { CardDescription } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
 import { Panel } from "@/components/ui/panel";
+import { Switch } from "@/components/ui/switch";
 import { useMessages } from "./i18n";
 
 const CHECK_EVERY_MS = 24 * 3_600_000;
@@ -46,18 +49,17 @@ export function UpdateChecks({
   const m = useMessages();
   return (
     <div className="flex flex-col gap-1">
-      <label className="flex cursor-pointer items-center gap-2.5 text-sm pointer-coarse:min-h-11">
-        <input
-          type="checkbox"
+      <Label className="cursor-pointer gap-2.5 pointer-coarse:min-h-11">
+        <Switch
           aria-describedby="update-checks-hint"
           checked={checks.on}
-          onChange={(e) => checks.choose(e.target.checked)}
+          onCheckedChange={(on) => checks.choose(on)}
         />
         {m.updateChecks}
-      </label>
-      <p id="update-checks-hint" className="text-sm text-muted-foreground">
+      </Label>
+      <CardDescription id="update-checks-hint">
         {m.updateChecksHint}
-      </p>
+      </CardDescription>
       {checks.failed && (
         <p role="alert" className="text-sm text-destructive">
           {m.settingsNotSaved}
@@ -157,7 +159,7 @@ export function UpdateSetting({
   if (!canUpdate) {
     return (
       <Panel id="updates-heading" title={m.updates}>
-        <p className="text-sm text-muted-foreground">{m.updateCannot}</p>
+        <CardDescription>{m.updateCannot}</CardDescription>
       </Panel>
     );
   }
@@ -166,7 +168,7 @@ export function UpdateSetting({
       {"version" in state ? (
         <>
           <p className="text-sm">{m.updateFound(state.version)}</p>
-          <p className="text-sm text-muted-foreground">{m.updateHow}</p>
+          <CardDescription>{m.updateHow}</CardDescription>
           {state.phase === "installing" ? (
             <div className="flex flex-col gap-1">
               <progress
