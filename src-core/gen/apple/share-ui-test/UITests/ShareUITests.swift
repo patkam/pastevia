@@ -15,7 +15,12 @@ final class ShareUITests: XCTestCase {
     func testLinkFromSafari() {
         XCUIDevice.shared.system.open(URL(string: page)!)
         require(safari.webViews.staticTexts["pastevia-test page"], in: safari)
-        let share = safari.buttons["ShareButton"]
+        let tip = safari.buttons["xmark.circle.fill"]
+        if tip.waitForExistence(timeout: 10) {
+            tip.tap()
+        }
+        require(safari.buttons["More"], in: safari).tap()
+        let share = safari.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Share'")).firstMatch
         require(share, in: safari).tap()
         pickPastevia(in: safari)
         pastevia.launch()
