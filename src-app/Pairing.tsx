@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { cn } from "cn";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Panel } from "@/components/ui/panel";
 import { useFocusReturn } from "./focus";
 import { explain, type Problem, useMessages } from "./i18n";
 
@@ -140,7 +141,7 @@ function QrCode({ image }: { image: QrImage }) {
       role="img"
       aria-label={m.qrLabel}
       viewBox={`0 0 ${full} ${full}`}
-      className="size-48 self-start rounded-md"
+      className="size-48 self-start rounded-md border"
       shapeRendering="crispEdges"
     >
       <rect width={full} height={full} fill="#fff" />
@@ -189,25 +190,27 @@ export function PairingPanel({
   const { status } = pairing;
   const m = useMessages();
   return (
-    <section aria-labelledby="pairing-heading" className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-3">
-        <h2 id="pairing-heading" tabIndex={-1} className="flex-1">
-          {m.pairing}
-        </h2>
-        {webPairing && (
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={pairing.pairWeb}
-            disabled={pairing.blocked || !relayOn}
-          >
-            {m.pairWeb}
+    <Panel
+      id="pairing-heading"
+      title={m.pairing}
+      actions={
+        <>
+          {webPairing && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={pairing.pairWeb}
+              disabled={pairing.blocked || !relayOn}
+            >
+              {m.pairWeb}
+            </Button>
+          )}
+          <Button size="sm" onClick={pairing.wait} disabled={pairing.blocked}>
+            {m.wait}
           </Button>
-        )}
-        <Button size="sm" onClick={pairing.wait} disabled={pairing.blocked}>
-          {m.wait}
-        </Button>
-      </div>
+        </>
+      }
+    >
       {status.state === "idle" && !pairing.unavailable && !pairing.error && (
         <p className="text-sm text-muted-foreground">{m.pairHint}</p>
       )}
@@ -309,7 +312,7 @@ export function PairingPanel({
           {explain(m, pairing.error, m.pairErrors)}
         </p>
       )}
-    </section>
+    </Panel>
   );
 }
 
@@ -334,20 +337,14 @@ function PairedRows({
 }) {
   const m = useMessages();
   return (
-    <section aria-labelledby="paired-heading" className="flex flex-col gap-3">
-      <div className="flex items-center gap-3">
-        <h2 id="paired-heading" tabIndex={-1} className="flex-1">
-          {m.paired}
-        </h2>
-        {action}
-      </div>
+    <Panel id="paired-heading" title={m.paired} actions={action}>
       {pairing.unavailable ? null : pairing.paired.length === 0 ? (
         <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
           <p>{m.noPaired}</p>
           {empty}
         </div>
       ) : (
-        <ul className="flex flex-col gap-3">
+        <ul className="-my-2.5 flex flex-col divide-y divide-hairline">
           {pairing.paired.map((d) => {
             const isOnline = online.has(d.id);
             const isPaused = paused.has(d.id);
@@ -355,7 +352,7 @@ function PairedRows({
             return (
               <li
                 key={d.id}
-                className="flex flex-wrap items-center gap-x-1 gap-y-1"
+                className="flex flex-wrap items-center gap-x-1 gap-y-1.5 py-2.5"
               >
                 <span
                   aria-hidden
@@ -389,7 +386,7 @@ function PairedRows({
           })}
         </ul>
       )}
-    </section>
+    </Panel>
   );
 }
 
@@ -435,7 +432,7 @@ export function PairedList({
       buttons={(d, reachable) => (
         <>
           <Button
-            variant="ghost"
+            variant="outline"
             size="sm"
             aria-label={m.sendImageTo(d.name)}
             disabled={!canSendImage || !reachable || d.kind === "web"}
@@ -445,7 +442,7 @@ export function PairedList({
           </Button>
           {onSendRich && (
             <Button
-              variant="ghost"
+              variant="outline"
               size="sm"
               aria-label={m.sendRichTo(d.name)}
               disabled={!canSendImage || !reachable || d.kind === "web"}
@@ -456,7 +453,7 @@ export function PairedList({
           )}
           {onSendFile && (
             <Button
-              variant="ghost"
+              variant="outline"
               size="sm"
               aria-label={m.sendFileTo(d.name)}
               disabled={!canSendImage || !reachable || d.kind === "web"}

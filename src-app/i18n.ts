@@ -81,6 +81,10 @@ const th = {
   paired: "อุปกรณ์ที่จับคู่แล้ว",
   noPaired: "ยังไม่มีอุปกรณ์ที่จับคู่",
   online: "ออนไลน์",
+  onlineCount: (online: number, all: number) =>
+    `ออนไลน์ ${online} จาก ${all} เครื่อง`,
+  autoIsOn: "Auto Sync เปิดอยู่",
+  autoIsOff: "Auto Sync ปิดอยู่",
   offline: "ออฟไลน์",
   viaManual: "ผ่าน IP ที่กรอก",
   isPaused: "หยุดอยู่",
@@ -307,6 +311,10 @@ const en: Messages = {
   paired: "Paired devices",
   noPaired: "No paired devices yet",
   online: "Online",
+  onlineCount: (online: number, all: number) =>
+    `${online} of ${all} devices online`,
+  autoIsOn: "Auto Sync is on",
+  autoIsOff: "Auto Sync is off",
   offline: "Offline",
   viaManual: "Via manual address",
   isPaused: "Paused",

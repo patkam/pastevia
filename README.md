@@ -96,7 +96,7 @@ Tauri v2, React, TypeScript, Vite, Tailwind CSS v4, shadcn/ui, Biome, Vitest, Ru
 
 ## สัญญาอนุญาต
 
-[MIT](LICENSE)
+[MIT](LICENSE) ส่วนฟอนต์ Kanit ใช้ [SIL Open Font License 1.1](https://openfontlicense.org)
 
 ## Pre-commit hook
 
