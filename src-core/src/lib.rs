@@ -1485,6 +1485,8 @@ mod installer_tests {
             &setup,
             &[rust, keep],
             &setup,
+            &[rust, keep],
+            &setup,
             &[fetch, keep],
             &[fetch, "actions/attest"],
         ]
@@ -1499,7 +1501,7 @@ mod installer_tests {
             .filter(|l| l.contains("gh "))
             .map(str::trim)
             .collect();
-        let create = r##"run: gh release create "$GITHUB_REF_NAME" release/*.exe release/*.dmg release/*.app.tar.gz release/latest.json release/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "Pastevia ${GITHUB_REF_NAME#v}" --notes-file release/notes.md"##;
+        let create = r##"gh release create "$GITHUB_REF_NAME" release/*.exe release/*.dmg release/*.app.tar.gz release/*.apk release/latest.json release/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "Pastevia ${GITHUB_REF_NAME#v}" --notes-file release/notes.md"##;
         assert_eq!(calls, [create]);
     }
 
@@ -1525,16 +1527,24 @@ mod installer_tests {
     }
 
     #[test]
-    fn only_the_signing_step_sees_the_update_key() {
-        let secret = "secrets.TAURI_SIGNING_PRIVATE_KEY";
-        assert_eq!(RELEASE.matches("secrets.").count(), 1);
-        let step = RELEASE
-            .split("\n      - ")
-            .find(|step| step.contains(secret))
-            .unwrap();
-        assert!(step.starts_with("name: sign the updates\n"));
+    fn only_the_signing_steps_see_the_keys() {
         let (_, sign) = RELEASE.split_once("\n  sign:").unwrap();
-        assert!(sign.contains(secret));
+        let (sign, _) = sign.split_once("\n  publish:").unwrap();
+        let holders: Vec<(&str, usize)> = sign
+            .split("\n      - ")
+            .map(|step| {
+                (
+                    step.lines().next().unwrap(),
+                    step.matches("secrets.").count(),
+                )
+            })
+            .filter(|(_, secrets)| *secrets > 0)
+            .collect();
+        assert_eq!(
+            holders,
+            [("name: sign the updates", 1), ("name: sign the apk", 2)]
+        );
+        assert_eq!(RELEASE.matches("secrets.").count(), 3);
         assert!(sign.contains("pnpm install --frozen-lockfile --ignore-scripts\n"));
     }
 
