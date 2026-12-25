@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use futures_util::FutureExt;
 use pastevia_rich::Doc;
@@ -14,7 +14,7 @@ use crate::commands::RelayTry;
 use crate::files::ReceivedFile;
 use crate::history::{History, HistoryError, Row};
 use crate::picture::{Mime, Picture};
-use crate::protocol::{Body, Envelope, MAX_TEXT_BYTES, Members, Reason, chunks};
+use crate::protocol::{Body, Envelope, MAX_TEXT_BYTES, Reason, chunks};
 use crate::transport::gate::Gate;
 use crate::transport::{
     Config, Delivery, Fingerprint, Link, Listener, Peers, RelayLinks, Tls, TransportError, WsLink,
@@ -36,22 +36,11 @@ pub async fn send_once<L: Link>(
     text: String,
     cfg: &Config,
 ) -> Result<(), SendError> {
-    if text.len() > MAX_TEXT_BYTES {
-        let error = TransportError::Rejected(Reason::TooLarge);
-        return Err(SendError { sent: false, error });
-    }
-    send_body_once(link, own_id, id, Body::ClipboardSync { text }, cfg).await
-}
-
-async fn send_body_once<L: Link>(
-    link: &mut L,
-    own_id: &str,
-    id: Uuid,
-    body: Body,
-    cfg: &Config,
-) -> Result<(), SendError> {
     let before = |error| SendError { sent: false, error };
     let after = |error| SendError { sent: true, error };
+    if text.len() > MAX_TEXT_BYTES {
+        return Err(before(TransportError::Rejected(Reason::TooLarge)));
+    }
     let mut seq = 0;
     greet(link, own_id, &mut seq, cfg.reply_timeout)
         .await
@@ -60,7 +49,7 @@ async fn send_body_once<L: Link>(
         message_id: id,
         origin_device_id: own_id.to_owned(),
         sequence: seq,
-        body,
+        body: Body::ClipboardSync { text },
     };
     link.send(&sync).await.map_err(before)?;
     let reply = timeout(cfg.reply_timeout, link.recv())
@@ -876,10 +865,7 @@ pub struct Sink {
     pub autosync: Arc<AutoSync>,
     pub budget: Arc<Budget>,
     write: Writer,
-    members: OnceLock<OnMembers>,
 }
-
-pub type OnMembers = Box<dyn Fn(Fingerprint, Members) + Send + Sync>;
 
 impl Sink {
     pub fn new(
@@ -895,12 +881,7 @@ impl Sink {
             autosync,
             budget: Arc::default(),
             write,
-            members: OnceLock::new(),
         }
-    }
-
-    pub fn on_members(&self, run: OnMembers) {
-        let _ = self.members.set(run);
     }
 
     fn space(&self, peer: Fingerprint, id: Uuid, mime: Mime, size: u64) -> Space {
@@ -1053,11 +1034,6 @@ pub fn receive<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     tokio::spawn(async move {
         while let Some(delivery) = rx.recv().await {
             match delivery {
-                Delivery::Members(msg) => {
-                    if let Some(run) = sink.members.get() {
-                        run(fp, msg);
-                    }
-                }
                 Delivery::Text { id, text } => sink.accept(&from, &from_id, id, text),
                 Delivery::Image {
                     id,
@@ -1155,40 +1131,6 @@ pub async fn send_relay(
     relay_outcome(links, peer, sent, label)
 }
 
-pub async fn send_members_relay(
-    links: &RelayLinks,
-    peer: Fingerprint,
-    own_id: &str,
-    tls: &Tls,
-    msg: Members,
-    cfg: &Config,
-) -> Result<(), RelayTry> {
-    let sent = match relay_link(links, peer, own_id, tls, cfg).await {
-        Ok(mut link) => {
-            let body = Body::Members(msg);
-            let sent = send_body_once(&mut link, own_id, Uuid::new_v4(), body, cfg).await;
-            hang_up(link).await;
-            sent
-        }
-        Err(e) => Err(e),
-    };
-    relay_outcome(links, peer, sent, label)
-}
-
-pub async fn send_members_to(
-    addr: SocketAddr,
-    expected: Fingerprint,
-    own_id: &str,
-    tls: &Tls,
-    msg: Members,
-    cfg: &Config,
-) -> Result<(), &'static str> {
-    let mut link = dial_expected(addr, expected, own_id, tls, cfg).await?;
-    send_body_once(&mut link, own_id, Uuid::new_v4(), Body::Members(msg), cfg)
-        .await
-        .map_err(label)
-}
-
 pub async fn send_content_relay(
     links: &RelayLinks,
     peer: Fingerprint,
@@ -1272,7 +1214,7 @@ fn recording(on: bool) -> (Sink, Arc<Mutex<Vec<String>>>) {
 }
 
 #[cfg(test)]
-pub(crate) mod net_tests {
+mod net_tests {
     use super::*;
     use crate::clipboard::SAMPLES;
     use crate::transport::{Identity, Peer};
@@ -1288,7 +1230,6 @@ pub(crate) mod net_tests {
                     fingerprint: id.fingerprint(),
                     name: (*name).to_owned(),
                     kind: crate::transport::Kind::App,
-                    origin: crate::transport::Origin::Lan,
                 })
                 .unwrap();
         }
@@ -1320,41 +1261,6 @@ pub(crate) mod net_tests {
         let inbox = Arc::clone(&sink.inbox);
         let (addr, pb) = receiver_with(a, b, Arc::new(sink)).await;
         (addr, inbox, pb)
-    }
-
-    #[tokio::test]
-    async fn members_reach_the_account_over_lan() {
-        let (a, b) = (Identity::generate(), Identity::generate());
-        let (sink, _) = recording(false);
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        sink.on_members(Box::new(move |from, msg| {
-            let _ = tx.send((from, msg));
-        }));
-        let inbox = Arc::clone(&sink.inbox);
-        let (addr, _) = receiver_with(&a, &b, Arc::new(sink)).await;
-        let tls = Tls::pinned(&a, peers_with(&[(&b, "PC-B")]));
-        let msg = Members {
-            revoked: vec![Fingerprint([7; 32])],
-            ..Members::default()
-        };
-        let cfg = Config::default();
-        let (own, to) = (a.device_id(), b.fingerprint());
-        let sent = send_members_to(addr, to, &own, &tls, msg.clone(), &cfg).await;
-        assert_eq!(sent, Ok(()));
-        assert_eq!(rx.recv().await, Some((a.fingerprint(), msg)));
-        assert!(inbox.list().is_empty());
-    }
-
-    #[tokio::test]
-    async fn members_are_dropped_without_an_account() {
-        let (a, b) = (Identity::generate(), Identity::generate());
-        let (addr, inbox, _) = receiver(&a, &b).await;
-        let tls = Tls::pinned(&a, peers_with(&[(&b, "PC-B")]));
-        let cfg = Config::default();
-        let (own, to) = (a.device_id(), b.fingerprint());
-        let sent = send_members_to(addr, to, &own, &tls, Members::default(), &cfg).await;
-        assert_eq!(sent, Ok(()));
-        assert!(inbox.list().is_empty());
     }
 
     #[tokio::test]
@@ -1566,22 +1472,20 @@ pub(crate) mod net_tests {
         assert_eq!(send(p).await, Ok(()));
     }
 
-    pub(crate) struct GoProcess(pub(crate) std::process::Child);
+    struct GoRelay(std::process::Child);
 
-    impl Drop for GoProcess {
+    impl Drop for GoRelay {
         fn drop(&mut self) {
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
     }
 
-    pub(crate) fn build_go(module: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("pastevia-go-{module}-{}", Uuid::new_v4()));
+    fn start_go_relay() -> (GoRelay, crate::settings::Relay) {
+        let dir = std::env::temp_dir().join(format!("pastevia-go-relay-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let exe = dir.join(format!("{module}.exe"));
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join(module);
+        let exe = dir.join("relay.exe");
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../relay");
         let built = std::process::Command::new("go")
             .args(["build", "-o"])
             .arg(&exe)
@@ -1590,48 +1494,34 @@ pub(crate) mod net_tests {
             .status()
             .unwrap();
         assert!(built.success());
-        exe
-    }
-
-    pub(crate) fn write_cert(dir: &std::path::Path, host: &str) -> rcgen::Certificate {
         let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
-        let mut params = rcgen::CertificateParams::new(vec![host.to_owned()]).unwrap();
-        params.is_ca = rcgen::IsCa::ExplicitNoCa;
-        let cert = params.self_signed(&key).unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["relay.test".to_owned()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
         std::fs::write(dir.join("cert.pem"), pem("CERTIFICATE", cert.der())).unwrap();
         std::fs::write(
             dir.join("key.pem"),
             pem("PRIVATE KEY", &key.serialize_der()),
         )
         .unwrap();
-        cert
-    }
-
-    pub(crate) fn free_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0")
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
             .unwrap()
-            .port()
-    }
-
-    pub(crate) fn start_go_relay(more: &[&std::ffi::OsStr]) -> (GoProcess, crate::settings::Relay) {
-        let exe = build_go("relay");
-        let dir = exe.parent().unwrap();
-        let cert = write_cert(dir, "relay.test");
-        let addr = format!("127.0.0.1:{}", free_port());
+            .port();
+        let addr = format!("127.0.0.1:{port}");
         let child = std::process::Command::new(&exe)
             .args(["-addr", &addr, "-cert"])
             .arg(dir.join("cert.pem"))
             .arg("-key")
             .arg(dir.join("key.pem"))
-            .args(more)
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
         let pin = crate::transport::relay::tests::hex(&Fingerprint::of(cert.der()).0);
         (
-            GoProcess(child),
+            GoRelay(child),
             crate::settings::relay_input(&addr, &pin).unwrap(),
         )
     }
@@ -1703,7 +1593,7 @@ pub(crate) mod net_tests {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "builds and runs the Go relay from ../relay"]
     async fn through_go_relay() {
-        let (_relay, cfg_relay) = start_go_relay(&[]);
+        let (_relay, cfg_relay) = start_go_relay();
         let (a, b) = (
             Arc::new(Identity::generate()),
             Arc::new(Identity::generate()),
@@ -1807,7 +1697,7 @@ pub(crate) mod net_tests {
     #[ignore = "builds and runs the Go relay from ../relay; run in release"]
     async fn largest_file_through_go_relay() {
         use crate::transport::relay::tests::up;
-        let (_relay, cfg_relay) = start_go_relay(&[]);
+        let (_relay, cfg_relay) = start_go_relay();
         let (a, b) = (
             Arc::new(Identity::generate()),
             Arc::new(Identity::generate()),
@@ -3226,7 +3116,6 @@ mod image_tests {
                 fingerprint: id.fingerprint(),
                 name: name.to_owned(),
                 kind: crate::transport::Kind::App,
-                origin: crate::transport::Origin::Lan,
             })
             .unwrap();
         peers
