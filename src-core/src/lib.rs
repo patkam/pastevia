@@ -477,6 +477,23 @@ fn remove_file(images: State<Arc<Images>>, id: u64) -> Result<(), String> {
     images.remove_file(id).map_err(str::to_owned)
 }
 
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn open_update_page(app: AppHandle, version: String) -> Result<(), String> {
+    let url = commands::release_page(&version)?;
+    if open_browser(&app, &url) {
+        Ok(())
+    } else {
+        Err(commands::NO_UPDATE_PAGE.to_owned())
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+fn open_update_page() -> Result<(), String> {
+    Err(commands::NO_UPDATE_PAGE.to_owned())
+}
+
 #[tauri::command]
 fn list_images(images: State<Arc<Images>>) -> Vec<ImageInfo> {
     images.list()
@@ -1481,7 +1498,8 @@ pub fn run() {
             send_file,
             list_files,
             save_file,
-            remove_file
+            remove_file,
+            open_update_page
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

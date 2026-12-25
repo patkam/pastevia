@@ -32,6 +32,7 @@ import {
 } from "./Pairing";
 import { RelaySetting } from "./RelaySetting";
 import { THEMES, useTheme } from "./theme";
+import { UpdateNotice } from "./UpdateNotice";
 
 type Device = { id: string; addr: string; manual: boolean };
 
@@ -41,7 +42,13 @@ type AutoSyncState = { on: boolean; paused: string[] };
 
 type View = "send" | "devices" | "settings";
 
-function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
+function App({
+  autoSend = __AUTO_SEND__,
+  updateNotice = __UPDATE_NOTICE__,
+}: {
+  autoSend?: boolean;
+  updateNotice?: boolean;
+}) {
   const [lang, setLang] = useState<Lang>(() => systemLang(navigator.language));
   const m = MESSAGES[lang];
   const [text, setText] = useState("");
@@ -329,6 +336,7 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
           </header>
 
           <div className="flex min-w-0 flex-1 flex-col gap-3.5 px-3 pt-3 pb-6 sm:overflow-y-auto sm:px-4.5">
+            {updateNotice && <UpdateNotice />}
             {view === "send" && (
               <>
                 <PageHeader title={m.tabSend} />

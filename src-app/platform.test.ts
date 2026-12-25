@@ -1,4 +1,9 @@
-import { autoSendFor, webPairingFor, windowsFor } from "./platform";
+import {
+  autoSendFor,
+  updateNoticeFor,
+  webPairingFor,
+  windowsFor,
+} from "./platform";
 
 it("offers web pairing on desktop builds only", () => {
   expect(webPairingFor("android")).toBe(false);
@@ -21,5 +26,12 @@ it("offers formatted text and files on Windows only", () => {
   expect(windowsFor(undefined)).toBe(true);
   for (const other of ["macos", "linux", "android", "ios"]) {
     expect(windowsFor(other)).toBe(false);
+  }
+});
+
+it("tells about new versions on Android only", () => {
+  expect(updateNoticeFor("android")).toBe(true);
+  for (const other of ["windows", "macos", "linux", "ios", undefined]) {
+    expect(updateNoticeFor(other)).toBe(false);
   }
 });
