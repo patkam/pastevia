@@ -1,7 +1,8 @@
 param(
   [Parameter(Mandatory)] [string] $Old,
   [Parameter(Mandatory)] [string] $New,
-  [Parameter(Mandatory)] [string] $Deb
+  [Parameter(Mandatory)] [string] $Deb,
+  [Parameter(Mandatory)] [string] $Announcement
 )
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
@@ -22,7 +23,7 @@ function Check-Kept($when) {
 }
 
 function Installed {
-  Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' |
+  Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
     Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'Pastevia' }
 }
 
@@ -100,6 +101,15 @@ Start-Sleep 2
 Assert (@(App).Count -eq 1 -and (App).Id -eq $first) 'only one app runs'
 Stop-Process -Id $first -Force
 'ok tray and single instance'
+
+Setup $Old 'going back'
+Assert ((Installed).DisplayVersion -eq $oldVersion) "version $oldVersion is back"
+node "$here\windows-app.mjs" update $exe $New $Announcement $newVersion
+Assert ($LASTEXITCODE -eq 0) 'update from inside the app'
+Assert ((Installed).DisplayVersion -eq $newVersion) "version $newVersion is installed by the app"
+Check-Kept 'by the update inside the app'
+Check-Rules
+"ok update inside the app to $newVersion"
 
 Set-Content "$env:USERPROFILE\.wslconfig" "[wsl2]`nguiApplications=false"
 wsl --install -d $distro --no-launch --web-download

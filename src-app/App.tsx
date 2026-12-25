@@ -43,6 +43,13 @@ import {
 } from "./Pairing";
 import { RelaySetting } from "./RelaySetting";
 import { THEMES, useTheme } from "./theme";
+import { UpdateNotice } from "./UpdateNotice";
+import {
+  UpdateButton,
+  UpdateChecks,
+  UpdateSetting,
+  useUpdates,
+} from "./Updates";
 
 type Device = { id: string; addr: string; manual: boolean };
 
@@ -52,7 +59,13 @@ type AutoSyncState = { on: boolean; paused: string[] };
 
 type View = "send" | "devices" | "settings";
 
-function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
+function App({
+  autoSend = __AUTO_SEND__,
+  updateNotice = __UPDATE_NOTICE__,
+}: {
+  autoSend?: boolean;
+  updateNotice?: boolean;
+}) {
   const [lang, setLang] = useState<Lang>(() => systemLang(navigator.language));
   const m = MESSAGES[lang];
   const [text, setText] = useState("");
@@ -70,6 +83,8 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
   const [relayOn, setRelayOn] = useState(false);
   const [theme, setTheme] = useTheme();
   const pairing = usePairing();
+  const updates = useUpdates(__DESKTOP__);
+  const { checks } = updates;
 
   useEffect(() => {
     invoke<string>("language").then(
@@ -325,9 +340,14 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
               {tab("devices", m.tabDevices, <MonitorSmartphone aria-hidden />)}
               {tab("settings", m.settings, <Settings aria-hidden />)}
             </nav>
+            <UpdateButton
+              updates={updates}
+              onOpen={() => setView("settings")}
+            />
           </header>
 
           <div className="flex min-w-0 flex-1 flex-col gap-3.5 overflow-y-auto px-3 pt-3 pb-5 sm:px-4.5 boxed:overflow-hidden">
+            {updateNotice && checks.on && <UpdateNotice />}
             {view === "send" && (
               <>
                 <PageHeader title={m.tabSend} />
@@ -554,6 +574,13 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
                           />
                         </CardContent>
                       </Card>
+                      {updateNotice ? (
+                        <Panel id="updates-heading" title={m.updates}>
+                          <UpdateChecks checks={checks} />
+                        </Panel>
+                      ) : (
+                        <UpdateSetting updates={updates} />
+                      )}
                       <Panel id="about-heading" title={m.about}>
                         <p className="text-sm text-muted-foreground">
                           {m.aboutNote}

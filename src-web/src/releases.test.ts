@@ -64,6 +64,13 @@ it("drafts_are_left_out_and_newest_comes_first", async () => {
   expect(found[0]).toMatchObject({ prerelease: true, notes: "", assets: [] });
 });
 
+it("a_version_with_a_suffix_is_a_test_version", async () => {
+  const [beta] = await fetchReleases(
+    server([release({ tag_name: "v1.0.0-beta.1" })]),
+  );
+  expect(beta).toMatchObject({ version: "1.0.0-beta.1", prerelease: true });
+});
+
 it("checksum_that_differs_from_the_published_list_stops_the_build", async () => {
   const wrong = server([release()], `${"cd".repeat(32)}  ${FILE}\n`);
   await expect(loadReleases(wrong, [], vi.fn())).rejects.toThrow(

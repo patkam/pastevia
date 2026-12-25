@@ -24,6 +24,11 @@
     "allow-set-history",
     "allow-history-days",
     "allow-set-history-days",
+    "allow-update-checks",
+    "allow-set-update-checks",
+    "allow-can-update",
+    "allow-find-update",
+    "allow-install-update",
     "allow-relay-config",
     "allow-set-relay",
     "allow-clear-incoming",
@@ -48,6 +53,7 @@
     "allow-send-file",
     "allow-list-files",
     "allow-save-file",
-    "allow-remove-file"
+    "allow-remove-file",
+    "allow-open-update-page"
   ]
 }

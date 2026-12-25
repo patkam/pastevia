@@ -21,6 +21,11 @@ fn main() {
             "set_history",
             "history_days",
             "set_history_days",
+            "update_checks",
+            "set_update_checks",
+            "can_update",
+            "find_update",
+            "install_update",
             "relay_config",
             "set_relay",
             "clear_incoming",
@@ -46,6 +51,7 @@ fn main() {
             "list_files",
             "save_file",
             "remove_file",
+            "open_update_page",
         ]),
     ))
     .expect("failed to run tauri-build");

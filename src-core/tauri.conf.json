@@ -39,5 +39,14 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/patkam/pastevia/releases/latest/download/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDk2NkUyQTM3RjhCQ0Q5MEYKUldRUDJiejROeXB1bHBBY2tDd3NTaDR3U0hZY2NRbERULzNXbDFpaHRXcktPK0xrK016aUtVZEEK",
+      "requireSignedVersion": true
+    }
   }
 }

@@ -17,6 +17,8 @@ pub mod settings;
 pub mod status;
 pub mod sync;
 pub mod transport;
+#[cfg(desktop)]
+mod updates;
 pub mod watcher;
 
 use std::net::{Ipv4Addr, SocketAddr};
@@ -58,6 +60,9 @@ struct DeviceName(Mutex<String>);
 struct Language(Mutex<Lang>);
 
 struct Server(Mutex<Option<tauri::async_runtime::JoinHandle<()>>>);
+
+#[cfg(desktop)]
+const TRAY: &str = "main";
 
 #[cfg(desktop)]
 const STATUS_EVERY: Duration = Duration::from_secs(2);
@@ -459,6 +464,23 @@ fn remove_file(images: State<Arc<Images>>, id: u64) -> Result<(), String> {
     images.remove_file(id).map_err(str::to_owned)
 }
 
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn open_update_page(app: AppHandle, version: String) -> Result<(), String> {
+    let url = commands::release_page(&version)?;
+    app.state::<Bridge>()
+        .0
+        .run_mobile_plugin::<serde_json::Value>("openUrl", serde_json::json!({ "url": url }))
+        .map(|_| ())
+        .map_err(|_| commands::NO_UPDATE_PAGE.to_owned())
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+fn open_update_page() -> Result<(), String> {
+    Err(commands::NO_UPDATE_PAGE.to_owned())
+}
+
 #[tauri::command]
 fn list_images(images: State<Arc<Images>>) -> Vec<ImageInfo> {
     images.list()
@@ -594,6 +616,16 @@ fn set_history_days(
     inbox
         .set_history_days(days)
         .map_err(|_| HISTORY_FAILED.to_owned())
+}
+
+#[tauri::command]
+fn update_checks(store: State<SettingsStore>) -> bool {
+    store.get().check_updates
+}
+
+#[tauri::command]
+fn set_update_checks(store: State<SettingsStore>, on: bool) -> Result<(), String> {
+    store.update(|s| s.check_updates = on)
 }
 
 #[tauri::command]
@@ -929,7 +961,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let quit = MenuItem::with_id(app, "quit", lang.quit(), true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&status, &auto, &show, &quit])?;
     let auto_item = auto.clone();
-    let mut builder = TrayIconBuilder::new()
+    let mut builder = TrayIconBuilder::with_id(TRAY)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, e| match e.id().as_ref() {
@@ -1050,6 +1082,10 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
         show_main(app)
     }));
+    #[cfg(desktop)]
+    let builder = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updates::Updates::default());
     #[cfg(mobile)]
     let builder = builder.plugin(mobile_plugin());
     builder
@@ -1185,6 +1221,14 @@ pub fn run() {
             set_history,
             history_days,
             set_history_days,
+            update_checks,
+            set_update_checks,
+            #[cfg(desktop)]
+            updates::can_update,
+            #[cfg(desktop)]
+            updates::find_update,
+            #[cfg(desktop)]
+            updates::install_update,
             relay_config,
             set_relay,
             clear_incoming,
@@ -1209,7 +1253,8 @@ pub fn run() {
             send_file,
             list_files,
             save_file,
-            remove_file
+            remove_file,
+            open_update_page
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -1427,15 +1472,23 @@ mod installer_tests {
                 name
             })
             .collect();
-        let known = [
+        let setup = [
             "actions/checkout",
             "pnpm/action-setup",
             "actions/setup-node",
-            "dtolnay/rust-toolchain",
-            "actions/upload-artifact",
-            "actions/download-artifact",
-            "actions/attest",
         ];
+        let (rust, keep) = ("dtolnay/rust-toolchain", "actions/upload-artifact");
+        let fetch = "actions/download-artifact";
+        let known = [
+            &setup[..],
+            &[rust, keep],
+            &setup,
+            &[rust, keep],
+            &setup,
+            &[fetch, keep],
+            &[fetch, "actions/attest"],
+        ]
+        .concat();
         assert_eq!(names, known);
     }
 
@@ -1446,7 +1499,7 @@ mod installer_tests {
             .filter(|l| l.contains("gh "))
             .map(str::trim)
             .collect();
-        let create = r##"run: gh release create "$GITHUB_REF_NAME" release/*.exe release/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --draft --prerelease --verify-tag --title "Pastevia ${GITHUB_REF_NAME#v}" --notes-file release/notes.md"##;
+        let create = r##"run: gh release create "$GITHUB_REF_NAME" release/*.exe release/*.dmg release/*.app.tar.gz release/latest.json release/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "Pastevia ${GITHUB_REF_NAME#v}" --notes-file release/notes.md"##;
         assert_eq!(calls, [create]);
     }
 
@@ -1469,6 +1522,34 @@ mod installer_tests {
         assert!(!build.contains("write"));
         assert_eq!(publish.matches(": write").count(), 3);
         assert!(!publish.contains("actions/checkout"));
+    }
+
+    #[test]
+    fn only_the_signing_step_sees_the_update_key() {
+        let secret = "secrets.TAURI_SIGNING_PRIVATE_KEY";
+        assert_eq!(RELEASE.matches("secrets.").count(), 1);
+        let step = RELEASE
+            .split("\n      - ")
+            .find(|step| step.contains(secret))
+            .unwrap();
+        assert!(step.starts_with("name: sign the updates\n"));
+        let (_, sign) = RELEASE.split_once("\n  sign:").unwrap();
+        assert!(sign.contains(secret));
+        assert!(sign.contains("pnpm install --frozen-lockfile --ignore-scripts\n"));
+    }
+
+    #[test]
+    fn updates_come_signed_from_the_latest_release() {
+        let updater = &conf()["plugins"]["updater"];
+        assert_eq!(
+            updater["endpoints"],
+            serde_json::json!([
+                "https://github.com/patkam/pastevia/releases/latest/download/latest.json"
+            ])
+        );
+        assert_eq!(updater["requireSignedVersion"], true);
+        assert!(updater["pubkey"].as_str().unwrap().len() > 100);
+        assert!(!conf().to_string().contains("dangerous"));
     }
 
     type Rule = std::collections::HashMap<String, String>;
