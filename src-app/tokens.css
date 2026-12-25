@@ -1,64 +1,108 @@
+@import "@fontsource/kanit/400.css";
+@import "@fontsource/kanit/500.css";
+@import "@fontsource/kanit/600.css";
+
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
-  --color-ring: var(--ring);
-  --color-input: var(--input);
-  --color-border: var(--border);
-  --color-destructive: var(--destructive);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-muted: var(--muted);
-  --color-secondary-foreground: var(--secondary-foreground);
-  --color-secondary: var(--secondary);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-primary: var(--primary);
-  --color-foreground: var(--foreground);
+  --font-sans:
+    "Kanit", "Leelawadee UI", Thonburi, "Noto Sans Thai", system-ui, sans-serif;
+  --font-mono:
+    "SF Mono", Menlo, Consolas, "Kanit", "Leelawadee UI", Thonburi, monospace;
+  --color-page: var(--page);
   --color-background: var(--background);
+  --color-surface: var(--surface);
+  --color-sidebar: var(--sidebar);
+  --color-track: var(--track);
+  --color-hover: var(--hover);
+  --color-selected: var(--selected);
+  --color-foreground: var(--foreground);
+  --color-soft: var(--soft);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-hairline: var(--hairline);
+  --color-control: var(--control);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-destructive: var(--destructive);
+  --color-destructive-soft: var(--destructive-soft);
   --color-selection-foreground: var(--selection-foreground);
   --color-selection: var(--selection);
   --color-online: var(--online);
+  --color-online-soft: var(--online-soft);
   --radius-xs: 0.1875rem;
-  --radius-sm: 0.375rem;
-  --radius-md: 0.5rem;
-  --radius-lg: 0.5rem;
-  --radius-xl: 0.875rem;
+  --radius-sm: 0.1875rem;
+  --radius-md: 0.25rem;
+  --radius-lg: 0.25rem;
+  --radius-xl: 0.4375rem;
 }
 
 :root {
   color-scheme: light;
-  --background: #ffffff;
-  --foreground: #17233b;
-  --primary: #17233b;
+  --page: #ffffff;
+  --background: #f5f5fd;
+  --surface: #ffffff;
+  --sidebar: #ececf4;
+  --track: #e7e7ef;
+  --hover: #ececf4;
+  --selected: #d9d9e0;
+  --foreground: #17171f;
+  --soft: #404049;
+  --muted: #f4f4fc;
+  --muted-foreground: #5f5f69;
+  --border: #dbdbe2;
+  --hairline: #ececf4;
+  --control: #c7c7ce;
+  --input: #85858f;
+  --ring: #2358c5;
+  --primary: #2358c5;
+  --primary-hover: #1b469f;
   --primary-foreground: #ffffff;
-  --secondary: #e6eaf0;
-  --secondary-foreground: #17233b;
-  --muted: #f2f4f7;
-  --muted-foreground: #5b6577;
-  --destructive: #b3261e;
-  --border: #e3e7ed;
-  --input: #7d889b;
-  --ring: #2f6fd6;
+  --accent: #2358c5;
+  --accent-soft: #e2ecff;
+  --destructive: #a3281c;
+  --destructive-soft: #ffeeeb;
   --selection: #bcd7ff;
   --selection-foreground: #17233b;
-  --online: #14804a;
+  --online: #1f6a38;
+  --online-soft: #e7f5ec;
 }
 
 .dark {
   color-scheme: dark;
-  --background: #151a23;
-  --foreground: #e9edf4;
-  --primary: #e9edf4;
-  --primary-foreground: #151a23;
-  --secondary: #2d3646;
-  --secondary-foreground: #e9edf4;
-  --muted: #1e2531;
-  --muted-foreground: #a0aabb;
-  --destructive: #f2867d;
-  --border: #2a3240;
-  --input: #79859a;
-  --ring: #7fb0ff;
+  --page: #14141c;
+  --background: #16161e;
+  --surface: #1f1f27;
+  --sidebar: #1a1a22;
+  --track: #14141c;
+  --hover: #2a2a33;
+  --selected: #3a3a43;
+  --foreground: #e9e9f5;
+  --soft: #c6c7d2;
+  --muted: #1d1d25;
+  --muted-foreground: #a3a3ae;
+  --border: #373740;
+  --hairline: #2c2c35;
+  --control: #50515a;
+  --input: #7c7d88;
+  --ring: #8fb8ff;
+  --primary: #2f62cf;
+  --primary-hover: #2654b5;
+  --primary-foreground: #ffffff;
+  --accent: #8fb8ff;
+  --accent-soft: #1e2f52;
+  --destructive: #f59a8f;
+  --destructive-soft: #42211e;
   --selection: #2b5597;
   --selection-foreground: #ffffff;
-  --online: #4cc38a;
+  --online: #6fcf94;
+  --online-soft: #18352a;
 }
 
 @layer base {
@@ -70,8 +114,11 @@
   }
   body {
     @apply bg-background text-foreground antialiased;
-    font-size: 0.9375rem;
+    font-size: 0.875rem;
     line-height: 1.6;
+  }
+  button:not(:disabled) {
+    cursor: pointer;
   }
   h2 {
     @apply text-sm font-semibold;
@@ -79,9 +126,9 @@
   input:not([type="checkbox"]),
   select,
   textarea {
-    @apply rounded-md border border-transparent bg-muted px-3 py-1.5 outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50 pointer-coarse:min-h-11;
+    @apply rounded-md border border-control bg-surface px-2.5 py-1.5 outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:text-base;
   }
   input[type="checkbox"] {
-    @apply relative h-5 w-9 shrink-0 cursor-pointer appearance-none rounded-full bg-input outline-none before:absolute before:top-0.5 before:left-0.5 before:size-4 before:rounded-full before:bg-background before:transition-transform checked:bg-primary checked:before:translate-x-4 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background motion-reduce:before:transition-none forced-colors:appearance-auto forced-colors:before:hidden;
+    @apply relative h-5 w-9 shrink-0 cursor-pointer appearance-none rounded-full bg-input outline-none before:absolute before:top-0.5 before:left-0.5 before:size-4 before:rounded-full before:bg-white before:transition-transform checked:bg-primary checked:before:translate-x-4 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface motion-reduce:before:transition-none forced-colors:appearance-auto forced-colors:before:hidden;
   }
 }
