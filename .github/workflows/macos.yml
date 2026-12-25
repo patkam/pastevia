@@ -70,7 +70,7 @@ jobs:
       - name: cargo test ignored
         working-directory: src-core
         timeout-minutes: 10
-        run: cargo test -- --ignored --test-threads=1 --skip worst_case_is_fast --skip pv18_peer --skip through_running
+        run: cargo test -- --ignored --test-threads=1 --skip worst_case_is_fast --skip pv18_peer --skip through_running_relay
       - name: cargo cov
         working-directory: src-core
         run: cargo cov

@@ -12,9 +12,8 @@ use uuid::Uuid;
 use crate::budget::{Charge, RICH_CHARGE, Slot, Space, empty};
 use crate::files::ReceivedFile;
 use crate::picture::{Mime, Picture};
-use crate::protocol::{Body, Envelope, MAX_TEXT_BYTES, Members, Reason};
+use crate::protocol::{Body, Envelope, MAX_TEXT_BYTES, Reason};
 
-pub mod approval;
 pub(crate) mod gate;
 pub mod pairing;
 mod peers;
@@ -24,8 +23,8 @@ pub(crate) use pastevia_proto::tls;
 mod ws;
 pub use pastevia_proto::link::{Link, TransportError};
 pub(crate) use peers::valid_name;
-pub use peers::{Kind, Origin, Peer, Peers, PeersError};
-pub use relay::{RelayControl, RelayLinks, Room, Visit, run_relay};
+pub use peers::{Kind, Peer, Peers, PeersError};
+pub use relay::{RelayControl, RelayLinks, Room, run_relay};
 pub use tls::{Fingerprint, Identity, PinSet, Pins, Tls};
 pub use ws::{
     Listener, PairingLink, PairingListener, WsLink, accept_stream, dial, dial_pairing, dial_stream,
@@ -258,7 +257,6 @@ async fn session<L: Link>(
 }
 
 pub enum Delivery {
-    Members(Members),
     Text {
         id: Uuid,
         text: String,
@@ -283,7 +281,6 @@ pub enum Delivery {
 impl fmt::Debug for Delivery {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Delivery::Members(m) => f.debug_tuple("Members").field(&m.known.len()).finish(),
             Delivery::Text { id, text } => f
                 .debug_struct("Text")
                 .field("id", id)
@@ -471,15 +468,6 @@ async fn receive<L: Link>(
         let e = recv_within(link, wait).await?;
         let reply = match e.body {
             Body::Ping => Body::Pong,
-            Body::Members(msg) => {
-                delivered
-                    .send(Delivery::Members(msg))
-                    .await
-                    .map_err(|_| TransportError::Closed)?;
-                Body::Ack {
-                    message_id: e.message_id,
-                }
-            }
             Body::ClipboardSync { text } => {
                 delivered
                     .send(Delivery::Text {

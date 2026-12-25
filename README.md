@@ -64,7 +64,6 @@ winget install --id Microsoft.VisualStudio.2022.BuildTools -e --override "--quie
 - `src-core/` — ส่วนหลัง Rust ของ Tauri (หน้าต่าง, API ระบบ เช่นคลิปบอร์ด, config และสิทธิ์ IPC)
 - `relay/` — relay ภาษา Go สำหรับส่งข้ามเครือข่าย วิธี deploy เอง: [relay/README.md](relay/README.md)
 - [docs/desktop-updates.md](docs/desktop-updates.md) — อัปเดตจากในแอป และกุญแจเซ็นอัปเดต
-- `src-server/` — เซิร์ฟเวอร์บัญชีภาษา Go (ไม่บังคับ แอปยังไม่มีหน้าลงชื่อเข้าใช้): [src-server/README.md](src-server/README.md)
 
 ## เริ่มพัฒนา
 
