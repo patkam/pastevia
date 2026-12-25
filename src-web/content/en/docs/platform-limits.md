@@ -10,7 +10,7 @@ This page follows the [test results in the repository](repo:docs/verification/PV
 
 - Supported, with an installer
 - Pairing, sending text and Auto Sync are tested with a real Mac over Wi-Fi. See the [results](repo:docs/verification/PV-18.md)
-- Not yet tested between two real Windows PCs. Files and formatted text go only between Windows PCs, so they have not been tried on real computers
+- Files and formatted text go only between Windows PCs, and have not been tried on real computers
 - Accepts connections only on networks set to Private
 
 ## macOS {#macos}
