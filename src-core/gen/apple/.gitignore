@@ -3,3 +3,4 @@ build/
 Externals/
 pastevia.xcodeproj/project.pbxproj
 pastevia_share/Info.plist
+share-ui-test/ShareUITest.xcodeproj/
