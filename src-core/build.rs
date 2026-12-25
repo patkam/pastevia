@@ -51,6 +51,7 @@ fn main() {
             "list_files",
             "save_file",
             "remove_file",
+            "open_update_page",
         ]),
     ))
     .expect("failed to run tauri-build");

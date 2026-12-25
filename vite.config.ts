@@ -9,6 +9,7 @@ import { configDefaults } from "vitest/config";
 import {
   autoSendFor,
   desktopFor,
+  updateNoticeFor,
   webPairingFor,
   windowsFor,
 } from "./src-app/platform.ts";
@@ -27,6 +28,9 @@ export default defineConfig(() => ({
       webPairingFor(process.env.TAURI_ENV_PLATFORM),
     ),
     __AUTO_SEND__: JSON.stringify(autoSendFor(process.env.TAURI_ENV_PLATFORM)),
+    __UPDATE_NOTICE__: JSON.stringify(
+      updateNoticeFor(process.env.TAURI_ENV_PLATFORM),
+    ),
     __WINDOWS__: JSON.stringify(windowsFor(process.env.TAURI_ENV_PLATFORM)),
   },
   resolve: {

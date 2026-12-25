@@ -31,7 +31,13 @@ import {
 } from "./Pairing";
 import { RelaySetting } from "./RelaySetting";
 import { THEMES, useTheme } from "./theme";
-import { UpdateButton, UpdateSetting, useUpdates } from "./Updates";
+import { UpdateNotice } from "./UpdateNotice";
+import {
+  UpdateButton,
+  UpdateChecks,
+  UpdateSetting,
+  useUpdates,
+} from "./Updates";
 
 type Device = { id: string; addr: string; manual: boolean };
 
@@ -41,7 +47,13 @@ type AutoSyncState = { on: boolean; paused: string[] };
 
 type View = "send" | "devices" | "settings";
 
-function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
+function App({
+  autoSend = __AUTO_SEND__,
+  updateNotice = __UPDATE_NOTICE__,
+}: {
+  autoSend?: boolean;
+  updateNotice?: boolean;
+}) {
   const [lang, setLang] = useState<Lang>(() => systemLang(navigator.language));
   const m = MESSAGES[lang];
   const [text, setText] = useState("");
@@ -60,6 +72,7 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
   const [theme, setTheme] = useTheme();
   const pairing = usePairing();
   const updates = useUpdates(__DESKTOP__);
+  const { checks } = updates;
 
   useEffect(() => {
     invoke<string>("language").then(
@@ -322,6 +335,7 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
           </header>
 
           <div className="flex min-w-0 flex-1 flex-col gap-3.5 px-3 pt-3 pb-6 sm:overflow-y-auto sm:px-4.5">
+            {updateNotice && checks.on && <UpdateNotice />}
             {view === "send" && (
               <>
                 <PageHeader title={m.tabSend} />
@@ -542,7 +556,13 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
                         onChange={setTheme}
                       />
                     </Card>
-                    <UpdateSetting updates={updates} />
+                    {updateNotice ? (
+                      <Panel id="updates-heading" title={m.updates}>
+                        <UpdateChecks checks={checks} />
+                      </Panel>
+                    ) : (
+                      <UpdateSetting updates={updates} />
+                    )}
                     <Panel id="about-heading" title={m.about}>
                       <p className="text-sm text-muted-foreground">
                         {m.aboutNote}

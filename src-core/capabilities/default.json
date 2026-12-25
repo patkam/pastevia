@@ -53,6 +53,7 @@
     "allow-send-file",
     "allow-list-files",
     "allow-save-file",
-    "allow-remove-file"
+    "allow-remove-file",
+    "allow-open-update-page"
   ]
 }

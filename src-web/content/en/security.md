@@ -33,7 +33,8 @@ Sources: [ADR 0001, PV-27 section](repo:docs/adr/0001-lan-tls-pairing.md), [PV-2
 ## Updates {#updates}
 
 - The desktop app asks GitHub for a new version when it opens and every 24 hours, so GitHub sees your IP address. The app never sends your text or paired devices, and you can turn the check off
-- The app installs only files signed with Pastevia's key, and only when you press the button
+- The Android app asks GitHub in the same way when it opens, and at most once a day while it stays open. You can turn that off too. It only tells you and opens the download page. It does not install anything
+- The desktop app installs only files signed with Pastevia's key, and only when you press the button
 
 Sources: [updates from inside the app](repo:docs/desktop-updates.md), [updates.rs](repo:src-core/src/updates.rs)
 
