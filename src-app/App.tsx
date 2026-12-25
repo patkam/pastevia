@@ -23,7 +23,6 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { AccountSetting, type AccountStatus } from "./AccountSetting";
 import { FileList, HistorySetting, ImageList, IncomingList } from "./Incoming";
 import {
   explain,
@@ -68,9 +67,7 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
   const [name, setName] = useState("");
   const [view, setView] = useState<View>("send");
   const [shared, setShared] = useState(false);
-  const [ownRelay, setOwnRelay] = useState(false);
-  const [account, setAccount] = useState<AccountStatus | null>(null);
-  const relayOn = ownRelay || account?.relay === true;
+  const [relayOn, setRelayOn] = useState(false);
   const [theme, setTheme] = useTheme();
   const pairing = usePairing();
 
@@ -89,7 +86,7 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
 
   useEffect(() => {
     invoke<unknown>("relay_config").then(
-      (r) => setOwnRelay(r != null),
+      (r) => setRelayOn(r != null),
       () => {},
     );
   }, []);
@@ -114,18 +111,8 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
     [],
   );
 
-  const loadAccount = useCallback(
-    () =>
-      invoke<AccountStatus | null>("account_status").then(
-        (s) => setAccount(s ?? null),
-        () => {},
-      ),
-    [],
-  );
-
   const refresh = useCallback(() => {
     loadAuto();
-    loadAccount();
     invoke<string>("take_shared").then(
       (t) => {
         if (!t) return;
@@ -143,7 +130,7 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
       },
     );
     return invoke<Device[]>("list_devices").then(setDevices, () => {});
-  }, [loadAuto, loadAccount]);
+  }, [loadAuto]);
 
   useEffect(() => {
     refresh();
@@ -583,10 +570,7 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
                     </div>
                     <div className="flex flex-col gap-3.5">
                       <HistorySetting />
-                      {account && account.state !== "off" && (
-                        <AccountSetting status={account} reload={loadAccount} />
-                      )}
-                      <RelaySetting onChange={setOwnRelay} />
+                      <RelaySetting onChange={setRelayOn} />
                     </div>
                   </div>
                 </ScrollArea>
