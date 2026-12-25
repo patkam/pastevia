@@ -140,12 +140,7 @@ export function UpdateButton({
   const m = useMessages();
   if (!("version" in state)) return null;
   return (
-    <Button
-      variant="outline"
-      size="sm"
-      className="h-8 px-2"
-      onClick={onOpen}
-    >
+    <Button variant="outline" size="sm" className="h-8 px-2" onClick={onOpen}>
       <Download aria-hidden />
       {m.updateReady(state.version)}
     </Button>
