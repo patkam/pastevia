@@ -8,7 +8,7 @@ Pastevia is published under the [MIT license](repo:LICENSE). The code for the ap
 
 ## How to help {#help}
 
-- **Try it for real.** What helps most is testing between two computers on a real network
+- **Try it for real.** What helps most is testing between two Windows PCs on a real network
 - **Report a bug or suggest a feature** in a [GitHub issue](https://github.com/patkam/pastevia/issues/new/choose). Don't include clipboard content, pairing codes or keys
 - **Report a vulnerability** privately, as described in [SECURITY.md](repo:SECURITY.md)
 - **Send a pull request** following [CONTRIBUTING.md](repo:CONTRIBUTING.md). For a large change, open an issue first
