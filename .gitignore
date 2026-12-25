@@ -35,4 +35,3 @@ src-web-client/pkg
 coverage
 
 relay/cover.out
-src-server/cover.out
