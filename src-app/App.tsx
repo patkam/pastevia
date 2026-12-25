@@ -341,7 +341,7 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
                       <textarea
                         ref={textBox}
                         id="clip-text"
-                        className="min-h-52 resize-y border-transparent bg-transparent px-3.5 py-3 text-base leading-relaxed focus-visible:border-transparent focus-visible:ring-0"
+                        className="min-h-[max(13rem,38vh)] resize-y border-transparent bg-transparent px-3.5 py-3 text-base leading-relaxed focus-visible:border-transparent focus-visible:ring-0"
                         placeholder={m.textHint}
                         value={text}
                         onChange={(e) => setText(e.target.value)}
