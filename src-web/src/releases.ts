@@ -96,11 +96,12 @@ export async function fetchReleases(fetch: Fetch): Promise<Release[]> {
   const releases = await Promise.all(
     published.map(async (raw) => {
       const assets = list(raw.assets).flatMap(parseAsset);
+      const version = text(raw, "tag_name").replace(/^v/, "");
       if (assets.length > 0) await checkSums(fetch, raw, assets);
       return {
-        version: text(raw, "tag_name").replace(/^v/, ""),
+        version,
         date: text(raw, "published_at").slice(0, 10),
-        prerelease: raw.prerelease === true,
+        prerelease: raw.prerelease === true || version.includes("-"),
         url: repoUrl(raw, "html_url"),
         notes: typeof raw.body === "string" ? raw.body : "",
         assets,

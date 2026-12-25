@@ -53,6 +53,6 @@ The web client sends and receives text only, and needs a relay you run yourself.
 
 ## Update and uninstall {#uninstall}
 
-Pastevia does not update itself. When a new version is out, download the new installer. Published versions are in the [changelog](/changelog/).
+When a new version is out, open Settings and press **Update and reopen**. The app downloads it, installs it and opens again. This works on Windows, and on a Mac once the app is in Applications. By default the app asks GitHub for a new version when it opens and every 24 hours. Turn that off with **Check for updates automatically**. Published versions are in the [changelog](/changelog/).
 
 Uninstall from Settings > Apps. That removes all three firewall rules, but the app's data may stay on the computer. [Erase it](/docs/data/#erase) before you uninstall.

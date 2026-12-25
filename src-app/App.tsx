@@ -31,6 +31,7 @@ import {
 } from "./Pairing";
 import { RelaySetting } from "./RelaySetting";
 import { THEMES, useTheme } from "./theme";
+import { UpdateButton, UpdateSetting, useUpdates } from "./Updates";
 
 type Device = { id: string; addr: string; manual: boolean };
 
@@ -58,6 +59,7 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
   const [relayOn, setRelayOn] = useState(false);
   const [theme, setTheme] = useTheme();
   const pairing = usePairing();
+  const updates = useUpdates(__DESKTOP__);
 
   useEffect(() => {
     invoke<string>("language").then(
@@ -313,6 +315,10 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
               {tab("devices", m.tabDevices, <MonitorSmartphone aria-hidden />)}
               {tab("settings", m.settings, <Settings aria-hidden />)}
             </nav>
+            <UpdateButton
+              updates={updates}
+              onOpen={() => setView("settings")}
+            />
           </header>
 
           <div className="flex min-w-0 flex-1 flex-col gap-3.5 px-3 pt-3 pb-6 sm:overflow-y-auto sm:px-4.5">
@@ -536,6 +542,7 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
                         onChange={setTheme}
                       />
                     </Card>
+                    <UpdateSetting updates={updates} />
                     <Panel id="about-heading" title={m.about}>
                       <p className="text-sm text-muted-foreground">
                         {m.aboutNote}

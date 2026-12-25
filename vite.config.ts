@@ -6,7 +6,12 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 import { configDefaults } from "vitest/config";
-import { autoSendFor, webPairingFor, windowsFor } from "./src-app/platform.ts";
+import {
+  autoSendFor,
+  desktopFor,
+  webPairingFor,
+  windowsFor,
+} from "./src-app/platform.ts";
 
 const host = process.env.TAURI_DEV_HOST;
 const tauriConf = JSON.parse(
@@ -17,6 +22,7 @@ export default defineConfig(() => ({
   plugins: [react(), tailwindcss()],
   define: {
     __APP_VERSION__: JSON.stringify(tauriConf.version),
+    __DESKTOP__: JSON.stringify(desktopFor(process.env.TAURI_ENV_PLATFORM)),
     __WEB_PAIRING__: JSON.stringify(
       webPairingFor(process.env.TAURI_ENV_PLATFORM),
     ),

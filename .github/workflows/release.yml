@@ -42,12 +42,86 @@ jobs:
       - name: tauri build nsis
         timeout-minutes: 40
         run: pnpm tauri build --bundles nsis -- --locked
-      - name: collect files
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows
+          path: src-core/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: 26.13.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.100.0
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: environment
+        run: sw_vers && rustc --version && node --version && pnpm --version
+      - name: install packages
+        run: pnpm install --frozen-lockfile
+      - name: tauri build universal
+        timeout-minutes: 60
+        env:
+          APPLE_SIGNING_IDENTITY: "-"
+        run: pnpm tauri build --target universal-apple-darwin --bundles app,dmg -- --locked
+      - name: pack the app for the apps that update themselves
+        env:
+          COPYFILE_DISABLE: "1"
+          BUNDLE: src-core/target/universal-apple-darwin/release/bundle
         run: |
-          mkdir release
-          cp "src-core/target/release/bundle/nsis/Pastevia_${GITHUB_REF_NAME#v}_x64-setup.exe" release/
-          (cd release && sha256sum *.exe | tee SHA256SUMS.txt)
-          cp "docs/releases/${GITHUB_REF_NAME#v}.md" release/notes.md
+          mkdir mac
+          mv "$BUNDLE"/dmg/*.dmg mac/
+          tar -czf "mac/Pastevia_${GITHUB_REF_NAME#v}_universal.app.tar.gz" -C "$BUNDLE/macos" Pastevia.app
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mac
+          path: mac
+          if-no-files-found: error
+
+  sign:
+    needs: [build, mac]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: 26.13.0
+      - name: install packages
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          path: release
+          merge-multiple: true
+      - name: sign the updates
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          for file in release/*.exe release/*.app.tar.gz; do
+            pnpm tauri signer sign --password "" --app-version "${GITHUB_REF_NAME#v}" "$file"
+          done
+      - name: announce the update and list the checksums
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          mac="release/Pastevia_${version}_universal.app.tar.gz"
+          cp "docs/releases/$version.md" release/notes.md
+          node .github/scripts/latest-json.mjs release/notes.md \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" \
+            "windows-x86_64=release/Pastevia_${version}_x64-setup.exe" \
+            "darwin-aarch64=$mac" "darwin-x86_64=$mac" >release/latest.json
+          rm release/*.sig
+          (cd release && sha256sum *.exe *.dmg *.app.tar.gz | tee SHA256SUMS.txt)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: release
@@ -55,7 +129,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: build
+    needs: sign
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -69,8 +143,11 @@ jobs:
           path: release
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         with:
-          subject-path: release/*.exe
+          subject-path: |
+            release/*.exe
+            release/*.dmg
+            release/*.app.tar.gz
       - name: draft release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" release/*.exe release/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --draft --prerelease --verify-tag --title "Pastevia ${GITHUB_REF_NAME#v}" --notes-file release/notes.md
+        run: gh release create "$GITHUB_REF_NAME" release/*.exe release/*.dmg release/*.app.tar.gz release/latest.json release/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "Pastevia ${GITHUB_REF_NAME#v}" --notes-file release/notes.md

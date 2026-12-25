@@ -2,7 +2,7 @@
 
 title: ความเป็นส่วนตัวและความปลอดภัย
 summary: Pastevia เก็บอะไร เข้ารหัสอย่างไร มีความเสี่ยงอะไร และแจ้งช่องโหว่ทางไหน
-updated: 2026-12-23
+updated: 2026-12-25
 ---
 
 ## ข้อมูลที่เก็บในเครื่อง {#stored}
@@ -29,6 +29,13 @@ updated: 2026-12-23
 - ถ้าตั้ง relay ตามคู่มือ เฉพาะ device id ที่อยู่ในรายการอนุญาตจึงต่อ relay ได้
 
 ที่มา: [ADR 0001 ส่วน PV-27](repo:docs/adr/0001-lan-tls-pairing.md), [PV-27](repo:docs/verification/PV-27.md), [คู่มือ relay](repo:relay/README.md)
+
+## การอัปเดต {#updates}
+
+- แอป desktop ถาม GitHub ว่ามีรุ่นใหม่ไหมเมื่อเปิดและทุก 24 ชั่วโมง GitHub จึงเห็น IP address ของคุณ แอปไม่ส่งข้อความหรือข้อมูลอุปกรณ์ที่จับคู่ และคุณปิดการตรวจได้
+- แอปติดตั้งเฉพาะไฟล์ที่เซ็นด้วยกุญแจของ Pastevia และติดตั้งเมื่อคุณกดเท่านั้น
+
+ที่มา: [อัปเดตจากในแอป](repo:docs/desktop-updates.md), [updates.rs](repo:src-core/src/updates.rs)
 
 ## ความเสี่ยงที่ยังมีอยู่ {#risks}
 

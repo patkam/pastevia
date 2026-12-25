@@ -45,6 +45,7 @@ tokio = { version = "1", features = ["test-util", "rt-multi-thread"] }
 tauri = { version = "2", features = ["tray-icon"] }
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 tauri-plugin-single-instance = "2"
+tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["rustls-tls", "system-proxy"] }
 
 [target.'cfg(windows)'.dependencies]
 dom_query = { version = "0.30", default-features = false }

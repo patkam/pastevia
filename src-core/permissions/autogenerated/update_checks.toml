@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-update-checks"
+description = "Enables the update_checks command without any pre-configured scope."
+commands.allow = ["update_checks"]
+
+[[permission]]
+identifier = "deny-update-checks"
+description = "Denies the update_checks command without any pre-configured scope."
+commands.deny = ["update_checks"]

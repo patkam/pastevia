@@ -2,7 +2,7 @@
 
 title: Privacy and security
 summary: What Pastevia stores, how it encrypts, which risks remain and how to report a vulnerability
-updated: 2026-12-23
+updated: 2026-12-25
 ---
 
 ## Data on your device {#stored}
@@ -29,6 +29,13 @@ Sources: [ADR 0001](repo:docs/adr/0001-lan-tls-pairing.md), [PV-09](repo:docs/ve
 - On a relay set up as in the guide, only device ids on its allow list can connect
 
 Sources: [ADR 0001, PV-27 section](repo:docs/adr/0001-lan-tls-pairing.md), [PV-27](repo:docs/verification/PV-27.md), [relay guide](repo:relay/README.md)
+
+## Updates {#updates}
+
+- The desktop app asks GitHub for a new version when it opens and every 24 hours, so GitHub sees your IP address. The app never sends your text or paired devices, and you can turn the check off
+- The app installs only files signed with Pastevia's key, and only when you press the button
+
+Sources: [updates from inside the app](repo:docs/desktop-updates.md), [updates.rs](repo:src-core/src/updates.rs)
 
 ## Risks that remain {#risks}
 

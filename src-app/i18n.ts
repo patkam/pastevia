@@ -12,6 +12,24 @@ const th = {
   portText: "รับข้อความ",
   portPair: "จับคู่",
   aboutNote: "ส่งข้อความถึงกันโดยตรงในวง LAN ไม่ผ่านเซิร์ฟเวอร์และไม่ต้องมีบัญชี",
+  updates: "อัปเดตแอป",
+  updateReady: (version: string) => `อัปเดตเป็น ${version}`,
+  updateFound: (version: string) => `มีเวอร์ชัน ${version} แล้ว`,
+  updateHow:
+    "แอปจะดาวน์โหลด ปิดตัวเอง ติดตั้ง แล้วเปิดใหม่ การจับคู่และการตั้งค่ายังอยู่ เครื่องอาจขอสิทธิ์ผู้ดูแลก่อนติดตั้ง",
+  updateInstall: "อัปเดตและเปิดใหม่",
+  updateDownloading: "กำลังดาวน์โหลด…",
+  updateInstalling: "กำลังติดตั้ง…",
+  updateFailed: "อัปเดตไม่สำเร็จ แอปยังเป็นเวอร์ชันเดิม ตรวจอินเทอร์เน็ตแล้วลองใหม่",
+  updateCheck: "ตรวจหาเวอร์ชันใหม่",
+  updateChecking: "กำลังตรวจ…",
+  updateNewest: "เป็นเวอร์ชันล่าสุดแล้ว",
+  updateUnreachable: "ตรวจหาเวอร์ชันใหม่ไม่ได้ ตรวจอินเทอร์เน็ตแล้วลองใหม่",
+  updateChecks: "ตรวจหาเวอร์ชันใหม่ให้อัตโนมัติ",
+  updateChecksHint:
+    "ถาม GitHub เมื่อเปิดแอปและทุก 24 ชั่วโมง ไม่ส่งข้อความหรือข้อมูลอุปกรณ์ที่จับคู่",
+  updateCannot:
+    "แอปที่เปิดอยู่นี้อัปเดตตัวเองไม่ได้ บน Mac ให้ย้ายแอปไปไว้ใน Applications ก่อน นอกนั้นให้ดาวน์โหลดเวอร์ชันใหม่เอง",
   tabSend: "ส่งข้อความ",
   tabDevices: "อุปกรณ์",
   settings: "ตั้งค่า",
@@ -240,6 +258,26 @@ const en: Messages = {
   portPair: "Pairing",
   aboutNote:
     "Sends text straight between computers on your LAN. No server, no account",
+  updates: "App updates",
+  updateReady: (version) => `Update to ${version}`,
+  updateFound: (version) => `Version ${version} is available`,
+  updateHow:
+    "The app downloads the update, closes, installs it and opens again. Pairings and settings stay. Your computer may ask for administrator permission",
+  updateInstall: "Update and reopen",
+  updateDownloading: "Downloading…",
+  updateInstalling: "Installing…",
+  updateFailed:
+    "The update did not work and you still have the old version. Check your internet connection and try again",
+  updateCheck: "Check for updates",
+  updateChecking: "Checking…",
+  updateNewest: "You have the latest version",
+  updateUnreachable:
+    "Could not check for updates. Check your internet connection and try again",
+  updateChecks: "Check for updates automatically",
+  updateChecksHint:
+    "Asks GitHub when the app opens and every 24 hours. Your text and paired devices are never sent",
+  updateCannot:
+    "This copy of the app cannot update itself. On a Mac, move the app to Applications first. Otherwise, download new versions yourself",
   tabSend: "Send",
   tabDevices: "Devices",
   settings: "Settings",
