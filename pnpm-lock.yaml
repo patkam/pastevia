@@ -188,9 +188,9 @@ importers:
       '@base-ui/react':
         specifier: ^1.9.0
         version: 1.9.0(@types/react@19.3.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      '@fontsource/ibm-plex-sans-thai':
-        specifier: ^5.3.0
-        version: 5.3.0
+      '@fontsource/kanit':
+        specifier: ^5.3.1
+        version: 5.3.1
       '@tailwindcss/vite':
         specifier: ^4.3.5
         version: 4.3.5(vite@8.3.8(@types/node@26.6.10)(jiti@2.7.0))
@@ -270,9 +270,6 @@ importers:
 
   src-web:
     dependencies:
-      '@fontsource/ibm-plex-sans-thai':
-        specifier: ^5.3.0
-        version: 5.3.0
       '@tailwindcss/vite':
         specifier: ^4.3.5
         version: 4.3.5(vite@8.3.8(@types/node@26.6.10)(jiti@2.7.0))
@@ -471,8 +468,8 @@ packages:
   '@floating-ui/utils@0.2.12':
     resolution: {integrity: sha512-HpCo8tmWzLVad5s2d19EhAz5zqrrQ6s69qd6moPMQvkOuSwDT1YgRfWSVuc4ennqrgv3OHppiOGMQ7oC13yIww==}
 
-  '@fontsource/ibm-plex-sans-thai@5.3.0':
-    resolution: {integrity: sha512-olXzgcA/CTk0PibqGMJrheml3/z8N9VzNLcHkzv9tCoBqnaMoxYYwZp4PZrDkPuOCUe1gW942e9f5fGOOlr3zg==}
+  '@fontsource/kanit@5.3.1':
+    resolution: {integrity: sha512-EI7GQXHgQGWoTPctXLpnEyD9qSaueDLCzEyOUzmaHfVmsR1OAy6JVsf8zeXYPJviuAs1O3AKZBNOsKm13xWNUQ==}
 
   '@jridgewell/gen-mapping@0.3.13':
     resolution: {integrity: sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA==}
@@ -1544,7 +1541,7 @@ snapshots:
 
   '@floating-ui/utils@0.2.12': {}
 
-  '@fontsource/ibm-plex-sans-thai@5.3.0': {}
+  '@fontsource/kanit@5.3.1': {}
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:

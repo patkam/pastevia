@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 import { Button } from "@/components/ui/button";
+import { Card, Panel } from "@/components/ui/panel";
 import { useFocusReturn } from "./focus";
 import { explain, useMessages } from "./i18n";
 
@@ -159,17 +160,17 @@ export function IncomingList() {
   }
 
   return (
-    <section aria-labelledby="incoming-heading" className="flex flex-col gap-3">
-      <div className="flex min-h-7 items-center gap-2">
-        <h2 id="incoming-heading" tabIndex={-1} className="flex-1">
-          {m.incoming}
-        </h2>
-        {items.length > 0 && (
+    <Panel
+      id="incoming-heading"
+      title={m.incoming}
+      actions={
+        items.length > 0 && (
           <Button variant="ghost" size="sm" onClick={clear}>
             {m.clearIncoming}
           </Button>
-        )}
-      </div>
+        )
+      }
+    >
       {items.length > 0 && (
         <input
           type="search"
@@ -185,9 +186,9 @@ export function IncomingList() {
       ) : shown.length === 0 ? (
         <p className="text-sm text-muted-foreground">{m.noSearchMatch}</p>
       ) : (
-        <ul className="flex flex-col gap-5">
+        <ul className="-my-3 flex flex-col divide-y divide-hairline">
           {shown.map((msg) => (
-            <li key={msg.id}>
+            <li key={msg.id} className="py-3">
               <div className="flex items-center gap-1">
                 <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
                   {msg.from}
@@ -260,7 +261,7 @@ export function IncomingList() {
           {m.clipboardUnavailable}
         </p>
       )}
-    </section>
+    </Panel>
   );
 }
 
@@ -326,13 +327,10 @@ export function ImageList() {
 
   if (items.length === 0) return null;
   return (
-    <section aria-labelledby="images-heading" className="flex flex-col gap-2">
-      <h2 id="images-heading" tabIndex={-1}>
-        {m.images}
-      </h2>
-      <ul className="flex flex-col gap-5">
+    <Panel id="images-heading" title={m.images}>
+      <ul className="-my-3 flex flex-col divide-y divide-hairline">
         {items.map((img) => (
-          <li key={img.id} className="flex items-start gap-1">
+          <li key={img.id} className="flex items-start gap-1 py-3">
             <img
               alt={m.imageFrom(img.from)}
               src={previews[img.id]}
@@ -373,7 +371,7 @@ export function ImageList() {
           {explain(m, { code: error, fallback: "itemFailed" })}
         </p>
       )}
-    </section>
+    </Panel>
   );
 }
 
@@ -414,14 +412,11 @@ export function FileList() {
 
   if (items.length === 0 && !saved && error === null) return null;
   return (
-    <section aria-labelledby="files-heading" className="flex flex-col gap-2">
-      <h2 id="files-heading" tabIndex={-1}>
-        {m.files}
-      </h2>
+    <Panel id="files-heading" title={m.files}>
       {items.length > 0 && (
-        <ul className="flex flex-col gap-5">
+        <ul className="-my-3 flex flex-col divide-y divide-hairline">
           {items.map((file) => (
-            <li key={file.id} className="flex items-start gap-1">
+            <li key={file.id} className="flex items-start gap-1 py-3">
               <div className="min-w-0 flex-1">
                 <p className="text-xs text-muted-foreground">{file.from}</p>
                 <p className="break-all">{file.name}</p>
@@ -461,7 +456,7 @@ export function FileList() {
           {explain(m, { code: error, fallback: "itemFailed" })}
         </p>
       )}
-    </section>
+    </Panel>
   );
 }
 
@@ -497,7 +492,7 @@ export function HistorySetting() {
   }
 
   return (
-    <div className="flex flex-col gap-2">
+    <Card className="flex flex-col gap-2.5">
       <label className="flex cursor-pointer flex-row-reverse items-center justify-between gap-4 text-sm font-semibold">
         <input
           type="checkbox"
@@ -527,6 +522,6 @@ export function HistorySetting() {
           {explain(m, { code: error, fallback: "historyFailed" })}
         </p>
       )}
-    </div>
+    </Card>
   );
 }

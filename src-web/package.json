@@ -10,7 +10,6 @@
     "releases": "node releases.ts"
   },
   "dependencies": {
-    "@fontsource/ibm-plex-sans-thai": "^5.3.0",
     "@tailwindcss/vite": "^4.3.5",
     "markdown-it": "^14.1.0",
     "react": "^19.1.0",

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Logo } from "../src-app/components/ui/logo";
 import { readClipboard, writeClipboard } from "./clipboard";
 import { errorText, pickLang, strings } from "./i18n";
 import { holdLock } from "./lock";
@@ -11,9 +12,11 @@ const MAX_TEXT_BYTES = 64 * 1024;
 type Ctx = { wasm: Wasm; store: Store; identity: Uint8Array };
 type Session = { client: ClientApi; relay: Relay };
 const QUIET =
-  "rounded-md bg-secondary px-3 py-1.5 text-sm font-medium text-secondary-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40 pointer-coarse:min-h-11";
+  "rounded-md border border-control bg-surface px-3 py-1 text-sm font-medium outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40 pointer-coarse:min-h-11";
 const MAIN =
-  "rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40 pointer-coarse:min-h-11";
+  "rounded-md border border-primary-hover bg-primary px-3 py-1 text-sm font-medium text-primary-foreground outline-none hover:bg-primary-hover focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40 pointer-coarse:min-h-11";
+
+const CARD = "flex flex-col gap-3 rounded-md border bg-surface p-3.5";
 
 type Item = { key: number; from: string; text: string; at: string };
 
@@ -198,16 +201,21 @@ export default function App() {
   const to = target || pins[0]?.id || "";
 
   return (
-    <main className="mx-auto flex max-w-xl flex-col gap-10 px-4 py-6 sm:px-6">
-      <header className="flex items-baseline justify-between">
-        <h1 className="text-lg font-semibold tracking-tight">{t.title}</h1>
-        <span className="text-sm text-muted-foreground">
+    <main className="mx-auto flex max-w-xl flex-col gap-3.5 px-3 py-4 sm:px-6">
+      <header className="flex items-center gap-2.5 border-b pb-3">
+        <Logo className="size-6" />
+        <h1 className="flex-1 text-base font-semibold">{t.title}</h1>
+        <span className="flex items-center gap-1.5 text-sm text-muted-foreground">
+          <span
+            aria-hidden
+            className={`size-2 rounded-full ${connected ? "bg-online" : "bg-input"}`}
+          />
           {connected ? t.connected : t.offline}
         </span>
       </header>
 
       {pins.length > 0 && (
-        <section className="flex flex-col gap-3">
+        <section className={CARD}>
           <label className="flex items-center gap-3 text-sm">
             {t.sendTo}
             <select
@@ -243,7 +251,7 @@ export default function App() {
             placeholder={t.typeHere}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            className="min-h-32 rounded-xl px-5 py-4 text-xl leading-relaxed"
+            className="min-h-32 px-3 py-2.5 text-base leading-relaxed"
           />
           <button
             type="button"
@@ -253,8 +261,8 @@ export default function App() {
             {t.send}
           </button>
           {status && <p role="status">{status}</p>}
-          <h2 className="mt-5">{t.received}</h2>
-          <ul className="flex flex-col gap-5">
+          <h2 className="mt-2 border-t pt-4">{t.received}</h2>
+          <ul className="flex flex-col gap-4">
             {items.map((item) => (
               <Received key={item.key} item={item} labels={t} />
             ))}
@@ -262,7 +270,7 @@ export default function App() {
         </section>
       )}
 
-      <section className="flex flex-col gap-3">
+      <section className={CARD}>
         <h2>{t.pairTitle}</h2>
         {pins.length === 0 && (
           <>
@@ -306,7 +314,7 @@ export default function App() {
         )}
       </section>
 
-      <section className="flex flex-col gap-3">
+      <section className={CARD}>
         <h2>{t.devices}</h2>
         <ul>
           {pins.map((p) => (

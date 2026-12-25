@@ -1,7 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
-import { Settings, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { MonitorSmartphone, Send, Settings, X } from "lucide-react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { Button } from "@/components/ui/button";
+import { Logo } from "@/components/ui/logo";
+import { Card, PageHeader, Panel } from "@/components/ui/panel";
 import { AccountSetting, type AccountStatus } from "./AccountSetting";
 import { FileList, HistorySetting, ImageList, IncomingList } from "./Incoming";
 import {
@@ -157,6 +166,7 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
   }
 
   const online = new Set(devices.filter((d) => !d.manual).map((d) => d.id));
+  const onlinePaired = pairing.paired.filter((d) => online.has(d.id)).length;
   const viaManual = devices.some((d) => d.manual);
   async function deliver(action: () => Promise<void>) {
     setSending(true);
@@ -265,19 +275,20 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
       await refresh();
     }, "deviceRemoved");
 
-  const tab = (v: View, label: string) => (
+  const tab = (v: View, label: string, icon: ReactNode) => (
     <Button
       variant="ghost"
       aria-current={view === v ? "page" : undefined}
-      className="h-7 rounded-xs px-2 text-[0.9375rem] aria-[current=page]:bg-selection aria-[current=page]:text-selection-foreground"
+      className="flex-1 gap-2 px-2 font-normal hover:bg-selected/60 aria-[current=page]:bg-selected aria-[current=page]:font-semibold aria-[current=page]:text-foreground sm:flex-none sm:justify-start"
       onClick={() => setView(v)}
     >
+      {icon}
       {label}
       {v === "devices" && pairing.running && view !== "devices" && (
         <>
           <span
             aria-hidden
-            className="size-1.5 rounded-full bg-primary motion-safe:animate-pulse"
+            className="size-1.5 rounded-full bg-accent motion-safe:animate-pulse sm:ml-auto"
           />
           <span className="sr-only">{m.pairingNow}</span>
         </>
@@ -298,298 +309,336 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
 
   return (
     <MessagesContext.Provider value={m}>
-      <main className="mx-auto flex min-h-screen max-w-5xl flex-col">
-        <header className="flex items-center gap-4 px-4 py-4 sm:gap-8 sm:px-8">
-          <h1
-            tabIndex={-1}
-            className="text-lg font-semibold tracking-tight outline-none"
-          >
-            Pastevia
-          </h1>
-          <nav aria-label={m.views} className="flex flex-1 items-center gap-1">
-            {tab("send", m.tabSend)}
-            {tab("devices", m.tabDevices)}
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label={m.settings}
-              aria-current={view === "settings" ? "page" : undefined}
-              className="ml-auto aria-[current=page]:rounded-xs aria-[current=page]:bg-selection aria-[current=page]:text-selection-foreground"
-              onClick={() => setView("settings")}
+      <main className="flex min-h-dvh flex-col sm:h-dvh">
+        <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
+          <header className="flex shrink-0 flex-col gap-3 border-b bg-sidebar px-2 py-3 sm:w-48 sm:overflow-y-auto sm:border-r sm:border-b-0">
+            <div className="flex items-center gap-2.5 px-2">
+              <Logo className="size-5 shrink-0" />
+              <h1 tabIndex={-1} className="font-semibold outline-none">
+                Pastevia
+              </h1>
+            </div>
+            <nav
+              aria-label={m.views}
+              className="flex gap-1 sm:flex-col sm:gap-px"
             >
-              <Settings aria-hidden />
-            </Button>
-          </nav>
-        </header>
+              {tab("send", m.tabSend, <Send aria-hidden />)}
+              {tab("devices", m.tabDevices, <MonitorSmartphone aria-hidden />)}
+              {tab("settings", m.settings, <Settings aria-hidden />)}
+            </nav>
+          </header>
 
-        {view === "send" && (
-          <div className="grid flex-1 grid-cols-1 content-start gap-10 px-4 pb-8 sm:px-8 md:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] md:content-stretch">
-            <div className="flex flex-col gap-8 md:sticky md:top-6 md:min-h-[calc(100vh-6.5rem)] md:self-start">
-              <div className="flex flex-1 flex-col rounded-xl bg-muted focus-within:ring-1 focus-within:ring-ring">
-                <label htmlFor="clip-text" className="sr-only">
-                  {m.text}
-                </label>
-                <textarea
-                  ref={textBox}
-                  id="clip-text"
-                  className="min-h-44 flex-1 resize-none px-5 pt-4 text-xl leading-relaxed focus-visible:border-transparent focus-visible:ring-0"
-                  placeholder={m.textHint}
-                  value={text}
-                  onChange={(e) => setText(e.target.value)}
-                />
-                <div className="flex flex-wrap items-center gap-2 p-3">
-                  <Button onClick={paste}>{m.paste}</Button>
-                  <Button
-                    variant="outline"
-                    onClick={copy}
-                    disabled={!text.trim()}
-                  >
-                    {m.copy}
-                  </Button>
-                  {shared && (
-                    <Button variant="outline" onClick={cancelShare}>
-                      {m.cancelShare}
-                    </Button>
-                  )}
-                  <div className="ml-auto px-2 text-sm">
-                    {feedback}
-                    {!text.trim() && !status && !error && (
-                      <p className="text-muted-foreground">{m.noText}</p>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              <PairedList
-                pairing={pairing}
-                online={online}
-                viaManual={viaManual}
-                viaRelay={relayOn}
-                paused={paused}
-                canSend={text.trim() !== "" && !sending}
-                onSend={send}
-                canSendImage={!sending}
-                onSendImage={sendImage}
-                onSendRich={__WINDOWS__ ? sendRich : undefined}
-                onSendFile={__WINDOWS__ ? sendFile : undefined}
-                empty={
-                  <Button
-                    variant="link"
-                    size="sm"
-                    className="px-0 text-sm"
-                    onClick={() => setView("devices")}
-                  >
-                    {m.goToDevices}
-                  </Button>
-                }
-                action={
-                  <label className="flex cursor-pointer items-center gap-2.5 text-sm pointer-coarse:min-h-11">
-                    <input
-                      type="checkbox"
-                      checked={autoOn}
-                      onChange={(e) => toggleAuto(e.target.checked)}
-                    />
-                    {autoSend ? "Auto Sync" : m.autoReceiveOnly}
-                  </label>
-                }
-              />
-            </div>
-
-            <div className="flex flex-col gap-8">
-              <FileList />
-              <ImageList />
-              <IncomingList />
-            </div>
-          </div>
-        )}
-
-        {view === "devices" && (
-          <div className="grid flex-1 grid-cols-1 content-start gap-10 px-4 pt-2 pb-8 sm:px-8 md:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] md:content-stretch">
-            <div className="flex flex-col gap-10">
-              <PairingPanel
-                pairing={pairing}
-                offerAuto={autoOn ? undefined : () => toggleAuto(true)}
-                webPairing={__WEB_PAIRING__}
-                relayOn={relayOn}
-              />
-              <PairedManager
-                pairing={pairing}
-                online={online}
-                viaManual={viaManual}
-                viaRelay={relayOn}
-                paused={paused}
-                onPause={pause}
-              />
-              {(status || error) && <div className="text-sm">{feedback}</div>}
-            </div>
-
-            <section
-              aria-labelledby="devices-heading"
-              className="flex flex-col gap-3"
-            >
-              <h2 id="devices-heading">{m.devices}</h2>
-              {devices.length === 0 ? (
-                <p className="text-sm text-muted-foreground">{m.noDevices}</p>
-              ) : (
-                <ul className="flex flex-col text-sm">
-                  {devices.map((d) => (
-                    <li
-                      key={d.id}
-                      className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5"
-                    >
-                      <div className="flex min-w-0 flex-1 flex-col leading-snug tabular-nums">
-                        <span className="break-all">{d.addr}</span>
-                        <span className="text-xs text-muted-foreground">
-                          {d.manual ? m.manual : d.id.slice(0, 8)}
-                        </span>
-                      </div>
-                      {canPair(d.addr) && (
+          <div className="flex min-w-0 flex-1 flex-col gap-3.5 px-3 pt-3 pb-6 sm:overflow-y-auto sm:px-4.5">
+            {view === "send" && (
+              <>
+                <PageHeader title={m.tabSend} />
+                <div className="grid grid-cols-1 items-start gap-3.5 min-[900px]:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+                  <div className="flex flex-col gap-3.5">
+                    <div className="flex flex-col rounded-md border bg-surface focus-within:border-ring focus-within:ring-1 focus-within:ring-ring">
+                      <label htmlFor="clip-text" className="sr-only">
+                        {m.text}
+                      </label>
+                      <textarea
+                        ref={textBox}
+                        id="clip-text"
+                        className="min-h-52 resize-y border-transparent bg-transparent px-3.5 py-3 text-base leading-relaxed focus-visible:border-transparent focus-visible:ring-0"
+                        placeholder={m.textHint}
+                        value={text}
+                        onChange={(e) => setText(e.target.value)}
+                      />
+                      <div className="flex flex-wrap items-center gap-2 border-t px-3.5 py-2.5">
+                        <Button onClick={paste}>{m.paste}</Button>
                         <Button
                           variant="outline"
-                          size="sm"
-                          aria-label={m.pairWith(d.addr)}
-                          disabled={pairing.blocked}
-                          onClick={() => pairing.connect(d.addr)}
+                          onClick={copy}
+                          disabled={!text.trim()}
                         >
-                          {m.pair}
+                          {m.copy}
                         </Button>
-                      )}
-                      {d.manual && (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          aria-label={m.removeAddress(d.addr)}
-                          onClick={() => removeAddr(d.addr)}
-                        >
-                          <X aria-hidden />
-                        </Button>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <div className="mt-1 flex gap-2">
-                <label htmlFor="device-addr" className="sr-only">
-                  {m.address}
-                </label>
-                <input
-                  id="device-addr"
-                  className="h-8 min-w-0 flex-1 text-sm tabular-nums"
-                  placeholder={m.address}
-                  value={addr}
-                  onChange={(e) => setAddr(e.target.value)}
-                />
-                <Button variant="outline" onClick={add} disabled={!addr.trim()}>
-                  {m.add}
-                </Button>
-              </div>
-            </section>
-          </div>
-        )}
+                        {shared && (
+                          <Button variant="outline" onClick={cancelShare}>
+                            {m.cancelShare}
+                          </Button>
+                        )}
+                        <div className="ml-auto text-sm">
+                          {feedback}
+                          {!text.trim() && !status && !error && (
+                            <p className="text-muted-foreground">{m.noText}</p>
+                          )}
+                        </div>
+                      </div>
+                    </div>
 
-        {view === "settings" && (
-          <div className="flex max-w-xl flex-col gap-10 px-4 pt-2 pb-12 sm:px-8">
-            <h2 className="sr-only">{m.settings}</h2>
-            <div className="flex flex-col gap-2">
-              <label htmlFor="device-name" className="text-sm font-semibold">
-                {m.deviceName}
-              </label>
-              <p
-                id="device-name-hint"
-                className="text-sm text-muted-foreground"
-              >
-                {m.settingsHint}
-              </p>
-              <div className="flex gap-2">
-                <input
-                  id="device-name"
-                  aria-describedby="device-name-hint"
-                  className="h-9 min-w-0 flex-1"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                />
-                <Button variant="outline" size="lg" onClick={saveName}>
-                  {m.saveName}
-                </Button>
-              </div>
-            </div>
-            <fieldset className="flex flex-col gap-2">
-              <legend className="mb-2 text-sm font-semibold">
-                {m.language}
-              </legend>
-              <Segmented
-                options={Object.keys(LANG_NAMES) as Lang[]}
-                value={lang}
-                label={(l) => LANG_NAMES[l]}
-                lang={(l) => l}
-                onChange={chooseLang}
-              />
-            </fieldset>
-            <HistorySetting />
-            {account && account.state !== "off" && (
-              <AccountSetting status={account} reload={loadAccount} />
+                    <PairedList
+                      pairing={pairing}
+                      online={online}
+                      viaManual={viaManual}
+                      viaRelay={relayOn}
+                      paused={paused}
+                      canSend={text.trim() !== "" && !sending}
+                      onSend={send}
+                      canSendImage={!sending}
+                      onSendImage={sendImage}
+                      onSendRich={__WINDOWS__ ? sendRich : undefined}
+                      onSendFile={__WINDOWS__ ? sendFile : undefined}
+                      empty={
+                        <Button
+                          variant="link"
+                          size="sm"
+                          className="px-0 text-sm"
+                          onClick={() => setView("devices")}
+                        >
+                          {m.goToDevices}
+                        </Button>
+                      }
+                      action={
+                        <label className="flex cursor-pointer items-center gap-2.5 text-sm pointer-coarse:min-h-11">
+                          <input
+                            type="checkbox"
+                            checked={autoOn}
+                            onChange={(e) => toggleAuto(e.target.checked)}
+                          />
+                          {autoSend ? "Auto Sync" : m.autoReceiveOnly}
+                        </label>
+                      }
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-3.5">
+                    <FileList />
+                    <ImageList />
+                    <IncomingList />
+                  </div>
+                </div>
+              </>
             )}
-            <RelaySetting onChange={setOwnRelay} />
-            <fieldset className="flex flex-col gap-2">
-              <legend className="mb-2 text-sm font-semibold">{m.theme}</legend>
-              <Segmented
-                options={THEMES}
-                value={theme}
-                label={(t) => m.themes[t]}
-                onChange={setTheme}
-              />
-            </fieldset>
-            <section
-              aria-labelledby="about-heading"
-              className="flex flex-col gap-2"
-            >
-              <h2 id="about-heading">{m.about}</h2>
-              <p className="text-sm text-muted-foreground">{m.aboutNote}</p>
-              <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1 text-sm">
-                <dt className="text-muted-foreground">{m.version}</dt>
-                <dd className="tabular-nums">{__APP_VERSION__}</dd>
-                <dt className="text-muted-foreground">{m.ports}</dt>
-                <dd className="tabular-nums">
-                  47321 {m.portText} · 47322 {m.portPair}
-                </dd>
-              </dl>
-            </section>
-            {(status || error) && <div className="text-sm">{feedback}</div>}
+
+            {view === "devices" && (
+              <>
+                <PageHeader title={m.tabDevices}>{feedback}</PageHeader>
+                <div className="grid grid-cols-1 items-start gap-3.5 min-[900px]:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+                  <div className="flex flex-col gap-3.5">
+                    <PairingPanel
+                      pairing={pairing}
+                      offerAuto={autoOn ? undefined : () => toggleAuto(true)}
+                      webPairing={__WEB_PAIRING__}
+                      relayOn={relayOn}
+                    />
+                    <PairedManager
+                      pairing={pairing}
+                      online={online}
+                      viaManual={viaManual}
+                      viaRelay={relayOn}
+                      paused={paused}
+                      onPause={pause}
+                    />
+                  </div>
+
+                  <Panel id="devices-heading" title={m.devices}>
+                    {devices.length === 0 ? (
+                      <p className="text-sm text-muted-foreground">
+                        {m.noDevices}
+                      </p>
+                    ) : (
+                      <ul className="-mt-2.5 flex flex-col divide-y divide-hairline text-sm">
+                        {devices.map((d) => (
+                          <li
+                            key={d.id}
+                            className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5"
+                          >
+                            <div className="flex min-w-0 flex-1 flex-col leading-snug tabular-nums">
+                              <span className="break-all">{d.addr}</span>
+                              <span className="text-xs text-muted-foreground">
+                                {d.manual ? m.manual : d.id.slice(0, 8)}
+                              </span>
+                            </div>
+                            {canPair(d.addr) && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                aria-label={m.pairWith(d.addr)}
+                                disabled={pairing.blocked}
+                                onClick={() => pairing.connect(d.addr)}
+                              >
+                                {m.pair}
+                              </Button>
+                            )}
+                            {d.manual && (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                aria-label={m.removeAddress(d.addr)}
+                                onClick={() => removeAddr(d.addr)}
+                              >
+                                <X aria-hidden />
+                              </Button>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    <div className="flex gap-2">
+                      <label htmlFor="device-addr" className="sr-only">
+                        {m.address}
+                      </label>
+                      <input
+                        id="device-addr"
+                        className="h-8 min-w-0 flex-1 text-sm tabular-nums"
+                        placeholder={m.address}
+                        value={addr}
+                        onChange={(e) => setAddr(e.target.value)}
+                      />
+                      <Button
+                        variant="outline"
+                        onClick={add}
+                        disabled={!addr.trim()}
+                      >
+                        {m.add}
+                      </Button>
+                    </div>
+                  </Panel>
+                </div>
+              </>
+            )}
+
+            {view === "settings" && (
+              <>
+                <PageHeader title={m.settings}>{feedback}</PageHeader>
+                <div className="grid grid-cols-1 items-start gap-3.5 min-[900px]:grid-cols-2">
+                  <div className="flex flex-col gap-3.5">
+                    <Card className="flex flex-col gap-2">
+                      <label
+                        htmlFor="device-name"
+                        className="text-sm font-semibold"
+                      >
+                        {m.deviceName}
+                      </label>
+                      <p
+                        id="device-name-hint"
+                        className="text-sm text-muted-foreground"
+                      >
+                        {m.settingsHint}
+                      </p>
+                      <div className="flex gap-2">
+                        <input
+                          id="device-name"
+                          aria-describedby="device-name-hint"
+                          className="h-8 min-w-0 flex-1"
+                          value={name}
+                          onChange={(e) => setName(e.target.value)}
+                        />
+                        <Button variant="outline" onClick={saveName}>
+                          {m.saveName}
+                        </Button>
+                      </div>
+                    </Card>
+                    <Card className="flex flex-col gap-3">
+                      <Segmented
+                        title={m.language}
+                        options={Object.keys(LANG_NAMES) as Lang[]}
+                        value={lang}
+                        label={(l) => LANG_NAMES[l]}
+                        lang={(l) => l}
+                        onChange={chooseLang}
+                      />
+                      <Segmented
+                        title={m.theme}
+                        options={THEMES}
+                        value={theme}
+                        label={(t) => m.themes[t]}
+                        onChange={setTheme}
+                      />
+                    </Card>
+                    <Panel id="about-heading" title={m.about}>
+                      <p className="text-sm text-muted-foreground">
+                        {m.aboutNote}
+                      </p>
+                      <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1 text-sm">
+                        <dt className="text-muted-foreground">{m.version}</dt>
+                        <dd className="tabular-nums">{__APP_VERSION__}</dd>
+                        <dt className="text-muted-foreground">{m.ports}</dt>
+                        <dd className="tabular-nums">
+                          47321 {m.portText} · 47322 {m.portPair}
+                        </dd>
+                      </dl>
+                    </Panel>
+                  </div>
+                  <div className="flex flex-col gap-3.5">
+                    <HistorySetting />
+                    {account && account.state !== "off" && (
+                      <AccountSetting status={account} reload={loadAccount} />
+                    )}
+                    <RelaySetting onChange={setOwnRelay} />
+                  </div>
+                </div>
+              </>
+            )}
           </div>
-        )}
+        </div>
+        <footer className="hidden h-7 shrink-0 items-center gap-4 border-t bg-sidebar px-3 text-xs text-soft sm:flex">
+          <StatusDot on={onlinePaired > 0}>
+            {m.onlineCount(onlinePaired, pairing.paired.length)}
+          </StatusDot>
+          <StatusDot on={autoOn}>{autoOn ? m.autoIsOn : m.autoIsOff}</StatusDot>
+          <span className="ml-auto tabular-nums">{`Pastevia ${__APP_VERSION__}`}</span>
+        </footer>
       </main>
     </MessagesContext.Provider>
   );
 }
 
+function StatusDot({ on, children }: { on: boolean; children: ReactNode }) {
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <span
+        aria-hidden
+        className={`size-2 rounded-full ${on ? "bg-online" : "bg-input"}`}
+      />
+      {children}
+    </span>
+  );
+}
+
 function Segmented<T extends string>({
+  title,
   options,
   value,
   label,
   lang,
   onChange,
 }: {
+  title: string;
   options: readonly T[];
   value: T;
   label: (o: T) => string;
   lang?: (o: T) => string;
   onChange: (o: T) => void;
 }) {
+  const id = useId();
   return (
-    <div className="flex gap-1 self-start">
-      {options.map((o) => (
-        <Button
-          key={o}
-          lang={lang?.(o)}
-          variant="ghost"
-          className="aria-pressed:rounded-xs aria-pressed:bg-selection aria-pressed:text-selection-foreground"
-          aria-pressed={o === value}
-          onClick={() => o !== value && onChange(o)}
-        >
-          {label(o)}
-        </Button>
-      ))}
-    </div>
+    <fieldset
+      aria-labelledby={id}
+      className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5"
+    >
+      <span id={id} className="text-sm font-semibold">
+        {title}
+      </span>
+      <div className="flex gap-0.5 rounded-md bg-track p-[3px]">
+        {options.map((o) => (
+          <Button
+            key={o}
+            lang={lang?.(o)}
+            variant="ghost"
+            size="sm"
+            className="rounded-xs font-normal aria-pressed:border-control aria-pressed:bg-surface aria-pressed:font-semibold aria-pressed:text-foreground"
+            aria-pressed={o === value}
+            onClick={() => o !== value && onChange(o)}
+          >
+            {label(o)}
+          </Button>
+        ))}
+      </div>
+    </fieldset>
   );
 }
 

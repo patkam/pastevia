@@ -1,41 +1,47 @@
 @import "tailwindcss";
-@import "@fontsource/ibm-plex-sans-thai/400.css";
-@import "@fontsource/ibm-plex-sans-thai/500.css";
-@import "@fontsource/ibm-plex-sans-thai/600.css";
 @import "../../src-app/tokens.css";
-
-@theme inline {
-  --font-sans: "IBM Plex Sans Thai", "Leelawadee UI", sans-serif;
-}
 
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
-    --background: #151a23;
-    --foreground: #e9edf4;
-    --primary: #e9edf4;
-    --primary-foreground: #151a23;
-    --secondary: #2d3646;
-    --secondary-foreground: #e9edf4;
-    --muted: #1e2531;
-    --muted-foreground: #a0aabb;
-    --destructive: #f2867d;
-    --border: #2a3240;
-    --input: #79859a;
-    --ring: #7fb0ff;
+    --page: #14141c;
+    --background: #16161e;
+    --surface: #1f1f27;
+    --sidebar: #1a1a22;
+    --track: #14141c;
+    --hover: #2a2a33;
+    --selected: #3a3a43;
+    --foreground: #e9e9f5;
+    --soft: #c6c7d2;
+    --muted: #1d1d25;
+    --muted-foreground: #a3a3ae;
+    --border: #373740;
+    --hairline: #2c2c35;
+    --control: #50515a;
+    --input: #7c7d88;
+    --ring: #8fb8ff;
+    --primary: #2f62cf;
+    --primary-hover: #2654b5;
+    --primary-foreground: #ffffff;
+    --accent: #8fb8ff;
+    --accent-soft: #1e2f52;
+    --destructive: #f59a8f;
+    --destructive-soft: #42211e;
     --selection: #2b5597;
     --selection-foreground: #ffffff;
-    --online: #4cc38a;
+    --online: #6fcf94;
+    --online-soft: #18352a;
   }
 }
 
 @layer base {
   html {
-    scroll-padding-top: 1.5rem;
+    scroll-padding-top: 5rem;
   }
   body {
-    font-size: 1.0625rem;
-    line-height: 1.7;
+    @apply bg-page;
+    font-size: 1rem;
+    line-height: 1.65;
   }
   h1,
   h2,
@@ -50,7 +56,7 @@
   summary,
   .scroll,
   pre {
-    @apply rounded-xs outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background;
+    @apply rounded-xs outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-page;
   }
   main {
     outline: none;
@@ -63,49 +69,82 @@
 
 @layer components {
   .wrap {
-    @apply mx-auto w-full max-w-6xl px-5 sm:px-8;
+    @apply mx-auto w-full max-w-[75rem] px-5;
   }
   .band {
-    @apply mt-24;
+    @apply border-y bg-muted py-14 md:py-18;
   }
   .split {
-    @apply grid gap-x-12 gap-y-4 md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)];
+    @apply grid gap-x-7 gap-y-3 md:grid-cols-[12rem_minmax(0,1fr)];
   }
   .skip {
-    @apply absolute left-4 z-10 -translate-y-20 bg-primary px-4 py-2 text-primary-foreground focus:translate-y-3;
+    @apply absolute left-4 z-30 -translate-y-20 bg-primary px-4 py-2 text-primary-foreground focus:translate-y-3;
+  }
+  .site-header {
+    @apply border-b bg-page md:sticky md:top-0 md:z-20;
+  }
+  .site-footer {
+    @apply mt-16 border-t pt-9 pb-12 text-sm text-muted-foreground;
+  }
+  main:has(> section:last-child) + .site-footer {
+    margin-top: 0;
   }
   .wordmark {
-    @apply text-xl font-semibold tracking-tight;
+    @apply flex items-center gap-2 text-lg font-semibold;
   }
   .nav-link {
-    @apply inline-flex min-h-9 items-center px-1.5 text-sm text-muted-foreground hover:text-foreground sm:px-2 sm:text-[0.9375rem] aria-[current=page]:font-medium aria-[current=page]:text-foreground aria-[current=true]:text-foreground pointer-coarse:min-h-11;
+    @apply inline-flex min-h-10 items-center rounded-md px-1.5 text-[0.8125rem] hover:bg-hover sm:px-3 sm:text-[0.9375rem] aria-[current]:font-medium aria-[current]:text-accent pointer-coarse:min-h-11;
+  }
+  .languages {
+    @apply flex shrink-0 rounded-md border;
+  }
+  .languages a {
+    @apply flex min-h-9 items-center px-2.5 text-sm text-muted-foreground hover:bg-hover aria-[current]:bg-foreground aria-[current]:text-page pointer-coarse:min-h-11;
+  }
+  .side-link {
+    @apply block rounded-md px-2.5 py-1.5 leading-snug hover:bg-hover aria-[current]:bg-accent-soft aria-[current]:font-medium aria-[current]:text-accent pointer-coarse:py-3;
+  }
+  .doc-row {
+    @apply block py-3 hover:bg-hover;
+  }
+  .card {
+    @apply min-w-0 rounded-md border bg-page p-5;
+  }
+  .card:has(.your-system:not([hidden])) {
+    @apply border-accent ring-1 ring-accent;
+  }
+  .badge {
+    @apply rounded-xs bg-hover px-2 text-xs leading-5 font-medium text-soft;
+  }
+  .badge-good {
+    @apply bg-online-soft text-online;
   }
   .toc-link {
     @apply inline-flex min-h-7 items-center text-muted-foreground hover:text-foreground pointer-coarse:min-h-10;
   }
   .page-title {
-    @apply text-4xl leading-tight font-semibold tracking-tight sm:text-5xl sm:leading-tight;
+    @apply text-3xl leading-snug font-semibold md:text-[2.375rem];
   }
   .section-title {
-    @apply text-2xl leading-snug font-semibold tracking-tight sm:text-3xl sm:leading-snug;
+    @apply text-2xl leading-snug font-semibold md:text-3xl;
   }
   .lead {
-    @apply max-w-[38rem] text-lg;
+    @apply max-w-[42rem] text-[1.0625rem] text-muted-foreground;
   }
   .text-link {
-    @apply underline decoration-ring decoration-2 underline-offset-4 hover:bg-selection hover:text-selection-foreground;
+    @apply text-accent underline underline-offset-3 hover:decoration-2;
   }
   .button {
-    @apply inline-flex min-h-11 max-w-full items-center rounded-md bg-primary px-5 py-2 font-medium break-all text-primary-foreground hover:bg-primary/85;
+    @apply inline-flex min-h-11 max-w-full items-center justify-center rounded-md border border-primary-hover bg-primary px-4.5 py-2 font-medium text-primary-foreground [overflow-wrap:anywhere] hover:bg-primary-hover;
   }
   .button-quiet {
-    @apply bg-secondary text-secondary-foreground hover:bg-[color-mix(in_oklch,var(--secondary),var(--foreground)_8%)];
+    @apply border-control bg-page text-foreground hover:bg-hover;
   }
   .step {
-    @apply grid size-9 shrink-0 place-items-center rounded-sm bg-selection font-semibold text-selection-foreground;
+    @apply grid size-7 shrink-0 place-items-center rounded-full bg-accent-soft text-sm font-semibold text-accent;
   }
   .sealed {
-    @apply bg-foreground px-1.5 text-background;
+    @apply rounded-xs bg-foreground px-1.5 text-page;
     box-decoration-break: clone;
     -webkit-box-decoration-break: clone;
   }
@@ -116,7 +155,7 @@
     @apply text-muted-foreground;
   }
   .your-system {
-    @apply mt-1;
+    @apply text-sm font-medium text-accent;
   }
   .results li {
     @apply border-b py-2.5;
@@ -128,32 +167,27 @@
     @apply block text-sm text-muted-foreground;
   }
 
-  .hero {
-    @apply grid border-y lg:grid-cols-2;
+  .hero-title {
+    @apply text-[2.125rem] leading-snug font-semibold sm:text-[2.75rem] sm:leading-snug;
   }
-  .hero-from,
-  .hero-to {
-    @apply px-5 py-12 sm:px-8 sm:py-16 lg:px-14 lg:py-20;
+  .hero-title span {
+    display: inline-block;
   }
-  .hero-from {
-    @apply lg:pl-[max(2rem,calc(50vw-34rem))];
+  .demo {
+    @apply text-sm sm:pb-24;
   }
-  .hero-to {
-    background: #17233b;
-    color: #ffffff;
+  .window {
+    @apply overflow-hidden rounded-xl border bg-page;
+    box-shadow: 0 18px 40px -18px rgb(23 35 59 / 0.35);
   }
-  .device {
-    @apply mb-5 font-medium;
+  .window-title {
+    @apply border-b bg-muted py-1.5 text-center text-muted-foreground;
   }
-  .hero-line {
-    font-size: clamp(2.1rem, 1.35rem + 2.7vw, 3.4rem);
-    line-height: 1.5;
-    font-weight: 600;
-    letter-spacing: -0.02em;
+  .window-to {
+    @apply mt-4 sm:relative sm:z-10 sm:-mt-3 sm:-mb-24 sm:ml-auto sm:w-3/5;
   }
-  .hero-line > span {
-    display: block;
-    width: fit-content;
+  .demo-text {
+    @apply mt-2 rounded-md border px-3 py-2.5 text-base leading-loose;
   }
   .picked {
     color: var(--selection-foreground);
@@ -168,7 +202,7 @@
     height: 1.05em;
     margin-left: 0.1em;
     vertical-align: -0.16em;
-    background: #bcd7ff;
+    background: var(--accent);
   }
   @media (prefers-reduced-motion: no-preference) {
     .picked {
@@ -192,7 +226,7 @@
     @apply mt-4;
   }
   .prose h2 {
-    @apply mt-12 text-2xl leading-snug font-semibold tracking-tight;
+    @apply mt-10 text-[1.4375rem] leading-snug font-semibold;
   }
   .prose h3 {
     @apply mt-8 text-lg font-semibold;
@@ -214,13 +248,13 @@
     @apply text-muted-foreground;
   }
   .prose a {
-    @apply underline decoration-ring decoration-2 underline-offset-4 hover:bg-selection hover:text-selection-foreground;
+    @apply text-accent underline underline-offset-3 hover:decoration-2;
   }
   .prose code {
     @apply rounded-xs bg-muted px-1 py-0.5 font-mono text-[0.875em] break-words;
   }
   .prose pre {
-    @apply overflow-x-auto rounded-md bg-muted p-4 text-sm leading-relaxed;
+    @apply overflow-x-auto rounded-md border bg-muted px-4 py-3.5 text-sm leading-relaxed;
   }
   .prose pre code {
     @apply bg-transparent p-0 text-[1em] break-normal;
