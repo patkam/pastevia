@@ -116,6 +116,21 @@ class WindowsDevice extends Device {
       `Set-NetConnectionProfile -InterfaceAlias 'vEthernet (pvlan)' -NetworkCategory ${category}`,
     );
   }
+
+  async moveTo(ip) {
+    powershell(
+      `Remove-NetIPAddress -InterfaceAlias 'vEthernet (pvlan)' -IPAddress ${this.ip} -Confirm:$false; New-NetIPAddress -InterfaceAlias 'vEthernet (pvlan)' -IPAddress ${ip} -PrefixLength 24 | Out-Null`,
+    );
+    this.ip = ip;
+    await until(
+      `${this.name} network is private`,
+      () => {
+        this.network("Private");
+        return true;
+      },
+      60_000,
+    );
+  }
 }
 
 class WslDevice extends Device {
@@ -177,6 +192,13 @@ async function windowsOnly(a, b) {
     async () => !(await a.text()).includes("Show 3 more lines"),
   );
   passed("long text");
+  await a.moveTo("10.47.0.3");
+  const start = Date.now();
+  await b.press("Devices");
+  await b.sees(a.ip, 60_000);
+  await manual(b, a, "PV18-MARKER to a new address");
+  await manual(a, b, "PV18-MARKER from a new address");
+  passed("new address", `${Date.now() - start} ms`);
 }
 
 const a = new WindowsDevice("a", "10.47.0.1", app);

@@ -4,6 +4,7 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 
+mod joins;
 mod mdns;
 pub use mdns::{Discovery, MdnsDiscovery};
 
@@ -57,10 +58,10 @@ pub fn instance_id(fullname: &str) -> Option<&str> {
 }
 
 pub fn pick_addr(ips: impl IntoIterator<Item = IpAddr>, port: u16) -> Option<SocketAddr> {
-    let ips: Vec<IpAddr> = ips.into_iter().collect();
-    let v4 = ips.iter().filter(|ip| ip.is_ipv4()).min();
-    v4.or_else(|| ips.iter().min())
-        .map(|ip| SocketAddr::new(*ip, port))
+    ips.into_iter()
+        .filter(IpAddr::is_ipv4)
+        .min()
+        .map(|ip| SocketAddr::new(ip, port))
 }
 
 pub fn load_or_create_id(path: &Path) -> io::Result<String> {
@@ -111,6 +112,17 @@ impl DeviceList {
 
     pub fn lost(&mut self, id: &str) {
         self.devices.remove(id);
+    }
+
+    pub fn resolved(&mut self, id: &str, ips: impl IntoIterator<Item = IpAddr>, port: u16) {
+        match pick_addr(ips, port) {
+            Some(addr) => self.found(id, addr),
+            None => self.lost(id),
+        }
+    }
+
+    pub fn clear_mdns(&mut self) {
+        self.devices.retain(|_, d| d.manual);
     }
 
     pub fn add_manual(&mut self, addr: SocketAddr) -> Result<(), DiscoveryError> {
@@ -228,6 +240,29 @@ mod tests {
     }
 
     #[test]
+    fn a_device_without_ipv4_is_not_listed() {
+        let mut list = DeviceList::new(id(0));
+        let (v4, v6) = (addr("10.0.0.1:1").ip(), addr("[2001:db8::1]:1").ip());
+        list.resolved(&id(1), [v6], 47321);
+        assert!(list.snapshot().is_empty());
+        list.resolved(&id(1), [v6, v4], 47321);
+        assert_eq!(list.snapshot()[0].addr, "10.0.0.1:47321");
+        list.resolved(&id(1), [v6], 47321);
+        assert!(list.snapshot().is_empty());
+    }
+
+    #[test]
+    fn clear_mdns_keeps_manual_entries() {
+        let mut list = DeviceList::new(id(0));
+        list.found(&id(1), addr("10.0.0.1:47321"));
+        list.add_manual(addr("10.0.0.7:47321")).unwrap();
+        list.clear_mdns();
+        let snap = list.snapshot();
+        assert_eq!(snap.len(), 1);
+        assert!(snap[0].manual);
+    }
+
+    #[test]
     fn ignores_own_id() {
         let mut list = DeviceList::new(id(0));
         list.found(&id(0), addr("10.0.0.1:47321"));
@@ -334,7 +369,7 @@ mod tests {
     }
 
     #[test]
-    fn pick_addr_prefers_lowest_ipv4() {
+    fn pick_addr_takes_lowest_ipv4_and_ignores_ipv6() {
         let ips: Vec<std::net::IpAddr> = ["fe80::1", "10.0.0.9", "10.0.0.2"]
             .iter()
             .map(|s| s.parse().unwrap())
@@ -342,7 +377,7 @@ mod tests {
         assert_eq!(pick_addr(ips, 47321), Some(addr("10.0.0.2:47321")));
         let v6: Vec<std::net::IpAddr> =
             vec!["fe80::2".parse().unwrap(), "fe80::1".parse().unwrap()];
-        assert_eq!(pick_addr(v6, 5), Some(addr("[fe80::1]:5")));
+        assert_eq!(pick_addr(v6, 5), None);
         assert_eq!(pick_addr(Vec::new(), 5), None);
     }
 
