@@ -37,7 +37,7 @@ const th = {
   goDownload: "ดาวน์โหลดสำหรับ Windows",
   goInstall: "อ่านวิธีติดตั้ง",
   betaTitle: "ยังเป็นรุ่นทดลอง",
-  beta: "Pastevia ใช้งานได้บน Windows 11 แล้ว แต่ยังไม่เคยทดสอบระหว่างคอมพิวเตอร์จริงสองเครื่องบนเครือข่ายจริง ถ้าคุณมีสองเครื่อง ผลการลองของคุณช่วยได้มาก",
+  beta: "ทดสอบระหว่าง Windows กับ Mac เครื่องจริงผ่าน Wi-Fi แล้ว แต่ยังไม่เคยทดสอบระหว่าง Windows จริงสองเครื่อง ถ้าคุณมีสองเครื่อง ผลการลองของคุณช่วยได้มาก",
   betaLink: "ดูวิธีช่วยทดสอบ",
   stepsTitle: "จับคู่ครั้งเดียว แล้วส่งได้เลย",
   steps: [
@@ -75,8 +75,8 @@ const th = {
   webStatus: "เฉพาะข้อความ และต้องตั้ง relay เอง",
   os: {
     windows: ["Windows 11", "มีตัวติดตั้ง"],
-    macos: ["macOS", "ยังไม่เคยเปิดบน Mac จริง ต้อง build เอง"],
-    linux: ["Linux", "ยังไม่เคยจับคู่ในแอปที่ติดตั้งจริง ต้อง build เอง"],
+    macos: ["macOS", "ทดสอบกับ Mac จริงหนึ่งเครื่อง (Intel) ต้อง build เอง"],
+    linux: ["Linux", "ผ่านการทดสอบอัตโนมัติเท่านั้น ต้อง build เอง"],
     android: ["Android", "ทดสอบบน emulator เท่านั้น ต้อง build เอง"],
     ios: ["iOS", "รุ่นนี้ยังไม่เคยเปิดบน iPhone ต้อง build เอง"],
   } as Record<Os, [string, string]>,
@@ -153,7 +153,7 @@ const en: Text = {
   goDownload: "Download for Windows",
   goInstall: "Read how to install",
   betaTitle: "This is still a beta",
-  beta: "Pastevia works on Windows 11, but it has not been tested between two physical computers on a real network yet. If you have two, trying it helps a lot.",
+  beta: "Pastevia has been tested between a real Windows PC and a real Mac over Wi-Fi, but not between two real Windows PCs yet. If you have two, trying it helps a lot.",
   betaLink: "See how to help test",
   stepsTitle: "Pair once, then send",
   steps: [
@@ -197,11 +197,8 @@ const en: Text = {
   webStatus: "Text only, and you run the relay",
   os: {
     windows: ["Windows 11", "Has an installer"],
-    macos: ["macOS", "Never opened on a real Mac. Build it yourself"],
-    linux: [
-      "Linux",
-      "The packaged app has never been paired. Build it yourself",
-    ],
+    macos: ["macOS", "Tested on one real Mac (Intel). Build it yourself"],
+    linux: ["Linux", "Passed automated tests only. Build it yourself"],
     android: ["Android", "Tested on an emulator only. Build it yourself"],
     ios: [
       "iOS",
