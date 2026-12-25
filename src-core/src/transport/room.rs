@@ -69,7 +69,6 @@ pub(crate) async fn pair_web_within(
             fingerprint: peer,
             name: browser,
             kind: Kind::Web,
-            origin: crate::transport::Origin::Lan,
         };
         peers.add_pending(paired.clone()).map_err(store)?;
         let mut pending = PendingPin {
@@ -191,7 +190,6 @@ pub(crate) mod tests {
                 fingerprint: a.id.fingerprint(),
                 name: "browser".into(),
                 kind: Kind::Web,
-                origin: crate::transport::Origin::Lan,
             }
         );
         assert!(b.peers.contains(&a.id.fingerprint()));

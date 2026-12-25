@@ -300,7 +300,6 @@ mod tests {
                     fingerprint: id.fingerprint(),
                     name: format!("PC-{n}"),
                     kind: crate::transport::Kind::App,
-                    origin: crate::transport::Origin::Lan,
                 })
                 .unwrap();
         }
@@ -456,7 +455,6 @@ mod tests {
                 fingerprint: web.fingerprint(),
                 name: "browser".into(),
                 kind: crate::transport::Kind::Web,
-                origin: crate::transport::Origin::Lan,
             })
             .unwrap();
         let last = LastGood::default();

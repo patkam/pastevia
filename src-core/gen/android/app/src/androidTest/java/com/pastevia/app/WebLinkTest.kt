@@ -11,7 +11,7 @@ import org.junit.runner.RunWith
 class WebLinkTest {
     @Test
     fun https_link_opens_in_a_browser() {
-        val url = "https://account.example.com/v1/login/abcdefghijklmnop/go"
+        val url = "https://github.com/patkam/pastevia/releases/tag/v1.0.0"
         val intent = WebLink.intent(url)!!
         assertEquals(Intent.ACTION_VIEW, intent.action)
         assertEquals(setOf(Intent.CATEGORY_BROWSABLE), intent.categories)

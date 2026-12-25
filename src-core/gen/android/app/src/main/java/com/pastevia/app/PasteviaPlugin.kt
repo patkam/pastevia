@@ -122,17 +122,6 @@ class PasteviaPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Command
-    fun restart(invoke: Invoke) {
-        try {
-            val launch = activity.packageManager.getLaunchIntentForPackage(activity.packageName)!!
-            activity.startActivity(Intent.makeRestartActivityTask(launch.component))
-            Runtime.getRuntime().exit(0)
-        } catch (e: Exception) {
-            invoke.reject("unavailable")
-        }
-    }
-
-    @Command
     fun loadSecret(invoke: Invoke) {
         try {
             val secret = secrets.load()

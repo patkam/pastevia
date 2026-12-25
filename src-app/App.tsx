@@ -11,7 +11,6 @@ import {
 import { Button } from "@/components/ui/button";
 import { Logo } from "@/components/ui/logo";
 import { Card, PageHeader, Panel } from "@/components/ui/panel";
-import { AccountSetting, type AccountStatus } from "./AccountSetting";
 import { FileList, HistorySetting, ImageList, IncomingList } from "./Incoming";
 import {
   explain,
@@ -63,9 +62,7 @@ function App({
   const [name, setName] = useState("");
   const [view, setView] = useState<View>("send");
   const [shared, setShared] = useState(false);
-  const [ownRelay, setOwnRelay] = useState(false);
-  const [account, setAccount] = useState<AccountStatus | null>(null);
-  const relayOn = ownRelay || account?.relay === true;
+  const [relayOn, setRelayOn] = useState(false);
   const [theme, setTheme] = useTheme();
   const pairing = usePairing();
 
@@ -84,7 +81,7 @@ function App({
 
   useEffect(() => {
     invoke<unknown>("relay_config").then(
-      (r) => setOwnRelay(r != null),
+      (r) => setRelayOn(r != null),
       () => {},
     );
   }, []);
@@ -109,18 +106,8 @@ function App({
     [],
   );
 
-  const loadAccount = useCallback(
-    () =>
-      invoke<AccountStatus | null>("account_status").then(
-        (s) => setAccount(s ?? null),
-        () => {},
-      ),
-    [],
-  );
-
   const refresh = useCallback(() => {
     loadAuto();
-    loadAccount();
     invoke<string>("take_shared").then(
       (t) => {
         if (!t) return;
@@ -138,7 +125,7 @@ function App({
       },
     );
     return invoke<Device[]>("list_devices").then(setDevices, () => {});
-  }, [loadAuto, loadAccount]);
+  }, [loadAuto]);
 
   useEffect(() => {
     refresh();
@@ -573,10 +560,7 @@ function App({
                   </div>
                   <div className="flex flex-col gap-3.5">
                     <HistorySetting />
-                    {account && account.state !== "off" && (
-                      <AccountSetting status={account} reload={loadAccount} />
-                    )}
-                    <RelaySetting onChange={setOwnRelay} />
+                    <RelaySetting onChange={setRelayOn} />
                   </div>
                 </div>
               </>
