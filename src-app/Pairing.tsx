@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { cn } from "cn";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { CardDescription } from "@/components/ui/card";
 import { Panel } from "@/components/ui/panel";
 import { useFocusReturn } from "./focus";
 import { explain, type Problem, useMessages } from "./i18n";
@@ -146,7 +147,7 @@ function QrCode({ image }: { image: QrImage }) {
       role="img"
       aria-label={m.qrLabel}
       viewBox={`0 0 ${full} ${full}`}
-      className="size-48 self-start rounded-md border"
+      className="size-48 rounded-md border"
       shapeRendering="crispEdges"
     >
       <rect width={full} height={full} fill="#fff" />
@@ -215,6 +216,7 @@ export function PairingPanel({
           </Button>
         </>
       }
+      className="boxed:max-h-[70%] boxed:shrink-0"
     >
       {status.state === "idle" && !pairing.unavailable && !pairing.error && (
         <p className="text-sm text-muted-foreground">{m.pairHint}</p>
@@ -266,9 +268,11 @@ export function PairingPanel({
         </div>
       )}
       {status.state === "waiting" && pairing.qr && (
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center gap-4">
           <QrCode image={pairing.qr} />
-          <p className="text-sm text-muted-foreground">{m.qrHint}</p>
+          <CardDescription className="flex-1 basis-32">
+            {m.qrHint}
+          </CardDescription>
         </div>
       )}
       {status.state === "approve" && (
@@ -329,6 +333,7 @@ function PairedRows({
   paused,
   action,
   empty,
+  className,
   buttons,
 }: {
   pairing: Pairing;
@@ -338,11 +343,17 @@ function PairedRows({
   paused: Set<string>;
   action?: ReactNode;
   empty?: ReactNode;
+  className?: string;
   buttons: (d: PairedDevice, isOnline: boolean, isPaused: boolean) => ReactNode;
 }) {
   const m = useMessages();
   return (
-    <Panel id="paired-heading" title={m.paired} actions={action}>
+    <Panel
+      id="paired-heading"
+      title={m.paired}
+      actions={action}
+      className={className}
+    >
       {pairing.unavailable ? null : pairing.paired.length === 0 ? (
         <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
           <p>{m.noPaired}</p>
@@ -434,6 +445,7 @@ export function PairedList({
       paused={paused}
       action={action}
       empty={empty}
+      className="boxed:max-h-[50%] boxed:shrink-0"
       buttons={(d, reachable) => (
         <>
           <Button
@@ -504,6 +516,7 @@ export function PairedManager({
       viaManual={viaManual}
       viaRelay={viaRelay}
       paused={paused}
+      className="boxed:flex-1"
       buttons={(d, _reachable, isPaused) => (
         <>
           <Button

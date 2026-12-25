@@ -8,7 +8,15 @@ import {
   useState,
 } from "react";
 import { Button } from "@/components/ui/button";
-import { Card, Panel } from "@/components/ui/panel";
+import { Card, CardContent, CardDescription } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  NativeSelect,
+  NativeSelectOption,
+} from "@/components/ui/native-select";
+import { Panel } from "@/components/ui/panel";
+import { Switch } from "@/components/ui/switch";
 import { useFocusReturn } from "./focus";
 import { explain, useMessages } from "./i18n";
 
@@ -159,6 +167,40 @@ export function IncomingList() {
     }
   }
 
+  const notices = (copied !== null ||
+    unavailable ||
+    clearFailed ||
+    itemError !== null ||
+    failed) && (
+    <div className="flex w-full flex-col gap-1">
+      {copied !== null && (
+        <p role="status" className="text-sm">
+          {m.copied}
+        </p>
+      )}
+      {unavailable && (
+        <p role="alert" className="text-sm text-destructive">
+          {m.incomingUnavailable}
+        </p>
+      )}
+      {clearFailed && (
+        <p role="alert" className="text-sm text-destructive">
+          {m.clearFailed}
+        </p>
+      )}
+      {itemError !== null && (
+        <p role="alert" className="text-sm text-destructive">
+          {explain(m, { code: itemError, fallback: "itemFailed" })}
+        </p>
+      )}
+      {failed && (
+        <p role="alert" className="text-sm text-destructive">
+          {m.clipboardUnavailable}
+        </p>
+      )}
+    </div>
+  );
+
   return (
     <Panel
       id="incoming-heading"
@@ -170,17 +212,20 @@ export function IncomingList() {
           </Button>
         )
       }
+      toolbar={
+        items.length > 0 && (
+          <Input
+            type="search"
+            aria-label={m.searchIncoming}
+            placeholder={m.searchIncoming}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        )
+      }
+      footer={notices}
+      className="boxed:min-h-[44%] boxed:flex-1"
     >
-      {items.length > 0 && (
-        <input
-          type="search"
-          aria-label={m.searchIncoming}
-          placeholder={m.searchIncoming}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          className="text-sm"
-        />
-      )}
       {items.length === 0 ? (
         <p className="text-sm text-muted-foreground">{m.noIncoming}</p>
       ) : shown.length === 0 ? (
@@ -235,31 +280,6 @@ export function IncomingList() {
             </li>
           ))}
         </ul>
-      )}
-      {copied !== null && (
-        <p role="status" className="text-sm">
-          {m.copied}
-        </p>
-      )}
-      {unavailable && (
-        <p role="alert" className="text-sm text-destructive">
-          {m.incomingUnavailable}
-        </p>
-      )}
-      {clearFailed && (
-        <p role="alert" className="text-sm text-destructive">
-          {m.clearFailed}
-        </p>
-      )}
-      {itemError !== null && (
-        <p role="alert" className="text-sm text-destructive">
-          {explain(m, { code: itemError, fallback: "itemFailed" })}
-        </p>
-      )}
-      {failed && (
-        <p role="alert" className="text-sm text-destructive">
-          {m.clipboardUnavailable}
-        </p>
       )}
     </Panel>
   );
@@ -326,8 +346,28 @@ export function ImageList() {
   }
 
   if (items.length === 0) return null;
+  const notices = (copied || error !== null) && (
+    <div className="flex w-full flex-col gap-1">
+      {copied && (
+        <p role="status" className="text-sm">
+          {m.copied}
+        </p>
+      )}
+      {error !== null && (
+        <p role="alert" className="text-sm text-destructive">
+          {explain(m, { code: error, fallback: "itemFailed" })}
+        </p>
+      )}
+    </div>
+  );
+
   return (
-    <Panel id="images-heading" title={m.images}>
+    <Panel
+      id="images-heading"
+      title={m.images}
+      footer={notices}
+      className="boxed:min-h-24"
+    >
       <ul className="-my-3 flex flex-col divide-y divide-hairline">
         {items.map((img) => (
           <li key={img.id} className="flex items-start gap-1 py-3">
@@ -361,16 +401,6 @@ export function ImageList() {
           </li>
         ))}
       </ul>
-      {copied && (
-        <p role="status" className="text-sm">
-          {m.copied}
-        </p>
-      )}
-      {error !== null && (
-        <p role="alert" className="text-sm text-destructive">
-          {explain(m, { code: error, fallback: "itemFailed" })}
-        </p>
-      )}
     </Panel>
   );
 }
@@ -411,8 +441,28 @@ export function FileList() {
   }
 
   if (items.length === 0 && !saved && error === null) return null;
+  const notices = (saved || error !== null) && (
+    <div className="flex w-full flex-col gap-1">
+      {saved && (
+        <p role="status" className="text-sm">
+          {m.savedFile(saved)}
+        </p>
+      )}
+      {error !== null && (
+        <p role="alert" className="text-sm text-destructive">
+          {explain(m, { code: error, fallback: "itemFailed" })}
+        </p>
+      )}
+    </div>
+  );
+
   return (
-    <Panel id="files-heading" title={m.files}>
+    <Panel
+      id="files-heading"
+      title={m.files}
+      footer={notices}
+      className="boxed:max-h-[24%] boxed:shrink-0"
+    >
       {items.length > 0 && (
         <ul className="-my-3 flex flex-col divide-y divide-hairline">
           {items.map((file) => (
@@ -445,16 +495,6 @@ export function FileList() {
             </li>
           ))}
         </ul>
-      )}
-      {saved && (
-        <p role="status" className="text-sm">
-          {m.savedFile(saved)}
-        </p>
-      )}
-      {error !== null && (
-        <p role="alert" className="text-sm text-destructive">
-          {explain(m, { code: error, fallback: "itemFailed" })}
-        </p>
       )}
     </Panel>
   );
@@ -492,36 +532,35 @@ export function HistorySetting() {
   }
 
   return (
-    <Card className="flex flex-col gap-2.5">
-      <label className="flex cursor-pointer flex-row-reverse items-center justify-between gap-4 text-sm font-semibold">
-        <input
-          type="checkbox"
-          aria-describedby="history-hint"
-          checked={on}
-          onChange={(e) => toggle(e.target.checked)}
-        />
-        {m.keepHistory}
-      </label>
-      <p id="history-hint" className="text-sm text-muted-foreground">
-        {m.keepHistoryHint}
-      </p>
-      <label className="flex items-center gap-2 text-sm">
-        {m.historyDays}
-        <select
-          value={days}
-          disabled={!on}
-          onChange={(e) => choose(Number(e.target.value))}
-        >
-          <option value={1}>{m.days1}</option>
-          <option value={7}>{m.days7}</option>
-          <option value={30}>{m.days30}</option>
-        </select>
-      </label>
-      {error !== null && (
-        <p role="alert" className="text-sm text-destructive">
-          {explain(m, { code: error, fallback: "historyFailed" })}
-        </p>
-      )}
+    <Card>
+      <CardContent className="gap-2.5">
+        <Label className="cursor-pointer flex-row-reverse justify-between gap-4 font-semibold">
+          <Switch
+            aria-describedby="history-hint"
+            checked={on}
+            onCheckedChange={(next) => toggle(next)}
+          />
+          {m.keepHistory}
+        </Label>
+        <CardDescription id="history-hint">{m.keepHistoryHint}</CardDescription>
+        <Label>
+          {m.historyDays}
+          <NativeSelect
+            value={days}
+            disabled={!on}
+            onChange={(e) => choose(Number(e.target.value))}
+          >
+            <NativeSelectOption value={1}>{m.days1}</NativeSelectOption>
+            <NativeSelectOption value={7}>{m.days7}</NativeSelectOption>
+            <NativeSelectOption value={30}>{m.days30}</NativeSelectOption>
+          </NativeSelect>
+        </Label>
+        {error !== null && (
+          <p role="alert" className="text-sm text-destructive">
+            {explain(m, { code: error, fallback: "historyFailed" })}
+          </p>
+        )}
+      </CardContent>
     </Card>
   );
 }

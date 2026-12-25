@@ -1,5 +1,20 @@
 import { useEffect, useRef, useState } from "react";
+import { Button } from "../src-app/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "../src-app/components/ui/card";
+import { Input } from "../src-app/components/ui/input";
+import { Label } from "../src-app/components/ui/label";
 import { Logo } from "../src-app/components/ui/logo";
+import {
+  NativeSelect,
+  NativeSelectOption,
+} from "../src-app/components/ui/native-select";
+import { Textarea } from "../src-app/components/ui/textarea";
 import { readClipboard, writeClipboard } from "./clipboard";
 import { errorText, pickLang, strings } from "./i18n";
 import { holdLock } from "./lock";
@@ -11,13 +26,6 @@ const MAX_TEXT_BYTES = 64 * 1024;
 
 type Ctx = { wasm: Wasm; store: Store; identity: Uint8Array };
 type Session = { client: ClientApi; relay: Relay };
-const QUIET =
-  "rounded-md border border-control bg-surface px-3 py-1 text-sm font-medium outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40 pointer-coarse:min-h-11";
-const MAIN =
-  "rounded-md border border-primary-hover bg-primary px-3 py-1 text-sm font-medium text-primary-foreground outline-none hover:bg-primary-hover focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40 pointer-coarse:min-h-11";
-
-const CARD = "flex flex-col gap-3 rounded-md border bg-surface p-3.5";
-
 type Item = { key: number; from: string; text: string; at: string };
 
 function Received({ item, labels }: { item: Item; labels: typeof strings.en }) {
@@ -41,19 +49,19 @@ function Received({ item, labels }: { item: Item; labels: typeof strings.en }) {
           item.text
         )}
       </span>
-      <button
-        type="button"
-        className={`self-start ${QUIET}`}
+      <Button
+        variant="outline"
+        className="self-start"
         onClick={async () =>
           setState((await writeClipboard(item.text)) ? "copied" : "manual")
         }
       >
         {labels.copy}
-      </button>
+      </Button>
       {state === "copied" && <span>{labels.copied}</span>}
       {state === "manual" && (
         <>
-          <textarea ref={manual} readOnly value={item.text} />
+          <Textarea ref={manual} readOnly value={item.text} />
           <span>{labels.pressCopy}</span>
         </>
       )}
@@ -215,126 +223,148 @@ export default function App() {
       </header>
 
       {pins.length > 0 && (
-        <section className={CARD}>
-          <label className="flex items-center gap-3 text-sm">
-            {t.sendTo}
-            <select
-              value={to}
-              onChange={(e) => setTarget(e.target.value)}
-              className="min-w-0 flex-1"
+        <>
+          <Card>
+            <CardContent>
+              <Label className="gap-3">
+                {t.sendTo}
+                <NativeSelect
+                  value={to}
+                  onChange={(e) => setTarget(e.target.value)}
+                  className="min-w-0 flex-1"
+                >
+                  {pins.map((p) => (
+                    <NativeSelectOption key={p.id} value={p.id}>
+                      {p.name}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </Label>
+              <Button
+                onClick={async () => {
+                  const text = await readClipboard();
+                  if (text === undefined) {
+                    box.current?.focus();
+                    setStatus(t.clipboardDenied);
+                    return;
+                  }
+                  await send(s, to, text);
+                }}
+              >
+                {t.pasteSend}
+              </Button>
+              <Textarea
+                ref={box}
+                aria-label={t.typeHere}
+                placeholder={t.typeHere}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                className="min-h-32"
+              />
+              <Button
+                variant="outline"
+                className="self-start"
+                onClick={() => send(s, to, draft)}
+              >
+                {t.send}
+              </Button>
+              {status && <p role="status">{status}</p>}
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader>
+              <CardTitle>{t.received}</CardTitle>
+            </CardHeader>
+            <CardContent
+              className="max-h-[60dvh] overflow-y-auto"
+              tabIndex={0}
+              role="region"
+              aria-label={t.received}
             >
-              {pins.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <button
-            type="button"
-            className={MAIN}
-            onClick={async () => {
-              const text = await readClipboard();
-              if (text === undefined) {
-                box.current?.focus();
-                setStatus(t.clipboardDenied);
-                return;
-              }
-              await send(s, to, text);
-            }}
-          >
-            {t.pasteSend}
-          </button>
-          <textarea
-            ref={box}
-            aria-label={t.typeHere}
-            placeholder={t.typeHere}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            className="min-h-32 px-3 py-2.5 text-base leading-relaxed"
-          />
-          <button
-            type="button"
-            className={`self-start ${QUIET}`}
-            onClick={() => send(s, to, draft)}
-          >
-            {t.send}
-          </button>
-          {status && <p role="status">{status}</p>}
-          <h2 className="mt-2 border-t pt-4">{t.received}</h2>
-          <ul className="flex flex-col gap-4">
-            {items.map((item) => (
-              <Received key={item.key} item={item} labels={t} />
-            ))}
-          </ul>
-        </section>
+              <ul className="flex flex-col gap-4">
+                {items.map((item) => (
+                  <Received key={item.key} item={item} labels={t} />
+                ))}
+              </ul>
+            </CardContent>
+          </Card>
+        </>
       )}
 
-      <section className={CARD}>
-        <h2>{t.pairTitle}</h2>
-        {pins.length === 0 && (
-          <>
-            <p>{t.yourId}</p>
-            <code className="break-all">{deviceId}</code>
-            <p>{t.allowHint}</p>
-          </>
-        )}
-        <p className="text-sm text-muted-foreground">{t.pairHint}</p>
-        <label className="flex flex-col gap-1 text-sm">
-          {t.pairingCode}
-          <input
-            value={code}
-            onChange={(e) => setCode(e.target.value)}
-            autoComplete="off"
-            spellCheck={false}
-            autoCapitalize="off"
-            autoCorrect="off"
-            className="font-mono text-base"
-          />
-        </label>
-        <button
-          type="button"
-          disabled={pairing || !connected}
-          className={`self-start ${QUIET}`}
-          onClick={() => pair(c, s)}
-        >
-          {t.pair}
-        </button>
-        {pairNote && (
-          <p role="alert" className="flex gap-2">
-            <span>{pairNote}</span>
-            <button
-              type="button"
-              className="underline"
-              onClick={() => setPairNote("")}
-            >
-              {t.dismiss}
-            </button>
-          </p>
-        )}
-      </section>
+      <Card>
+        <CardHeader>
+          <CardTitle>{t.pairTitle}</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {pins.length === 0 && (
+            <>
+              <p>{t.yourId}</p>
+              <code className="break-all">{deviceId}</code>
+              <p>{t.allowHint}</p>
+            </>
+          )}
+          <CardDescription>{t.pairHint}</CardDescription>
+          <Label className="flex-col items-start gap-1">
+            {t.pairingCode}
+            <Input
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+              autoCapitalize="off"
+              autoCorrect="off"
+              className="font-mono"
+            />
+          </Label>
+          <Button
+            disabled={pairing || !connected}
+            variant="outline"
+            className="self-start"
+            onClick={() => pair(c, s)}
+          >
+            {t.pair}
+          </Button>
+          {pairNote && (
+            <p role="alert" className="flex gap-2">
+              <span>{pairNote}</span>
+              <Button
+                variant="link"
+                size="sm"
+                className="px-0"
+                onClick={() => setPairNote("")}
+              >
+                {t.dismiss}
+              </Button>
+            </p>
+          )}
+        </CardContent>
+      </Card>
 
-      <section className={CARD}>
-        <h2>{t.devices}</h2>
-        <ul>
-          {pins.map((p) => (
-            <li key={p.id}>{p.name}</li>
-          ))}
-        </ul>
-        {pins.length > 0 && (
-          <p className="text-sm text-muted-foreground">
-            {t.yourId}: <code className="break-all">{deviceId}</code>
-          </p>
-        )}
-        <p className="text-sm text-muted-foreground">{t.risk}</p>
-        <button
-          type="button"
-          className={`self-start ${QUIET}`}
-          onClick={() => forget(c)}
-        >
-          {t.forget}
-        </button>
-      </section>
+      <Card>
+        <CardHeader>
+          <CardTitle>{t.devices}</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <ul>
+            {pins.map((p) => (
+              <li key={p.id}>{p.name}</li>
+            ))}
+          </ul>
+          {pins.length > 0 && (
+            <p className="text-sm text-muted-foreground">
+              {t.yourId}: <code className="break-all">{deviceId}</code>
+            </p>
+          )}
+          <CardDescription>{t.risk}</CardDescription>
+          <Button
+            variant="outline"
+            className="self-start"
+            onClick={() => forget(c)}
+          >
+            {t.forget}
+          </Button>
+        </CardContent>
+      </Card>
     </main>
   );
 }

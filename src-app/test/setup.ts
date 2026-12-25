@@ -10,3 +10,5 @@ globalThis.ResizeObserver = class {
   unobserve() {}
   disconnect() {}
 };
+
+if (typeof Element !== "undefined") Element.prototype.getAnimations = () => [];

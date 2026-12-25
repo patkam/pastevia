@@ -9,8 +9,20 @@ import {
   useState,
 } from "react";
 import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Logo } from "@/components/ui/logo";
-import { Card, PageHeader, Panel } from "@/components/ui/panel";
+import { PageHeader, Panel } from "@/components/ui/panel";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { AccountSetting, type AccountStatus } from "./AccountSetting";
 import { FileList, HistorySetting, ImageList, IncomingList } from "./Incoming";
 import {
@@ -309,7 +321,7 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
 
   return (
     <MessagesContext.Provider value={m}>
-      <main className="flex min-h-dvh flex-col sm:h-dvh">
+      <main className="relative flex h-dvh flex-col overflow-hidden">
         <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
           <header className="flex shrink-0 flex-col gap-3 border-b bg-sidebar px-2 py-3 sm:w-48 sm:overflow-y-auto sm:border-r sm:border-b-0">
             <div className="flex items-center gap-2.5 px-2">
@@ -328,25 +340,25 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
             </nav>
           </header>
 
-          <div className="flex min-w-0 flex-1 flex-col gap-3.5 px-3 pt-3 pb-6 sm:overflow-y-auto sm:px-4.5">
+          <div className="flex min-w-0 flex-1 flex-col gap-3.5 overflow-y-auto px-3 pt-3 pb-5 sm:px-4.5 boxed:overflow-hidden">
             {view === "send" && (
               <>
                 <PageHeader title={m.tabSend} />
-                <div className="grid grid-cols-1 items-start gap-3.5 min-[900px]:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-                  <div className="flex flex-col gap-3.5">
-                    <div className="flex flex-col rounded-md border bg-surface focus-within:border-ring focus-within:ring-1 focus-within:ring-ring">
-                      <label htmlFor="clip-text" className="sr-only">
+                <div className="grid grid-cols-1 gap-3.5 boxed:min-h-0 boxed:flex-1 boxed:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] boxed:grid-rows-[minmax(0,1fr)]">
+                  <div className="flex min-w-0 flex-col gap-3.5 boxed:min-h-0">
+                    <Card className="focus-within:border-ring focus-within:ring-1 focus-within:ring-ring boxed:min-h-0 boxed:flex-1">
+                      <Label htmlFor="clip-text" className="sr-only">
                         {m.text}
-                      </label>
-                      <textarea
+                      </Label>
+                      <Textarea
                         ref={textBox}
                         id="clip-text"
-                        className="min-h-[max(13rem,38vh)] resize-y border-transparent bg-transparent px-3.5 py-3 text-base leading-relaxed focus-visible:border-transparent focus-visible:ring-0"
+                        className="min-h-52 resize-none rounded-none border-0 bg-transparent px-3.5 py-3 focus-visible:ring-0 boxed:min-h-0 boxed:flex-1"
                         placeholder={m.textHint}
                         value={text}
                         onChange={(e) => setText(e.target.value)}
                       />
-                      <div className="flex flex-wrap items-center gap-2 border-t px-3.5 py-2.5">
+                      <CardFooter>
                         <Button onClick={paste}>{m.paste}</Button>
                         <Button
                           variant="outline"
@@ -366,8 +378,8 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
                             <p className="text-muted-foreground">{m.noText}</p>
                           )}
                         </div>
-                      </div>
-                    </div>
+                      </CardFooter>
+                    </Card>
 
                     <PairedList
                       pairing={pairing}
@@ -392,19 +404,18 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
                         </Button>
                       }
                       action={
-                        <label className="flex cursor-pointer items-center gap-2.5 text-sm pointer-coarse:min-h-11">
-                          <input
-                            type="checkbox"
+                        <Label className="cursor-pointer gap-2.5 pointer-coarse:min-h-11">
+                          <Switch
                             checked={autoOn}
-                            onChange={(e) => toggleAuto(e.target.checked)}
+                            onCheckedChange={(on) => toggleAuto(on)}
                           />
                           {autoSend ? "Auto Sync" : m.autoReceiveOnly}
-                        </label>
+                        </Label>
                       }
                     />
                   </div>
 
-                  <div className="flex flex-col gap-3.5">
+                  <div className="flex min-w-0 flex-col gap-3.5 boxed:min-h-0">
                     <FileList />
                     <ImageList />
                     <IncomingList />
@@ -416,8 +427,8 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
             {view === "devices" && (
               <>
                 <PageHeader title={m.tabDevices}>{feedback}</PageHeader>
-                <div className="grid grid-cols-1 items-start gap-3.5 min-[900px]:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-                  <div className="flex flex-col gap-3.5">
+                <div className="grid grid-cols-1 gap-3.5 boxed:min-h-0 boxed:flex-1 boxed:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] boxed:grid-rows-[minmax(0,1fr)]">
+                  <div className="flex min-w-0 flex-col gap-3.5 boxed:min-h-0">
                     <PairingPanel
                       pairing={pairing}
                       offerAuto={autoOn ? undefined : () => toggleAuto(true)}
@@ -434,7 +445,31 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
                     />
                   </div>
 
-                  <Panel id="devices-heading" title={m.devices}>
+                  <Panel
+                    id="devices-heading"
+                    title={m.devices}
+                    footer={
+                      <div className="flex w-full gap-2">
+                        <Label htmlFor="device-addr" className="sr-only">
+                          {m.address}
+                        </Label>
+                        <Input
+                          id="device-addr"
+                          className="flex-1 tabular-nums"
+                          placeholder={m.address}
+                          value={addr}
+                          onChange={(e) => setAddr(e.target.value)}
+                        />
+                        <Button
+                          variant="outline"
+                          onClick={add}
+                          disabled={!addr.trim()}
+                        >
+                          {m.add}
+                        </Button>
+                      </div>
+                    }
+                  >
                     {devices.length === 0 ? (
                       <p className="text-sm text-muted-foreground">
                         {m.noDevices}
@@ -477,25 +512,6 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
                         ))}
                       </ul>
                     )}
-                    <div className="flex gap-2">
-                      <label htmlFor="device-addr" className="sr-only">
-                        {m.address}
-                      </label>
-                      <input
-                        id="device-addr"
-                        className="h-8 min-w-0 flex-1 text-sm tabular-nums"
-                        placeholder={m.address}
-                        value={addr}
-                        onChange={(e) => setAddr(e.target.value)}
-                      />
-                      <Button
-                        variant="outline"
-                        onClick={add}
-                        disabled={!addr.trim()}
-                      >
-                        {m.add}
-                      </Button>
-                    </div>
                   </Panel>
                 </div>
               </>
@@ -504,73 +520,76 @@ function App({ autoSend = __AUTO_SEND__ }: { autoSend?: boolean }) {
             {view === "settings" && (
               <>
                 <PageHeader title={m.settings}>{feedback}</PageHeader>
-                <div className="grid grid-cols-1 items-start gap-3.5 min-[900px]:grid-cols-2">
-                  <div className="flex flex-col gap-3.5">
-                    <Card className="flex flex-col gap-2">
-                      <label
-                        htmlFor="device-name"
-                        className="text-sm font-semibold"
-                      >
-                        {m.deviceName}
-                      </label>
-                      <p
-                        id="device-name-hint"
-                        className="text-sm text-muted-foreground"
-                      >
-                        {m.settingsHint}
-                      </p>
-                      <div className="flex gap-2">
-                        <input
-                          id="device-name"
-                          aria-describedby="device-name-hint"
-                          className="h-8 min-w-0 flex-1"
-                          value={name}
-                          onChange={(e) => setName(e.target.value)}
-                        />
-                        <Button variant="outline" onClick={saveName}>
-                          {m.saveName}
-                        </Button>
-                      </div>
-                    </Card>
-                    <Card className="flex flex-col gap-3">
-                      <Segmented
-                        title={m.language}
-                        options={Object.keys(LANG_NAMES) as Lang[]}
-                        value={lang}
-                        label={(l) => LANG_NAMES[l]}
-                        lang={(l) => l}
-                        onChange={chooseLang}
-                      />
-                      <Segmented
-                        title={m.theme}
-                        options={THEMES}
-                        value={theme}
-                        label={(t) => m.themes[t]}
-                        onChange={setTheme}
-                      />
-                    </Card>
-                    <Panel id="about-heading" title={m.about}>
-                      <p className="text-sm text-muted-foreground">
-                        {m.aboutNote}
-                      </p>
-                      <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1 text-sm">
-                        <dt className="text-muted-foreground">{m.version}</dt>
-                        <dd className="tabular-nums">{__APP_VERSION__}</dd>
-                        <dt className="text-muted-foreground">{m.ports}</dt>
-                        <dd className="tabular-nums">
-                          47321 {m.portText} · 47322 {m.portPair}
-                        </dd>
-                      </dl>
-                    </Panel>
+                <ScrollArea className="-mr-3 boxed:flex-1">
+                  <div className="grid grid-cols-1 items-start gap-3.5 pr-3 boxed:grid-cols-2">
+                    <div className="flex flex-col gap-3.5">
+                      <Card>
+                        <CardContent className="gap-2">
+                          <Label
+                            htmlFor="device-name"
+                            className="font-semibold"
+                          >
+                            {m.deviceName}
+                          </Label>
+                          <CardDescription id="device-name-hint">
+                            {m.settingsHint}
+                          </CardDescription>
+                          <div className="flex gap-2">
+                            <Input
+                              id="device-name"
+                              aria-describedby="device-name-hint"
+                              className="flex-1"
+                              value={name}
+                              onChange={(e) => setName(e.target.value)}
+                            />
+                            <Button variant="outline" onClick={saveName}>
+                              {m.saveName}
+                            </Button>
+                          </div>
+                        </CardContent>
+                      </Card>
+                      <Card>
+                        <CardContent>
+                          <Segmented
+                            title={m.language}
+                            options={Object.keys(LANG_NAMES) as Lang[]}
+                            value={lang}
+                            label={(l) => LANG_NAMES[l]}
+                            lang={(l) => l}
+                            onChange={chooseLang}
+                          />
+                          <Segmented
+                            title={m.theme}
+                            options={THEMES}
+                            value={theme}
+                            label={(t) => m.themes[t]}
+                            onChange={setTheme}
+                          />
+                        </CardContent>
+                      </Card>
+                      <Panel id="about-heading" title={m.about}>
+                        <p className="text-sm text-muted-foreground">
+                          {m.aboutNote}
+                        </p>
+                        <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1 text-sm">
+                          <dt className="text-muted-foreground">{m.version}</dt>
+                          <dd className="tabular-nums">{__APP_VERSION__}</dd>
+                          <dt className="text-muted-foreground">{m.ports}</dt>
+                          <dd className="tabular-nums">
+                            47321 {m.portText} · 47322 {m.portPair}
+                          </dd>
+                        </dl>
+                      </Panel>
+                    </div>
+                    <div className="flex flex-col gap-3.5">
+                      <HistorySetting />
+                      {account && account.state !== "off" && (
+                        <AccountSetting status={account} reload={loadAccount} />
+                      )}
+                      <RelaySetting onChange={setOwnRelay} />
+                    </div>
                   </div>
-                  <div className="flex flex-col gap-3.5">
-                    <HistorySetting />
-                    {account && account.state !== "off" && (
-                      <AccountSetting status={account} reload={loadAccount} />
-                    )}
-                    <RelaySetting onChange={setOwnRelay} />
-                  </div>
-                </div>
+                </ScrollArea>
               </>
             )}
           </div>
@@ -616,29 +635,22 @@ function Segmented<T extends string>({
 }) {
   const id = useId();
   return (
-    <fieldset
-      aria-labelledby={id}
-      className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5"
-    >
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
       <span id={id} className="text-sm font-semibold">
         {title}
       </span>
-      <div className="flex gap-0.5 rounded-md bg-track p-[3px]">
+      <ToggleGroup<T>
+        aria-labelledby={id}
+        value={[value]}
+        onValueChange={([next]) => next && onChange(next)}
+      >
         {options.map((o) => (
-          <Button
-            key={o}
-            lang={lang?.(o)}
-            variant="ghost"
-            size="sm"
-            className="rounded-xs font-normal aria-pressed:border-control aria-pressed:bg-surface aria-pressed:font-semibold aria-pressed:text-foreground"
-            aria-pressed={o === value}
-            onClick={() => o !== value && onChange(o)}
-          >
+          <ToggleGroupItem key={o} value={o} lang={lang?.(o)}>
             {label(o)}
-          </Button>
+          </ToggleGroupItem>
         ))}
-      </div>
-    </fieldset>
+      </ToggleGroup>
+    </div>
   );
 }
 

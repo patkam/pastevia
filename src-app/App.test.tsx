@@ -1156,7 +1156,7 @@ describe("received history", () => {
     expect(screen.getByText("a")).toBeInTheDocument();
   });
 
-  const keep = () => screen.getByRole("checkbox", { name: "เก็บข้อความที่ได้รับ" });
+  const keep = () => screen.getByRole("switch", { name: "เก็บข้อความที่ได้รับ" });
   const days = () => screen.getByRole("combobox", { name: "เก็บไว้" });
 
   it("turns history off from settings", async () => {
@@ -1287,7 +1287,7 @@ it("blocks a second send while one is running", async () => {
 });
 
 describe("auto sync", () => {
-  const box = () => screen.getByRole("checkbox", { name: "Auto Sync" });
+  const box = () => screen.getByRole("switch", { name: "Auto Sync" });
 
   it("starts off", async () => {
     render(<App />);
@@ -1469,7 +1469,7 @@ describe("clipboard sync on open", () => {
     handlers.auto_sync_state = () => ({ on: true, paused: [] });
     handlers.sync_clipboard_now = () => undefined;
     render(<App autoSend={false} />);
-    const box = await screen.findByRole("checkbox", {
+    const box = await screen.findByRole("switch", {
       name: "Auto Sync (รับอย่างเดียว)",
     });
     await waitFor(() => expect(box).toBeChecked());
@@ -1514,7 +1514,7 @@ it("follows Auto Sync changes made from the tray", async () => {
   try {
     render(<App />);
     await act(async () => {});
-    const box = screen.getByRole("checkbox", { name: "Auto Sync" });
+    const box = screen.getByRole("switch", { name: "Auto Sync" });
     expect(box).not.toBeChecked();
     handlers.auto_sync_state = () => ({ on: true, paused: [] });
     await act(async () => vi.advanceTimersByTime(2000));

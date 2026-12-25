@@ -1,7 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/panel";
+import { CardDescription } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Panel } from "@/components/ui/panel";
 import { explain, useMessages } from "./i18n";
 
 type Relay = { addr: string; pin: string };
@@ -41,47 +44,40 @@ export function RelaySetting({
   }
 
   return (
-    <Card>
-      <fieldset className="flex flex-col gap-2">
-        <legend className="mb-2 text-sm font-semibold">{m.relay}</legend>
-        <p id="relay-hint" className="text-sm text-muted-foreground">
-          {m.relayHint}
+    <Panel id="relay-heading" title={m.relay}>
+      <CardDescription id="relay-hint">{m.relayHint}</CardDescription>
+      <Label className="flex-col items-start gap-1">
+        {m.relayAddr}
+        <Input
+          aria-describedby="relay-hint"
+          value={addr}
+          onChange={(e) => setAddr(e.target.value)}
+        />
+      </Label>
+      <Label className="flex-col items-start gap-1">
+        {m.relayPin}
+        <Input
+          className="font-mono"
+          spellCheck={false}
+          value={pin}
+          onChange={(e) => setPin(e.target.value)}
+        />
+      </Label>
+      <div className="flex gap-2">
+        <Button
+          onClick={() => save(addr.trim() || pin.trim() ? { addr, pin } : null)}
+        >
+          {m.relaySave}
+        </Button>
+        <Button variant="outline" onClick={() => save(null)}>
+          {m.relayClear}
+        </Button>
+      </div>
+      {error !== null && (
+        <p role="alert" className="text-sm text-destructive">
+          {explain(m, { code: error, fallback: "relayFailed" })}
         </p>
-        <label className="flex flex-col gap-1 text-sm">
-          {m.relayAddr}
-          <input
-            aria-describedby="relay-hint"
-            value={addr}
-            onChange={(e) => setAddr(e.target.value)}
-          />
-        </label>
-        <label className="flex flex-col gap-1 text-sm">
-          {m.relayPin}
-          <input
-            className="font-mono"
-            spellCheck={false}
-            value={pin}
-            onChange={(e) => setPin(e.target.value)}
-          />
-        </label>
-        <div className="flex gap-2">
-          <Button
-            onClick={() =>
-              save(addr.trim() || pin.trim() ? { addr, pin } : null)
-            }
-          >
-            {m.relaySave}
-          </Button>
-          <Button variant="outline" onClick={() => save(null)}>
-            {m.relayClear}
-          </Button>
-        </div>
-        {error !== null && (
-          <p role="alert" className="text-sm text-destructive">
-            {explain(m, { code: error, fallback: "relayFailed" })}
-          </p>
-        )}
-      </fieldset>
-    </Card>
+      )}
+    </Panel>
   );
 }
