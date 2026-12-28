@@ -107,6 +107,7 @@ const steps = {
     await press("Add");
     run("pbcopy", [], text);
     await press("Send");
+    await see("1 of 1 devices online");
     await press("Paste from clipboard");
     await press("Send to");
     await see("Sent");

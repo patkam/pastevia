@@ -41,9 +41,11 @@ final class PairUITests: XCTestCase {
         let box = require(pastevia.webViews.textViews.firstMatch)
         box.tap()
         box.typeText("pastevia-test from iPhone")
+        waitUntil(box, "value CONTAINS 'from iPhone'")
         let typed = box.value as? String ?? ""
-        XCTAssertTrue(typed.contains("from iPhone"), typed)
-        buttonStarting("Send to").tap()
+        let send = buttonStarting("Send to")
+        waitUntil(send, "isEnabled == true")
+        send.tap()
         mac("received", typed)
         print("ok iPhone to Mac: \(typed)")
 
@@ -83,6 +85,13 @@ final class PairUITests: XCTestCase {
 
     private func buttonStarting(_ label: String) -> XCUIElement {
         require(pastevia.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch)
+    }
+
+    private func waitUntil(_ element: XCUIElement, _ condition: String) {
+        let met = expectation(for: NSPredicate(format: condition), evaluatedWith: element)
+        if XCTWaiter().wait(for: [met], timeout: 60) != .completed {
+            XCTFail("\(condition)\n\(pastevia.debugDescription)")
+        }
     }
 
     @discardableResult
