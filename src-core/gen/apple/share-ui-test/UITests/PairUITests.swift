@@ -25,6 +25,8 @@ final class PairUITests: XCTestCase {
         require(field)
         field.tap()
         field.typeText(address)
+        closeKeyboard()
+        XCTAssertEqual(field.value as? String, address)
         button("Add").tap()
         button("Pair \(address)").tap()
 
@@ -43,12 +45,7 @@ final class PairUITests: XCTestCase {
         box.typeText("pastevia-test from iPhone")
         waitUntil(box, "value CONTAINS 'from iPhone'")
         let typed = box.value as? String ?? ""
-        let keyboardTip = pastevia.buttons["Continue"].firstMatch
-        if keyboardTip.waitForExistence(timeout: 5) {
-            keyboardTip.tap()
-        }
-        require(pastevia.toolbars.buttons["Done"].firstMatch).tap()
-        XCTAssertTrue(pastevia.keyboards.firstMatch.waitForNonExistence(timeout: 10), pastevia.debugDescription)
+        closeKeyboard()
         let send = buttonStarting("Send to")
         waitUntil(send, "isEnabled == true")
         send.tap()
@@ -91,6 +88,15 @@ final class PairUITests: XCTestCase {
 
     private func buttonStarting(_ label: String) -> XCUIElement {
         require(pastevia.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch)
+    }
+
+    private func closeKeyboard() {
+        let keyboardTip = pastevia.buttons["Continue"].firstMatch
+        if keyboardTip.waitForExistence(timeout: 5) {
+            keyboardTip.tap()
+        }
+        require(pastevia.toolbars.buttons["Done"].firstMatch).tap()
+        XCTAssertTrue(pastevia.keyboards.firstMatch.waitForNonExistence(timeout: 10), pastevia.debugDescription)
     }
 
     private func waitUntil(_ element: XCUIElement, _ condition: String) {
