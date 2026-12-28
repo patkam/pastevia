@@ -3,7 +3,7 @@ set -euo pipefail
 
 apple=src-core/gen/apple
 work=$RUNNER_TEMP/ios
-mkdir -p "$apple/Externals" "$apple/assets"
+mkdir -p "$apple/Externals" "$apple/assets" "$work"
 
 (cd "$apple" && xcodegen generate)
 pnpm tauri ios build --target aarch64-sim --debug --ci

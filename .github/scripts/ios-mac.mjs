@@ -22,20 +22,20 @@ on textsOf(item_)
   return texts
 end textsOf
 
-on run {action, wanted}
+on run {task_, wanted}
   set listing to ""
   tell application "System Events" to set items_ to entire contents of window 1 of (first process whose bundle identifier is "com.pastevia.app")
   repeat with item_ in items_
     set texts to textsOf(item_) as text
-    if action is "list" then set listing to listing & texts & linefeed
-    if action is not "list" and texts contains wanted then
-      if action is "look" then return "done"
+    if task_ is "list" then set listing to listing & texts & linefeed
+    if task_ is not "list" and texts contains wanted then
+      if task_ is "look" then return "done"
       tell application "System Events"
-        if action is "focus" and role of item_ is "AXTextField" then
+        if task_ is "focus" and role of item_ is "AXTextField" then
           set focused of item_ to true
           return "done"
         end if
-        if action is "press" and role of item_ is "AXButton" then
+        if task_ is "press" and role of item_ is "AXButton" then
           click item_
           return "done"
         end if
