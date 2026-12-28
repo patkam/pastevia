@@ -43,6 +43,12 @@ final class PairUITests: XCTestCase {
         box.typeText("pastevia-test from iPhone")
         waitUntil(box, "value CONTAINS 'from iPhone'")
         let typed = box.value as? String ?? ""
+        let keyboardTip = pastevia.buttons["Continue"].firstMatch
+        if keyboardTip.waitForExistence(timeout: 5) {
+            keyboardTip.tap()
+        }
+        require(pastevia.toolbars.buttons["Done"].firstMatch).tap()
+        XCTAssertTrue(pastevia.keyboards.firstMatch.waitForNonExistence(timeout: 10), pastevia.debugDescription)
         let send = buttonStarting("Send to")
         waitUntil(send, "isEnabled == true")
         send.tap()
