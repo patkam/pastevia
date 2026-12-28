@@ -1,0 +1,51 @@
+name: ios-mac
+
+on:
+  push:
+    paths:
+      - "src-core/gen/apple/**"
+      - "src-core/plugins/pastevia-ios/**"
+      - "src-core/src/pairing*.rs"
+      - "src-core/src/sync.rs"
+      - ".github/workflows/ios-mac.yml"
+      - ".github/scripts/ios-mac.*"
+      - ".github/scripts/ios-simulator.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pair:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim,aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-core
+      - run: pnpm install --frozen-lockfile
+      - name: environment
+        run: |
+          sw_vers && xcodebuild -version
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+      - name: pair and send between the Mac app and a simulated iPhone
+        run: bash .github/scripts/ios-mac.sh
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: ios-mac-result
+          path: ${{ runner.temp }}/ios/result.xcresult
+          retention-days: 7
