@@ -14,7 +14,7 @@ final class PairUITests: XCTestCase {
         mac("wait")
 
         pastevia.launch()
-        require(pastevia.webViews.textViews.firstMatch)
+        requirePage(of: pastevia, "first launch")
         Thread.sleep(forTimeInterval: 2)
         button("Devices").tap()
         let field = pastevia.webViews.textFields.firstMatch
@@ -58,7 +58,7 @@ final class PairUITests: XCTestCase {
         pastevia.terminate()
         mac("quit")
         pastevia.launch()
-        button("Send")
+        requirePage(of: pastevia, "second launch")
         let text = "pastevia-test from Mac สวัสดี"
         mac("send", text)
         require(pastevia.staticTexts[text])

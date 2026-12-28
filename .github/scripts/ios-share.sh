@@ -10,6 +10,5 @@ trap 'kill %1' EXIT
 
 cd "$apple/share-ui-test"
 xcodegen generate
-xcodebuild test -project ShareUITest.xcodeproj -scheme ShareUITest \
-  -destination "id=$device" -derivedDataPath "$work/build" -resultBundlePath "$work/result.xcresult" \
-  -only-testing:ShareUITests/ShareUITests -test-iterations 3
+uitest -only-testing:ShareUITests/LaunchUITests
+uitest -only-testing:ShareUITests/ShareUITests -test-iterations 3
