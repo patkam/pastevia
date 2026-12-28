@@ -1,13 +1,12 @@
 import Foundation
 
 func sharedPick(url: String?, text: String?) -> String? {
-    if let url, !url.isEmpty {
-        return url
+    let web = url.flatMap { $0.isEmpty || URL(string: $0)?.isFileURL == true ? nil : $0 }
+    let words = text.flatMap { $0.contains(where: { !$0.isWhitespace }) ? $0 : nil }
+    if let web, let words, words.contains(web) {
+        return words
     }
-    if let text, text.contains(where: { !$0.isWhitespace }) {
-        return text
-    }
-    return nil
+    return web ?? words
 }
 
 func shareMessage(languages: [String], saved: Bool) -> String {
@@ -37,8 +36,4 @@ func sharedString(_ item: Any?) -> String? {
     default:
         return nil
     }
-}
-
-func canSave(text: String?, groupReady: Bool) -> Bool {
-    return text != nil && groupReady
 }

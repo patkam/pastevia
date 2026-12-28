@@ -37,12 +37,11 @@ class ShareViewController: UIViewController {
     }
 
     private func finish(_ text: String?) {
-        let suite = "group.com.pastevia.app"
-        let groupReady = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: suite) != nil
-        let saved = canSave(text: text, groupReady: groupReady)
-        if saved, let text, let defaults = UserDefaults(suiteName: suite) {
-            defaults.set(text, forKey: "shared")
-            defaults.set(Date().timeIntervalSince1970, forKey: "sharedAt")
+        let saved: Bool
+        if let text, let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: sharedSuite) {
+            saved = saveSharedFile(text, at: Date().timeIntervalSince1970, in: container)
+        } else {
+            saved = false
         }
         let alert = UIAlertController(
             title: "Pastevia",

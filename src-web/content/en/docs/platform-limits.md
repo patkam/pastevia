@@ -28,11 +28,12 @@ This page follows the [test results in the repository](repo:docs/verification/PV
 
 - Experimental. Tested on an emulator only, never on a real phone
 - Can read the clipboard only while the app is open. Background sync is not promised
+- Auto Sync sends the latest clipboard text when you turn it on or return to the app. Text copied while Pastevia is open is not sent yet, so press Send
 - You can share text from another app to Pastevia, then choose a device and press Send
 
 ## iOS {#ios}
 
-- Experimental. This version has only been built, never opened on an iPhone
+- Experimental. Sharing from other apps is tested on a simulated iPhone, but this version has never been opened on a real one
 - You paste and send by hand. Auto Sync can only receive
 - Does not search the LAN, so you [type the IP address](/docs/pairing/#manual-ip)
 - If iOS does not allow the paste, paste into the text field yourself

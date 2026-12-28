@@ -1,0 +1,48 @@
+name: ios-share
+
+on:
+  push:
+    paths:
+      - "src-core/gen/apple/**"
+      - "src-core/plugins/pastevia-ios/**"
+      - ".github/workflows/ios-share.yml"
+      - ".github/scripts/ios-share.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-share-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  share:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 26
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-core
+      - run: pnpm install --frozen-lockfile
+      - name: environment
+        run: |
+          sw_vers && xcodebuild -version
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+      - name: share from Safari and another app on a simulated iPhone
+        run: bash .github/scripts/ios-share.sh
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: ios-share-result
+          path: ${{ runner.temp }}/ios-share/result.xcresult
+          retention-days: 7

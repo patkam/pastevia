@@ -1,0 +1,33 @@
+name: ShareUITest
+options:
+  bundleIdPrefix: com.pastevia.sharetest
+  deploymentTarget:
+    iOS: "17.0"
+settings:
+  base:
+    GENERATE_INFOPLIST_FILE: true
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+    SWIFT_VERSION: "5.0"
+targets:
+  ShareSource:
+    type: application
+    platform: iOS
+    sources: [Source]
+    settings:
+      base:
+        INFOPLIST_KEY_UILaunchScreen_Generation: true
+  ShareUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: ShareSource
+schemes:
+  ShareUITest:
+    build:
+      targets:
+        ShareSource: all
+        ShareUITests: [test]
+    test:
+      targets: [ShareUITests]
