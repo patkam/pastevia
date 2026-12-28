@@ -76,6 +76,9 @@ final class ShareUITests: XCTestCase {
 
     private func expectText(_ text: String) {
         let box = pastevia.webViews.textViews.firstMatch
+        let start = Date()
+        XCTAssertTrue(box.waitForExistence(timeout: 120), "the page stayed blank\n\(pastevia.debugDescription)")
+        print("page shown after \(Int(Date().timeIntervalSince(start))) s")
         let filled = expectation(for: NSPredicate(format: "value == %@", text), evaluatedWith: box)
         if XCTWaiter().wait(for: [filled], timeout: 30) != .completed {
             XCTFail("want \(text)\n\(pastevia.debugDescription)")

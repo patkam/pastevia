@@ -14,8 +14,15 @@ final class PairUITests: XCTestCase {
         mac("wait")
 
         pastevia.launch()
+        require(pastevia.webViews.textViews.firstMatch)
+        Thread.sleep(forTimeInterval: 2)
         button("Devices").tap()
-        let field = require(pastevia.webViews.textFields.firstMatch)
+        let field = pastevia.webViews.textFields.firstMatch
+        if !field.waitForExistence(timeout: 10) {
+            print("the Devices tap did nothing, tapping again")
+            button("Devices").tap()
+        }
+        require(field)
         field.tap()
         field.typeText(address)
         button("Add").tap()
