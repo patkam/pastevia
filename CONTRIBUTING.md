@@ -34,7 +34,7 @@
 
 ```powershell
 rustup toolchain install 1.100.0 --profile minimal
-git switch --detach v1.0.0-beta.1
+git switch --detach v1.0.0
 $env:RUSTUP_TOOLCHAIN = "1.100.0"
 pnpm install --frozen-lockfile
 pnpm tauri build --bundles nsis -- --locked

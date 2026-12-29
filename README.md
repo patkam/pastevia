@@ -2,7 +2,7 @@
 
 Pastevia ส่งข้อความในคลิปบอร์ดระหว่างอุปกรณ์ที่จับคู่กันแล้ว โดยตรงและเข้ารหัสในวง LAN ไม่ต้องมีบัญชี
 
-สถานะ: `1.0.0-beta.1` รุ่นทดลองสำหรับผู้ทดลองกลุ่มเล็ก อ่าน[สิ่งที่ทำได้และข้อจำกัด](docs/releases/1.0.0-beta.1.md)ก่อนใช้
+สถานะ: `1.0.0` รุ่นเสถียรแรก รองรับ Windows 11 และ web client แพลตฟอร์มอื่นยังเป็นรุ่นทดลอง อ่าน[สิ่งที่ทำได้และข้อจำกัด](docs/releases/1.0.0.md)ก่อนใช้
 
 | แพลตฟอร์ม            | สถานะ | วิธีใช้                                                                                                             |
 | ------------------- | ----- | ---------------------------------------------------------------------------------------------------------------- |
@@ -17,17 +17,17 @@ Pastevia ส่งข้อความในคลิปบอร์ดระ�
 
 ## ติดตั้ง (Windows 11)
 
-1. ดาวน์โหลด `Pastevia_1.0.0-beta.1_x64-setup.exe` จาก [Releases](https://github.com/patkam/pastevia/releases)
+1. ดาวน์โหลด `Pastevia_1.0.0_x64-setup.exe` จาก [Releases](https://github.com/patkam/pastevia/releases)
 2. ตรวจว่าไฟล์ build จาก repo นี้จริง ด้วย [GitHub CLI](https://cli.github.com) ที่ล็อกอินแล้ว:
 
    ```powershell
-   gh attestation verify .\Pastevia_1.0.0-beta.1_x64-setup.exe --repo patkam/pastevia --signer-workflow patkam/pastevia/.github/workflows/release.yml --source-ref refs/tags/v1.0.0-beta.1
+   gh attestation verify .\Pastevia_1.0.0_x64-setup.exe --repo patkam/pastevia --signer-workflow patkam/pastevia/.github/workflows/release.yml --source-ref refs/tags/v1.0.0
    ```
 
    ถ้าไม่มีบัญชี GitHub ให้เทียบ checksum กับ `SHA256SUMS.txt` ในหน้าเดียวกัน:
 
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\Pastevia_1.0.0-beta.1_x64-setup.exe
+   Get-FileHash -Algorithm SHA256 .\Pastevia_1.0.0_x64-setup.exe
    ```
 
    checksum ตรวจได้แค่ว่าไฟล์ดาวน์โหลดมาไม่เสียหาย ตรวจไม่ได้ว่าไฟล์ถูกสลับ เพราะผู้ที่สลับไฟล์ติดตั้งสลับ `SHA256SUMS.txt` ไปพร้อมกันได้
