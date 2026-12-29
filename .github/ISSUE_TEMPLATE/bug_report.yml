@@ -30,7 +30,7 @@ body:
     attributes:
       label: เวอร์ชันของ Pastevia / Pastevia version
       description: ดูได้ในหน้าตั้งค่า ถ้าใช้ web client ให้พิมพ์ web / Shown in Settings; for the web client type "web"
-      placeholder: 1.0.0-beta.1
+      placeholder: 1.0.0
     validations:
       required: true
   - type: dropdown
@@ -50,7 +50,7 @@ body:
     id: other
     attributes:
       label: อีกเครื่องที่จับคู่ / The other paired device
-      placeholder: Windows 11, 1.0.0-beta.1
+      placeholder: Windows 11, 1.0.0
   - type: dropdown
     id: connection
     attributes:

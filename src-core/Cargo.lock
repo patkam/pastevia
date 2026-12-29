@@ -3193,7 +3193,7 @@ dependencies = [
 
 [[package]]
 name = "pastevia"
-version = "1.0.0-beta.1"
+version = "1.0.0"
 dependencies = [
  "arboard",
  "base64 0.23.1",
