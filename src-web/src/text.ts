@@ -75,9 +75,9 @@ const th = {
   webStatus: "เฉพาะข้อความ และต้องตั้ง relay เอง",
   os: {
     windows: ["Windows 11", "มีตัวติดตั้ง"],
-    macos: ["macOS", "ทดสอบกับ Mac จริงหนึ่งเครื่อง (Intel) ต้อง build เอง"],
+    macos: ["macOS", "มีไฟล์ .dmg ทดสอบกับ Mac จริงหนึ่งเครื่อง (Intel)"],
     linux: ["Linux", "ผ่านการทดสอบอัตโนมัติเท่านั้น ต้อง build เอง"],
-    android: ["Android", "ทดสอบบน emulator เท่านั้น ต้อง build เอง"],
+    android: ["Android", "มีไฟล์ .apk ทดสอบบน emulator เท่านั้น"],
     ios: ["iOS", "รุ่นนี้ยังไม่เคยเปิดบน iPhone ต้อง build เอง"],
   } as Record<Os, [string, string]>,
   downloadSummary: "ตัวติดตั้ง Pastevia พร้อม SHA-256 สำหรับตรวจไฟล์",
@@ -197,9 +197,9 @@ const en: Text = {
   webStatus: "Text only, and you run the relay",
   os: {
     windows: ["Windows 11", "Has an installer"],
-    macos: ["macOS", "Tested on one real Mac (Intel). Build it yourself"],
+    macos: ["macOS", "Has a .dmg file. Tested on one real Mac (Intel)"],
     linux: ["Linux", "Passed automated tests only. Build it yourself"],
-    android: ["Android", "Tested on an emulator only. Build it yourself"],
+    android: ["Android", "Has an .apk file. Tested on an emulator only"],
     ios: [
       "iOS",
       "This version was never opened on an iPhone. Build it yourself",
