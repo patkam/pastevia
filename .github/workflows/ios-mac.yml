@@ -1,15 +1,6 @@
 name: ios-mac
 
 on:
-  push:
-    paths:
-      - "src-core/gen/apple/**"
-      - "src-core/plugins/pastevia-ios/**"
-      - "src-core/src/pairing*.rs"
-      - "src-core/src/sync.rs"
-      - ".github/workflows/ios-mac.yml"
-      - ".github/scripts/ios-mac.*"
-      - ".github/scripts/ios-simulator.sh"
   workflow_dispatch:
 
 permissions:
