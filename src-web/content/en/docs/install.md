@@ -1,10 +1,10 @@
 ---
 
 title: Install
-summary: Install on Windows 11, check the file first, and see where other platforms stand
+summary: Install on Windows 11, macOS and Android, and check the file first
 ---
 
-Only Windows 11 has an installer today. The other platforms are experimental and you have to build them yourself. The [download page](/download/) lists the files that exist.
+The [download page](/download/) has files for Windows 11, macOS and Android. The macOS and Android versions are experimental. On Linux and iOS you have to build the app yourself.
 
 ## Windows 11 {#windows}
 
@@ -43,7 +43,21 @@ Get-FileHash -Algorithm SHA256 .\Pastevia_{{version}}_x64-setup.exe
 
 A checksum only tells you the download is not damaged. It cannot reveal someone replacing both the file and the checksum. The attestation tells you where the file came from. It does not certify that the code is safe.
 
-## macOS, Linux, Android and iOS {#other-platforms}
+## macOS {#macos}
+
+1. Download `Pastevia_{{version}}_universal.dmg` from the [download page](/download/). It works on Apple silicon and Intel Macs
+2. Open the file and drag Pastevia to Applications
+3. Open Pastevia. The first time, macOS refuses because the app is not signed with an Apple certificate yet
+4. If you checked the file and trust it, go to System Settings > Privacy & Security and press Open Anyway
+
+## Android {#android}
+
+1. Download `Pastevia_{{version}}_arm64.apk` from the [download page](/download/). It is for arm64 phones
+2. Open the file and allow installs from this source. The app is not from the Play Store, so the phone asks first
+
+Some phones may need the app installed through adb, because Google has started to verify developers.
+
+## Linux and iOS {#other-platforms}
 
 There are no files to download yet. To try one, build it from source: start with the [README](repo:README.md) (in Thai) and read the [platform limits](/docs/platform-limits/) first.
 

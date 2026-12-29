@@ -7,6 +7,7 @@ on:
       - "src-core/plugins/pastevia-ios/**"
       - ".github/workflows/ios-share.yml"
       - ".github/scripts/ios-share.sh"
+      - ".github/scripts/ios-simulator.sh"
   workflow_dispatch:
 
 permissions:
@@ -44,5 +45,5 @@ jobs:
         if: failure()
         with:
           name: ios-share-result
-          path: ${{ runner.temp }}/ios-share/result.xcresult
+          path: ${{ runner.temp }}/ios/result.xcresult
           retention-days: 7

@@ -1,10 +1,10 @@
 ---
 
 title: ติดตั้ง
-summary: ติดตั้งบน Windows 11 ตรวจไฟล์ก่อนติดตั้ง และสถานะของแพลตฟอร์มอื่น
+summary: ติดตั้งบน Windows 11, macOS และ Android และตรวจไฟล์ก่อนติดตั้ง
 ---
 
-ตอนนี้มีตัวติดตั้งเฉพาะ Windows 11 แพลตฟอร์มอื่นยังเป็นรุ่นทดลองและต้อง build เอง ดูไฟล์ที่มีให้ใน[หน้าดาวน์โหลด](/download/)
+มีไฟล์สำหรับ Windows 11, macOS และ Android ใน[หน้าดาวน์โหลด](/download/) รุ่นบน macOS และ Android ยังเป็นรุ่นทดลอง ส่วน Linux และ iOS ต้อง build เอง
 
 ## Windows 11 {#windows}
 
@@ -43,7 +43,21 @@ Get-FileHash -Algorithm SHA256 .\Pastevia_{{version}}_x64-setup.exe
 
 checksum บอกได้แค่ว่าไฟล์ดาวน์โหลดมาไม่เสียหาย ถ้ามีคนสลับทั้งไฟล์และ checksum จะตรวจไม่พบ ส่วน attestation บอกว่าไฟล์มาจากไหน แต่ไม่ได้รับรองว่าโค้ดปลอดภัย
 
-## macOS, Linux, Android และ iOS {#other-platforms}
+## macOS {#macos}
+
+1. ดาวน์โหลด `Pastevia_{{version}}_universal.dmg` จาก[หน้าดาวน์โหลด](/download/) ใช้ได้ทั้ง Mac ชิป Apple และ Intel
+2. เปิดไฟล์แล้วลาก Pastevia ไปที่ Applications
+3. เปิด Pastevia ครั้งแรก macOS จะไม่ยอมเปิด เพราะแอปยังไม่ได้เซ็นด้วยใบรับรองของ Apple
+4. ถ้าตรวจไฟล์แล้วและมั่นใจ ไปที่ System Settings > Privacy & Security แล้วกด Open Anyway
+
+## Android {#android}
+
+1. ดาวน์โหลด `Pastevia_{{version}}_arm64.apk` จาก[หน้าดาวน์โหลด](/download/) ใช้กับมือถือ arm64
+2. เปิดไฟล์แล้วอนุญาตให้ติดตั้งจากแหล่งนี้ แอปไม่ได้มาจาก Play Store มือถือจึงถามก่อน
+
+บางเครื่องอาจต้องติดตั้งผ่าน adb เพราะ Google เริ่มตรวจตัวตนผู้พัฒนาแล้ว
+
+## Linux และ iOS {#other-platforms}
 
 ยังไม่มีไฟล์ให้ดาวน์โหลด ถ้าอยากลอง ต้อง build จากซอร์สโค้ดเอง เริ่มจาก [README](repo:README.md) และอ่าน[ข้อจำกัดรายแพลตฟอร์ม](/docs/platform-limits/)ก่อน
 
