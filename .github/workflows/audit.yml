@@ -2,6 +2,12 @@ name: audit
 
 on:
   push:
+    branches: [main]
+    paths:
+      - "src-core/Cargo.lock"
+      - "src-core/**/Cargo.toml"
+      - ".github/workflows/audit.yml"
+  pull_request:
     paths:
       - "src-core/Cargo.lock"
       - "src-core/**/Cargo.toml"

@@ -2,6 +2,18 @@ name: linux
 
 on:
   push:
+    branches: [main]
+    paths:
+      - "src-core/**"
+      - "src-app/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/linux.yml"
+      - ".github/scripts/linux-session.sh"
+      - ".github/scripts/linux-two-apps.*"
+      - ".github/scripts/two-apps.mjs"
+      - ".github/scripts/relay-container.sh"
+  pull_request:
     paths:
       - "src-core/**"
       - "src-app/**"

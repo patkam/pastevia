@@ -2,6 +2,21 @@ name: web
 
 on:
   push:
+    branches: [main]
+    paths:
+      - "src-core/Cargo.lock"
+      - "src-core/Cargo.toml"
+      - "src-core/.cargo/**"
+      - "src-core/proto/**"
+      - "src-core/wasm/**"
+      - "src-web-client/**"
+      - "src-app/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "tsconfig*.json"
+      - "vite.web.config.ts"
+      - ".github/workflows/web.yml"
+  pull_request:
     paths:
       - "src-core/Cargo.lock"
       - "src-core/Cargo.toml"
