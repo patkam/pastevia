@@ -15,11 +15,11 @@ workflow `release` สร้าง `Pastevia_<รุ่น>_arm64.apk` เซ็
    keytool -genkeypair -keystore $key -storetype PKCS12 -alias pastevia -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Pastevia"
    ```
 
-2. ใส่กุญแจและรหัสผ่านใน GitHub คำสั่งที่สองจะถามรหัสผ่านจากข้อ 1
+2. ใส่กุญแจและรหัสผ่านใน environment `release` ของ GitHub คำสั่งที่สองจะถามรหัสผ่านจากข้อ 1
 
    ```powershell
-   [Convert]::ToBase64String([IO.File]::ReadAllBytes($key)) | gh secret set ANDROID_KEYSTORE --repo patkam/pastevia
-   gh secret set ANDROID_KEYSTORE_PASSWORD --repo patkam/pastevia
+   [Convert]::ToBase64String([IO.File]::ReadAllBytes($key)) | gh secret set ANDROID_KEYSTORE --env release --repo patkam/pastevia
+   gh secret set ANDROID_KEYSTORE_PASSWORD --env release --repo patkam/pastevia
    ```
 
 3. เก็บสำเนาไฟล์ `.p12` และรหัสผ่านไว้นอกเครื่องนี้ และอย่า commit

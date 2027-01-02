@@ -1549,6 +1549,15 @@ mod installer_tests {
     }
 
     #[test]
+    fn signing_waits_for_the_release_environment() {
+        let (before, sign) = RELEASE.split_once("\n  sign:").unwrap();
+        let (sign, publish) = sign.split_once("\n  publish:").unwrap();
+        let (job, _) = sign.split_once("\n    steps:").unwrap();
+        assert!(job.lines().any(|l| l == "    environment: release"));
+        assert!(!before.contains("environment: ") && !publish.contains("environment: "));
+    }
+
+    #[test]
     fn updates_come_signed_from_the_latest_release() {
         let updater = &conf()["plugins"]["updater"];
         assert_eq!(
