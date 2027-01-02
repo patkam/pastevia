@@ -49,6 +49,6 @@ pnpm tauri build --bundles nsis -- --locked
 1. แก้เวอร์ชันใน `package.json`, `src-core/tauri.conf.json` และ `src-core/Cargo.toml` ให้ตรงกัน แล้วรัน `cargo test` เพื่ออัปเดต `Cargo.lock` และแก้เลขรุ่นใน `README.md`, `SECURITY.md`, ไฟล์นี้ และ `.github/ISSUE_TEMPLATE/bug_report.yml`
 2. เขียน `docs/releases/<เวอร์ชัน>.md` บอกสถานะแต่ละแพลตฟอร์มและข้อจำกัดตามหลักฐานใน `docs/verification`
 3. merge เข้า `main` แล้วรอให้ทุก workflow ผ่าน
-4. push tag `v<เวอร์ชัน>` workflow `release` จะรันเทสต์ build ตัวติดตั้ง และสร้าง pre-release แบบ draft
+4. push tag `v<เวอร์ชัน>` workflow `release` จะรันเทสต์และ build ตัวติดตั้ง แล้วหยุดรอที่ job `sign` ตรวจว่า tag ชี้ commit ที่ตั้งใจ แล้วกด Review deployments > Approve จากนั้น workflow จะเซ็นไฟล์และสร้าง release แบบ draft
 5. ดาวน์โหลดไฟล์จาก draft ตรวจ attestation ติดตั้ง และลองจับคู่จริง
 6. กด Publish ถ้า workflow ล้มเพราะเครือข่ายและยังไม่มี draft ให้รัน job ที่ล้มใหม่ ถ้าตัวแอปไม่ผ่าน ให้ลบ draft แล้วออกเวอร์ชันใหม่ อย่าย้าย tag เดิม

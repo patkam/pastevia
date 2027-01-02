@@ -16,6 +16,6 @@ workflow `release` เซ็นตัวติดตั้ง Windows และ 
 
 ## กุญแจเซ็นอัปเดต
 
-กุญแจลับอยู่ใน secret ของ GitHub Actions ชื่อ `TAURI_SIGNING_PRIVATE_KEY` กุญแจสาธารณะอยู่ใน `plugins.updater.pubkey` ของ `src-core/tauri.conf.json`
+กุญแจลับอยู่ใน secret ชื่อ `TAURI_SIGNING_PRIVATE_KEY` ของ environment `release` ใน GitHub Actions job ที่เซ็นจะอ่านกุญแจได้หลังผู้ดูแลกดอนุมัติเท่านั้น อย่าใส่กุญแจไว้ใน secret ระดับ repo เพราะ workflow จาก branch ไหนก็อ่านได้ กุญแจสาธารณะอยู่ใน `plugins.updater.pubkey` ของ `src-core/tauri.conf.json`
 
 ต้องมีสำเนากุญแจลับนอก GitHub เพราะอ่านกลับจาก secret ไม่ได้ ถ้ากุญแจหายหรือเปลี่ยนคู่ใหม่ แอปที่ลงไว้แล้วจะไม่รับอัปเดต ผู้ใช้ต้องดาวน์โหลดตัวติดตั้งเองหนึ่งครั้ง workflow หยุดเองถ้ากุญแจสองดอกไม่ตรงกัน
